@@ -791,8 +791,8 @@ export function GenerationForm({
                         <div className='text-foreground block text-sm leading-none font-medium select-none'>
                             {t('workbench.basicSettings')}
                         </div>
-                        <div className={compactSettingRowClass}>
-                            <div className={compactSettingLabelClass}>{t('form.size')}</div>
+                        <div className='space-y-1.5 lg:grid lg:grid-cols-[3.4rem_minmax(0,1fr)] lg:items-start lg:gap-1.5 lg:space-y-0'>
+                            <div className={cn(compactSettingLabelClass, 'lg:pt-1')}>{t('form.size')}</div>
                             <RadioGroup
                                 value={size}
                                 onValueChange={(value) => setSize(value as GenerationFormData['size'])}

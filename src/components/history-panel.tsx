@@ -44,7 +44,6 @@ import {
     Copy,
     Check,
     Layers,
-    DollarSign,
     Pencil,
     Sparkles as SparklesIcon,
     HardDrive,
@@ -463,12 +462,12 @@ function HistoryPanelImpl({
             )}>
             <CardHeader className='workbench-panel-header border-border/70 flex flex-col gap-2 border-b px-4 pt-3 !pb-3'>
                 {estimatedImages > 0 ? (
-                    <div className='flex items-center justify-end gap-3'>
+                    <div className='flex items-center justify-between gap-3'>
                         <Dialog open={isTotalCostDialogOpen} onOpenChange={setIsTotalCostDialogOpen}>
                             <DialogTrigger asChild>
                                 <button
                                     type='button'
-                                    className='bg-secondary text-secondary-foreground hover:bg-secondary/80 ui-stat mt-0.5 flex min-h-9 cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[12px] transition-[background-color] lg:min-h-7'
+                                    className='text-muted-foreground hover:text-foreground ui-stat -my-1 inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-md px-0.5 text-xs transition-colors'
                                     aria-label={t('history.showTotalCost')}>
                                     {t('history.totalCost', { cost: totalCost.toFixed(4) })}
                                 </button>
@@ -910,7 +909,6 @@ function HistoryPanelImpl({
                                                                 : 'bg-foreground/80 text-background hover:bg-foreground/70'
                                                         )}
                                                         aria-label={`${t('history.showCost')} ${costBadge.label}`}>
-                                                        <DollarSign size={12} />
                                                         {costBadge.label}
                                                     </button>
                                                 </DialogTrigger>

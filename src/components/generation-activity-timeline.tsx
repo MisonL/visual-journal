@@ -193,14 +193,6 @@ export function ActivityTimeline({
                             {t('history.generationStatusHint')}
                         </p>
                     </div>
-                    {history.length > 0 ? (
-                        <button
-                            type='button'
-                            className='text-muted-foreground hover:text-foreground focus-visible:ring-ring min-h-11 shrink-0 rounded-md px-2 py-2 text-xs transition-[color,box-shadow] focus-visible:ring-2 focus-visible:outline-none lg:min-h-8 lg:py-1'
-                            onClick={onClearHistory}>
-                            {t('history.clear')}
-                        </button>
-                    ) : null}
                 </div>
                 <p role='status' aria-live='polite' aria-atomic='true' className='sr-only'>
                     {liveActivity ? `${liveActivity.label} ${liveActivity.detail}` : ''}
