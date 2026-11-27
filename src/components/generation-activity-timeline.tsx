@@ -3,7 +3,9 @@
 import { selectAnnouncedGenerationActivity, type GenerationActivityItem } from '@/lib/generation-activity';
 import { getHistoryEntryId, type HistoryMetadata } from '@/lib/history-metadata';
 import { cn } from '@/lib/utils';
+import { FileImage } from 'lucide-react';
 import Image from 'next/image';
+import { useState } from 'react';
 
 type ActivityTimelineProps = {
     activityItems: GenerationActivityItem[];
@@ -94,6 +96,7 @@ function ActivityHistoryRow({
 }) {
     const isLatestQuietActivity = index === 0 && !hasLiveActivity;
     const isFailedItem = item.status === 'failed';
+    const [failedThumbnails, setFailedThumbnails] = useState<Record<string, boolean>>({});
     const activityLabel = isFailedItem
         ? t('history.failedStatus')
         : item.mode === 'edit'
@@ -147,16 +150,27 @@ function ActivityHistoryRow({
                     return source ? (
                         <span
                             key={image.filename}
-                            className='border-background bg-muted relative h-7 w-7 overflow-hidden rounded-sm border shadow-sm'>
-                            <Image
-                                src={source}
-                                alt={image.filename}
-                                width={28}
-                                height={28}
-                                sizes='28px'
-                                className='image-edge h-full w-full object-cover'
-                                unoptimized
-                            />
+                            className='border-background bg-muted text-muted-foreground/60 relative flex h-7 w-7 items-center justify-center overflow-hidden rounded-sm border shadow-sm'>
+                            {failedThumbnails[image.filename] ? (
+                                <FileImage className='h-3.5 w-3.5' aria-hidden='true' />
+                            ) : (
+                                <Image
+                                    src={source}
+                                    alt=''
+                                    aria-hidden='true'
+                                    width={28}
+                                    height={28}
+                                    sizes='28px'
+                                    className='image-edge h-full w-full object-cover'
+                                    unoptimized
+                                    onError={() =>
+                                        setFailedThumbnails((current) => ({
+                                            ...current,
+                                            [image.filename]: true
+                                        }))
+                                    }
+                                />
+                            )}
                         </span>
                     ) : null;
                 })}
@@ -181,7 +195,7 @@ export function ActivityTimeline({
     if (!hasActivity) return null;
 
     return (
-        <div className='border-border/60 bg-background/48 shrink-0 border-t p-3 lg:mt-1 lg:min-h-[16.5rem] lg:border-t-0 lg:bg-transparent xl:min-h-0 xl:flex-1 xl:shrink'>
+        <div className='border-border/60 bg-background/48 shrink-0 border-t p-3 lg:mt-1 lg:min-h-[16.5rem] lg:border-t-0 lg:bg-transparent xl:max-h-[13rem] xl:min-h-0 xl:flex-none'>
             <div className='border-border bg-card space-y-2 rounded-md border p-2.5 shadow-[0_6px_16px_rgb(15,23,42,0.06)] xl:flex xl:h-full xl:min-h-0 xl:flex-col'>
                 <div className='flex items-center justify-between gap-2'>
                     <div className='min-w-0'>

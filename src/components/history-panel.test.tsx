@@ -219,7 +219,7 @@ describe('HistoryPanel recent history actions', () => {
         const history = [estimatedHistoryItem, historyItem];
         const html = renderHistoryPanel(history);
 
-        assert.match(html, /本地估算：\$0\.1200/);
+        assert.match(html, /本地估算 \$0\.1200/);
         assert.match(html, /查看估算总成本摘要/);
         assert.match(html, /本地估算 \$0\.1200/);
 
@@ -713,7 +713,8 @@ describe('HistoryPanel recent history actions', () => {
         assert.match(html, /role="status"/);
         assert.match(html, /aria-live="polite"/);
         assert.match(html, /aria-atomic="true"/);
-        assert.match(html, /xl:flex-1 xl:shrink/);
+        assert.match(html, /xl:max-h-\[13rem\]/);
+        assert.match(html, /xl:flex-none/);
         assert.match(html, /xl:flex xl:h-full xl:min-h-0 xl:flex-col/);
         assert.match(html, /xl:max-h-none/);
         assert.match(html, /xl:min-h-0/);
@@ -723,7 +724,7 @@ describe('HistoryPanel recent history actions', () => {
 
     it('renders activity timeline history thumbnails with fixed dimensions', () => {
         const html = renderHistoryPanel([batchHistoryItem], [inspirationItem]);
-        const thumbnails = html.match(/<img[^>]*alt="batch-card-\d\.png"[^>]*>/g) ?? [];
+        const thumbnails = html.match(/<img[^>]*width="28" height="28"[^>]*>/g) ?? [];
 
         assert.equal(thumbnails.length, 3);
         for (const thumbnail of thumbnails) {

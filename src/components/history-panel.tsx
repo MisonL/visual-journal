@@ -730,6 +730,7 @@ function HistoryPanelImpl({
                             const isFirstImageSelected =
                                 !!firstImage && activeSelectedRetentionFilenames.has(firstImage.filename);
                             const outputFormat = item.output_format || 'png';
+                            const resolutionLabel = formatResolution(item, firstImage);
                             const costBadge = getCostBadge(item, {
                                 actual: t('history.actualCostShort'),
                                 estimated: t('history.estimatedCostShort'),
@@ -776,7 +777,7 @@ function HistoryPanelImpl({
                                                 isFailedItem || (isRetentionSelectionActive && isRetentionManagedItem)
                                             }
                                             className={cn(
-                                                'focus:ring-ring focus:ring-offset-background border-border relative block aspect-square w-full overflow-hidden rounded-t-md border transition-[border-color,filter,transform,box-shadow] duration-150 focus:ring-2 focus:ring-offset-2 focus:outline-none active:translate-y-0',
+                                                'focus:ring-ring focus:ring-offset-background border-border relative block aspect-square w-full overflow-hidden rounded-t-md border transition-[border-color,filter,transform,box-shadow] duration-150 focus:ring-2 focus:ring-offset-2 focus:outline-none active:translate-y-0 lg:aspect-[5/4]',
                                                 isFailedItem || (isRetentionSelectionActive && isRetentionManagedItem)
                                                     ? 'cursor-default'
                                                     : 'hover:border-foreground/20 cursor-pointer hover:-translate-y-0.5 hover:brightness-110'
@@ -1142,25 +1143,27 @@ function HistoryPanelImpl({
                                                 {failureMessage || t('history.failedReasonUnavailable')}
                                             </p>
                                         )}
-                                        <p>
+                                        <p className='text-muted-foreground text-[11px] leading-4 break-words'>
                                             <span className='text-foreground font-medium'>{t('history.model')}</span>{' '}
                                             {getHistoryModelLabel(item, t)}
-                                        </p>
-                                        <p>
+                                            {resolutionLabel !== '-' && (
+                                                <>
+                                                    <span className='text-muted-foreground/50 px-1'>·</span>
+                                                    <span className='text-foreground font-medium'>
+                                                        {t('history.resolution')}
+                                                    </span>{' '}
+                                                    {resolutionLabel}
+                                                </>
+                                            )}
+                                            <span className='text-muted-foreground/50 px-1'>·</span>
                                             <span className='text-foreground font-medium'>
-                                                {t('history.resolution')}
+                                                {t('history.quality')}
                                             </span>{' '}
-                                            {formatResolution(item, firstImage)}
-                                        </p>
-                                        <p>
-                                            <span className='text-foreground font-medium'>{t('history.quality')}</span>{' '}
                                             {getImageQualityLabel(item.quality, t)}
-                                        </p>
-                                        <p>
+                                            <span className='text-muted-foreground/50 px-1'>·</span>
                                             <span className='text-foreground font-medium'>{t('history.bg')}</span>{' '}
                                             {getImageBackgroundLabel(item.background, t)}
-                                        </p>
-                                        <p>
+                                            <span className='text-muted-foreground/50 px-1'>·</span>
                                             <span className='text-foreground font-medium'>{t('history.mod')}</span>{' '}
                                             {getImageModerationLabel(item.moderation, t)}
                                         </p>
@@ -1215,29 +1218,32 @@ function HistoryPanelImpl({
                                                         </span>
                                                     </Button>
                                                 </div>
-                                                <label className='sr-only' htmlFor={`result-feedback-note-${itemKey}`}>
-                                                    {t('history.resultFeedbackNote')}
-                                                </label>
-                                                <Textarea
-                                                    id={`result-feedback-note-${itemKey}`}
-                                                    value={resultFeedbackNote}
-                                                    placeholder={
-                                                        resultFeedback
-                                                            ? t('history.resultFeedbackNotePlaceholder')
-                                                            : t('history.resultFeedbackNoteDisabled')
-                                                    }
-                                                    disabled={!resultFeedback}
-                                                    rows={2}
-                                                    maxLength={RESULT_FEEDBACK_NOTE_MAX_LENGTH}
-                                                    className='min-h-12 resize-none px-2 py-1.5 text-[11px] leading-4 shadow-none md:text-xs'
-                                                    onChange={(event) =>
-                                                        resultFeedback &&
-                                                        onUpdateResultFeedbackNote(item, event.currentTarget.value)
-                                                    }
-                                                />
+                                                {resultFeedback && (
+                                                    <>
+                                                        <label
+                                                            className='sr-only'
+                                                            htmlFor={`result-feedback-note-${itemKey}`}>
+                                                            {t('history.resultFeedbackNote')}
+                                                        </label>
+                                                        <Textarea
+                                                            id={`result-feedback-note-${itemKey}`}
+                                                            value={resultFeedbackNote}
+                                                            placeholder={t('history.resultFeedbackNotePlaceholder')}
+                                                            rows={2}
+                                                            maxLength={RESULT_FEEDBACK_NOTE_MAX_LENGTH}
+                                                            className='min-h-12 resize-none px-2 py-1.5 text-[11px] leading-4 shadow-none md:text-xs'
+                                                            onChange={(event) =>
+                                                                onUpdateResultFeedbackNote(
+                                                                    item,
+                                                                    event.currentTarget.value
+                                                                )
+                                                            }
+                                                        />
+                                                    </>
+                                                )}
                                             </div>
                                         )}
-                                        <div className='mt-2 grid grid-cols-3 gap-1'>
+                                        <div className='mt-2 grid grid-cols-2 gap-1 lg:grid-cols-4'>
                                             <Button
                                                 type='button'
                                                 variant='outline'
@@ -1245,9 +1251,12 @@ function HistoryPanelImpl({
                                                 className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-1'
                                                 disabled={!hasPrompt}
                                                 onClick={() => onSaveInspiration(item.prompt)}
-                                                aria-label={t('history.saveHistoryPrompt')}>
+                                                aria-label={t('history.saveHistoryPrompt')}
+                                                title={t('history.saveHistoryPrompt')}>
                                                 <Bookmark className='h-3.5 w-3.5' />
-                                                <span className='truncate'>{t('history.saveToInspiration')}</span>
+                                                <span className='truncate lg:sr-only'>
+                                                    {t('history.saveToInspiration')}
+                                                </span>
                                             </Button>
                                             <Button
                                                 type='button'
@@ -1256,9 +1265,10 @@ function HistoryPanelImpl({
                                                 className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-1'
                                                 disabled={!hasPrompt}
                                                 onClick={() => onApplyPrompt(item.prompt, { type: 'history', item })}
-                                                aria-label={t('history.reuseHistoryPrompt')}>
+                                                aria-label={t('history.reuseHistoryPrompt')}
+                                                title={t('history.reuseHistoryPrompt')}>
                                                 <WandSparkles className='h-3.5 w-3.5' />
-                                                <span className='truncate'>{t('history.reuseHistory')}</span>
+                                                <span className='truncate lg:sr-only'>{t('history.reuseHistory')}</span>
                                             </Button>
                                             <Button
                                                 type='button'
@@ -1267,22 +1277,26 @@ function HistoryPanelImpl({
                                                 className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-1'
                                                 disabled={!firstImage || isFailedItem || isSendingToEdit}
                                                 onClick={() => onSendHistoryToEdit(item)}
-                                                aria-label={t('history.continueHistoryEdit')}>
+                                                aria-label={t('history.continueHistoryEdit')}
+                                                title={t('history.continueHistoryEdit')}>
                                                 <Pencil className='h-3.5 w-3.5' />
-                                                <span className='truncate'>{t('history.continueEdit')}</span>
+                                                <span className='truncate lg:sr-only'>{t('history.continueEdit')}</span>
+                                            </Button>
+                                            <Button
+                                                type='button'
+                                                variant='outline'
+                                                size='sm'
+                                                className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-1'
+                                                disabled={isFailedItem || imageCount === 0}
+                                                onClick={() => onDownloadHistoryItem(item)}
+                                                aria-label={t('history.downloadBatch')}
+                                                title={t('history.downloadBatch')}>
+                                                <FileImage className='h-3.5 w-3.5' />
+                                                <span className='truncate lg:sr-only'>
+                                                    {t('history.downloadBatch')}
+                                                </span>
                                             </Button>
                                         </div>
-                                        <Button
-                                            type='button'
-                                            variant='outline'
-                                            size='sm'
-                                            className='mt-1 min-h-11 w-full min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-1'
-                                            disabled={isFailedItem || imageCount === 0}
-                                            onClick={() => onDownloadHistoryItem(item)}
-                                            aria-label={t('history.downloadBatch')}>
-                                            <FileImage className='h-3.5 w-3.5' />
-                                            <span className='truncate'>{t('history.downloadBatch')}</span>
-                                        </Button>
                                         {isMultiImage && (
                                             <div className='mt-2 space-y-1.5'>
                                                 {!isRetentionSelectionActive ? (

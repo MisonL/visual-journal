@@ -437,7 +437,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'history.activityFailedDetail': '{message}',
         'history.empty': '暂无生成记录',
         'history.clear': '清空本地历史',
-        'history.totalCost': '本地估算：${cost}',
+        'history.totalCost': '本地估算 ${cost}',
         'history.totalCostSummary': '本地估算成本摘要',
         'history.costSummaryDescription': '仅汇总具有本地用量估算的历史图片，不代表渠道实际扣费。',
         'history.totalImages': '生成图片总数：',
@@ -1091,7 +1091,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'history.activityFailedDetail': '{message}',
         'history.empty': 'No generated images yet.',
         'history.clear': 'Clear',
-        'history.totalCost': 'Local estimate: ${cost}',
+        'history.totalCost': 'Local estimate ${cost}',
         'history.totalCostSummary': 'Local Estimate Summary',
         'history.costSummaryDescription':
             'Only includes history images with a local usage estimate and does not represent the upstream charge.',
