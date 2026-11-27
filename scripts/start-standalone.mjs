@@ -46,6 +46,7 @@ export async function startStandalone(root = process.cwd()) {
         stdio: 'inherit',
         env: {
             ...process.env,
+            WORKBENCH_ROOT: process.env.WORKBENCH_ROOT || root,
             IMAGE_OUTPUT_DIR: process.env.IMAGE_OUTPUT_DIR || 'generated-images',
             AGENT_SQLITE_PATH:
                 process.env.AGENT_SQLITE_PATH || path.join(root, 'generated-images', '.agent-state', 'agent.sqlite'),

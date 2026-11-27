@@ -310,6 +310,15 @@ function HistoryPanelImpl({
     const [copiedHistoryId, setCopiedHistoryId] = React.useState<string | null>(null);
     const [imageResolutions, setImageResolutions] = React.useState<Record<string, string>>({});
     const [failedThumbnails, setFailedThumbnails] = React.useState<Record<string, boolean>>({});
+    // 历史条目变化时重试缩略图：运行目录被清理过后，重试能立刻恢复，
+    // 而不是把「预览不可用」永久钉在这一批文件名上。
+    const historyThumbnailSignature = React.useMemo(
+        () => history.map((item) => item.images?.[0]?.filename ?? '').join('|'),
+        [history]
+    );
+    React.useEffect(() => {
+        setFailedThumbnails({});
+    }, [historyThumbnailSignature]);
     const [expandedBatchId, setExpandedBatchId] = React.useState<string | null>(null);
     const [isSelectingRetention, setIsSelectingRetention] = React.useState(false);
     const [selectedRetentionFilenames, setSelectedRetentionFilenames] = React.useState<Set<string>>(() => new Set());

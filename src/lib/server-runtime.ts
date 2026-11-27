@@ -40,7 +40,12 @@ export function resolveImageOutputDir(
     env: Record<string, string | undefined> = process.env,
     cwd = process.cwd()
 ): string {
-    return path.resolve(/* turbopackIgnore: true */ cwd, readOutputDirEnv(env, 'IMAGE_OUTPUT_DIR', cwd));
+    // Next 的 standalone server 会把进程 cwd 切到 .next/standalone，
+    // 而 prebuild 每次都会删掉整个 standalone 目录。用 WORKBENCH_ROOT 把
+    // 运行时产物钉回项目根目录，避免重建后图片被整体清空、历史卡片变成 404。
+    const configuredRoot = env.WORKBENCH_ROOT?.trim();
+    const baseDir = configuredRoot ? path.resolve(/* turbopackIgnore: true */ configuredRoot) : cwd;
+    return path.resolve(/* turbopackIgnore: true */ baseDir, readOutputDirEnv(env, 'IMAGE_OUTPUT_DIR', baseDir));
 }
 
 function sha256(data: string): string {

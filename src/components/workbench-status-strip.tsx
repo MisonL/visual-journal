@@ -194,19 +194,19 @@ export function WorkbenchStatusStrip({
             </span>
             <span
                 data-slot='status-chip'
-                className='hidden min-h-6 items-center rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700 sm:inline-flex sm:min-h-7 sm:px-2.5 sm:py-1 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300'>
+                className='hidden min-h-6 items-center rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700 sm:inline-flex sm:min-h-7 sm:px-2.5 sm:py-1 xl:hidden dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300'>
                 {streamStatus}
             </span>
             {parallelBatchEnabled && (
                 <span
                     data-slot='status-chip'
-                    className='hidden min-h-6 items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-700 sm:inline-flex sm:min-h-7 sm:px-2.5 sm:py-1 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'>
+                    className='hidden min-h-6 items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-700 sm:inline-flex sm:min-h-7 sm:px-2.5 sm:py-1 xl:hidden dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'>
                     {t('streaming.parallelBatchEnabled')}
                 </span>
             )}
             <span
                 data-slot='status-chip'
-                className='border-primary/20 bg-primary/10 text-primary inline-flex min-h-6 shrink-0 items-center rounded-md border px-2 py-0.5 whitespace-nowrap sm:min-h-7 sm:px-2.5 sm:py-1'>
+                className='border-primary/20 bg-primary/10 text-primary hidden min-h-6 shrink-0 items-center rounded-md border px-2 py-0.5 whitespace-nowrap sm:inline-flex sm:min-h-7 sm:px-2.5 sm:py-1 xl:hidden'>
                 {requestSummaryLabel}
             </span>
         </div>

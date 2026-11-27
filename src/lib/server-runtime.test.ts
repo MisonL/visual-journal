@@ -195,6 +195,20 @@ describe('resolveImageOutputDir', () => {
             path.resolve('/tmp/runtime-b', 'custom/images')
         );
     });
+
+    it('pins the output directory to WORKBENCH_ROOT when the standalone runtime changes cwd', () => {
+        assert.equal(
+            resolveImageOutputDir({ WORKBENCH_ROOT: '/srv/app' }, '/srv/app/.next/standalone'),
+            path.resolve('/srv/app', 'generated-images')
+        );
+        assert.equal(
+            resolveImageOutputDir(
+                { WORKBENCH_ROOT: '/srv/app', IMAGE_OUTPUT_DIR: 'custom/images' },
+                '/srv/app/.next/standalone'
+            ),
+            path.resolve('/srv/app', 'custom/images')
+        );
+    });
 });
 
 describe('readPositiveIntegerEnv', () => {

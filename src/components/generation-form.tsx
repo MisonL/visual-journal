@@ -799,18 +799,66 @@ export function GenerationForm({
                                 disabled={isLoading}
                                 name='size'
                                 aria-label={t('form.size')}
-                                className='grid grid-cols-2 gap-1.5'>
-                                {sizePresetOptions.map((option) => (
-                                    <RadioItemWithIcon
-                                        key={option.value}
-                                        value={option.value}
-                                        id={`size-${option.value}`}
-                                        label={getSizePresetLabel(option.value, t)}
-                                        Icon={getSizePresetIcon(option.value)}
-                                        disabled={isLoading}
-                                        tooltip={getPresetTooltip(option.value, model)}
-                                    />
-                                ))}
+                                className='space-y-2'>
+                                <div className='grid grid-cols-2 gap-1.5'>
+                                    {sizePresetOptions
+                                        .filter((option) => option.group === 'automatic')
+                                        .map((option) => (
+                                            <RadioItemWithIcon
+                                                key={option.value}
+                                                value={option.value}
+                                                id={`size-${option.value}`}
+                                                label={getSizePresetLabel(option.value, t)}
+                                                Icon={getSizePresetIcon(option.value)}
+                                                disabled={isLoading}
+                                                tooltip={getPresetTooltip(option.value, model)}
+                                            />
+                                        ))}
+                                </div>
+                                {sizePresetOptions.some((option) => option.group === 'ratio') && (
+                                    <div className='space-y-1'>
+                                        <p className='text-muted-foreground text-[11px] leading-none'>
+                                            {t('form.sizeGroupRatio')}
+                                        </p>
+                                        <div className='grid grid-cols-3 gap-1.5'>
+                                            {sizePresetOptions
+                                                .filter((option) => option.group === 'ratio')
+                                                .map((option) => (
+                                                    <RadioItemWithIcon
+                                                        key={option.value}
+                                                        value={option.value}
+                                                        id={`size-${option.value}`}
+                                                        label={getSizePresetLabel(option.value, t)}
+                                                        Icon={getSizePresetIcon(option.value)}
+                                                        disabled={isLoading}
+                                                        tooltip={getPresetTooltip(option.value, model)}
+                                                    />
+                                                ))}
+                                        </div>
+                                    </div>
+                                )}
+                                {sizePresetOptions.some((option) => option.group === 'resolution') && (
+                                    <div className='space-y-1'>
+                                        <p className='text-muted-foreground text-[11px] leading-none'>
+                                            {t('form.sizeGroupResolution')}
+                                        </p>
+                                        <div className='grid grid-cols-4 gap-1.5'>
+                                            {sizePresetOptions
+                                                .filter((option) => option.group === 'resolution')
+                                                .map((option) => (
+                                                    <RadioItemWithIcon
+                                                        key={option.value}
+                                                        value={option.value}
+                                                        id={`size-${option.value}`}
+                                                        label={getSizePresetLabel(option.value, t)}
+                                                        Icon={getSizePresetIcon(option.value)}
+                                                        disabled={isLoading}
+                                                        tooltip={getPresetTooltip(option.value, model)}
+                                                    />
+                                                ))}
+                                        </div>
+                                    </div>
+                                )}
                             </RadioGroup>
                         </div>
                         {supportsCustomSize && size === 'custom' && (
@@ -885,9 +933,10 @@ export function GenerationForm({
                                 </div>
                             ) : generationCountFixed ? (
                                 <div
-                                    className='border-border bg-muted/25 text-muted-foreground rounded-md border px-3 py-2 text-xs leading-5'
+                                    className='text-muted-foreground flex items-center gap-1.5 text-xs leading-5'
                                     data-testid='generation-count-fixed'>
-                                    {t('form.countFixedByChannel', { count: generationCountRange.max })}
+                                    <Lock aria-hidden='true' className='h-3.5 w-3.5 shrink-0' />
+                                    <span>{t('form.countFixedByChannel', { count: generationCountRange.max })}</span>
                                 </div>
                             ) : (
                                 <RadioGroup
@@ -1603,25 +1652,21 @@ export function GenerationForm({
                 </CardContent>
                 <CardFooter className='border-border bg-card flex shrink-0 border-t p-3'>
                     <div className='w-full space-y-2'>
-                        <div className='grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-1.5 text-xs'>
-                            <span className='border-border bg-muted/45 text-muted-foreground inline-flex min-w-0 items-center justify-center rounded-md border px-2 py-1 text-center leading-4 break-words whitespace-normal'>
-                                {model}
-                            </span>
-                            <span className='border-border bg-muted/45 text-muted-foreground inline-flex min-w-0 items-center justify-center rounded-md border px-2 py-1 text-center leading-4 break-words whitespace-normal'>
-                                {workbenchBackendLabel}
-                            </span>
-                            <span className='border-border bg-muted/45 text-muted-foreground inline-flex min-w-0 items-center justify-center rounded-md border px-2 py-1 text-center leading-4 break-words whitespace-normal'>
-                                {streamStatusLabel}
-                            </span>
+                        <p className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4'>
+                            <span className='min-w-0 truncate'>{model}</span>
+                            <span aria-hidden='true'>·</span>
+                            <span className='min-w-0 truncate'>{workbenchBackendLabel}</span>
+                            <span aria-hidden='true'>·</span>
+                            <span className='min-w-0 truncate'>{streamStatusLabel}</span>
                             {parallelBatchChecked && (
-                                <span className='inline-flex min-w-0 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-center leading-4 break-words whitespace-normal text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'>
-                                    {t('streaming.parallelBatchEnabled')}
-                                </span>
+                                <>
+                                    <span aria-hidden='true'>·</span>
+                                    <span className='min-w-0 truncate'>{t('streaming.parallelBatchEnabled')}</span>
+                                </>
                             )}
-                            <span className='border-primary/20 bg-primary/10 text-primary col-span-2 inline-flex min-w-0 items-center justify-center rounded-md border px-2 py-1 text-center leading-4 break-words whitespace-normal'>
-                                {requestSummaryLabel}
-                            </span>
-                        </div>
+                            <span aria-hidden='true'>·</span>
+                            <span className='min-w-0 truncate'>{requestSummaryLabel}</span>
+                        </p>
                         {submitDisabledReason && (
                             <p className='text-muted-foreground text-center text-xs'>{submitDisabledReason}</p>
                         )}
@@ -1630,7 +1675,7 @@ export function GenerationForm({
                                 type='button'
                                 onClick={handleSubmit}
                                 disabled={isLoading || !!submitDisabledReason}
-                                className='bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground flex min-h-11 w-full items-center justify-center gap-2 border-0 shadow-sm lg:min-h-9'>
+                                className='bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground disabled:bg-muted disabled:text-muted-foreground flex min-h-11 w-full items-center justify-center gap-2 border-0 shadow-sm disabled:opacity-100 disabled:shadow-none lg:min-h-9'>
                                 {showLoadingState && <Loader2 className='h-4 w-4 animate-spin' />}
                                 {showLoadingState ? t('generate.loading') : t('generate.submit')}
                             </Button>

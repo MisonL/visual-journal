@@ -75,11 +75,9 @@ function formatResolution(
 
 function ReadonlyField({ label, children }: { label: string; children: React.ReactNode }) {
     return (
-        <div className='space-y-1'>
-            <p className='text-muted-foreground'>{label}</p>
-            <div className='border-border bg-background/68 flex h-8 items-center rounded-md border px-3 font-medium'>
-                {children}
-            </div>
+        <div className='min-w-0 space-y-0.5'>
+            <p className='text-muted-foreground text-[11px] leading-4'>{label}</p>
+            <p className='text-foreground min-w-0 truncate text-sm leading-5 font-medium'>{children}</p>
         </div>
     );
 }

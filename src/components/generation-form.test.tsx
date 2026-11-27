@@ -195,11 +195,11 @@ describe('GenerationForm submit footer', () => {
         const html = renderGenerationForm();
 
         assertSubmitFooterAvailable(html, '生成图像');
-        assert.match(html, /grid grid-cols-\[minmax\(0,1fr\)_minmax\(0,1fr\)\] gap-1\.5 text-xs/);
-        assert.match(html, /min-w-0 items-center justify-center rounded-md/);
+        assert.match(html, /flex min-w-0 flex-wrap items-center gap-x-1\.5/);
         assert.match(html, /min-h-11 min-w-0 items-center justify-center/);
         assert.match(html, /h-3\.5 w-3\.5 shrink-0" aria-hidden="true"/);
-        assert.match(html, /min-w-0 whitespace-normal/);
+        assert.match(html, /min-w-0 truncate/);
+        assert.match(html, /text-\[11px\] leading-4/);
         assert.match(html, /focus-visible:ring-2 focus-visible:outline-none/);
         assert.doesNotMatch(html, /text-center whitespace-nowrap/);
         assert.doesNotMatch(html, /min-\[1760px\]:flex/);

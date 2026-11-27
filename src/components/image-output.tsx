@@ -526,19 +526,23 @@ export function ImageOutput({
             <div className='workbench-panel-header border-border/70 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-3'>
                 <h2 className='editorial-title text-xl font-semibold'>{t('output.previewTitle')}</h2>
                 <div className='text-muted-foreground ui-stat flex flex-wrap items-center gap-3 text-xs'>
-                    <span className='inline-flex items-center gap-1.5'>
-                        {isLoading ? (
-                            <Loader2 className='text-primary h-3.5 w-3.5 animate-spin' />
-                        ) : (
-                            <span
-                                className={cn(
-                                    'h-2 w-2 rounded-full',
-                                    imageBatch && imageBatch.length > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/45'
-                                )}
-                            />
-                        )}
-                        {previewStateLabel}
-                    </span>
+                    {!isGenerateEmptyState && (
+                        <span className='inline-flex items-center gap-1.5'>
+                            {isLoading ? (
+                                <Loader2 className='text-primary h-3.5 w-3.5 animate-spin' />
+                            ) : (
+                                <span
+                                    className={cn(
+                                        'h-2 w-2 rounded-full',
+                                        imageBatch && imageBatch.length > 0
+                                            ? 'bg-emerald-500'
+                                            : 'bg-muted-foreground/45'
+                                    )}
+                                />
+                            )}
+                            {previewStateLabel}
+                        </span>
+                    )}
                     {previewMetaItems.map((item) => (
                         <span key={item}>{item}</span>
                     ))}
