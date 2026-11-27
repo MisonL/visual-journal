@@ -204,21 +204,21 @@ export function ActivityTimeline({
                 'border-border/60 shrink-0 border-t',
                 expanded
                     ? 'bg-background/48 p-3 lg:mt-1 lg:min-h-[16.5rem] lg:border-t-0 lg:bg-transparent xl:max-h-[13rem] xl:min-h-0 xl:flex-none'
-                    : 'px-3 py-2 lg:mt-1 lg:border-t-0 lg:bg-transparent xl:flex-none'
+                    : 'px-3 py-1.5 lg:mt-1 lg:border-t-0 lg:bg-transparent xl:flex-none'
             )}>
             <div
                 className={cn(
                     'border-border bg-card rounded-md border',
                     expanded
                         ? 'space-y-2 p-2.5 shadow-[0_6px_16px_rgb(15,23,42,0.06)] xl:flex xl:h-full xl:min-h-0 xl:flex-col'
-                        : 'px-2.5 py-2'
+                        : 'px-2.5 py-1.5'
                 )}>
                 <button
                     type='button'
                     onClick={() => setIsExpanded((current) => !current)}
                     aria-expanded={expanded}
                     aria-controls='generation-activity-list'
-                    className='focus-visible:ring-ring flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none'>
+                    className='focus-visible:ring-ring hover:bg-muted/50 flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm px-1 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none'>
                     <span className='flex min-w-0 items-center gap-2'>
                         <span className={cn('h-2 w-2 shrink-0 rounded-full', getActivityToneClass(latestTone))} />
                         <span className='text-foreground truncate text-sm font-medium'>

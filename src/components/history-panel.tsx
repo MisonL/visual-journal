@@ -904,11 +904,12 @@ function HistoryPanelImpl({
                                                             setOpenCostDialogId(itemKey);
                                                         }}
                                                         className={cn(
-                                                            'ui-stat absolute top-7 right-1 z-20 flex min-h-9 cursor-pointer items-center gap-0.5 rounded-sm px-2 py-1 text-[11px] text-white shadow-sm transition-[background-color,transform] hover:-translate-y-0.5 active:translate-y-0 lg:min-h-7',
+                                                            'ui-stat absolute top-7 right-1 z-20 inline-flex min-h-6 cursor-pointer items-center gap-0.5 rounded-sm px-1.5 py-1 text-[11px] leading-4 font-medium text-white shadow-sm transition-[background-color,transform] hover:-translate-y-0.5 active:translate-y-0',
                                                             costBadge.actual
                                                                 ? 'bg-secondary text-secondary-foreground hover:bg-secondary/85'
                                                                 : 'bg-foreground/80 text-background hover:bg-foreground/70'
                                                         )}
+                                                        title={`${t('history.showCost')} ${costBadge.label}`}
                                                         aria-label={`${t('history.showCost')} ${costBadge.label}`}>
                                                         {costBadge.label}
                                                     </button>
