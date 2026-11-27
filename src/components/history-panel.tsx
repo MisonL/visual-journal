@@ -461,13 +461,13 @@ function HistoryPanelImpl({
                 'workbench-panel text-card-foreground border-border flex h-auto min-h-[17.5rem] w-full flex-col gap-0 overflow-hidden rounded-lg border py-0 xl:h-full xl:min-h-0'
             )}>
             <CardHeader className='workbench-panel-header border-border/70 flex flex-col gap-2 border-b px-4 pt-3 !pb-3'>
-                {estimatedImages > 0 ? (
-                    <div className='flex items-center justify-between gap-3'>
+                <div className='flex min-w-0 items-center justify-between gap-2'>
+                    {estimatedImages > 0 ? (
                         <Dialog open={isTotalCostDialogOpen} onOpenChange={setIsTotalCostDialogOpen}>
                             <DialogTrigger asChild>
                                 <button
                                     type='button'
-                                    className='text-muted-foreground hover:text-foreground ui-stat -my-1 inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-md px-0.5 text-xs transition-colors'
+                                    className='text-muted-foreground hover:text-foreground ui-stat -my-1 inline-flex min-h-9 min-w-0 cursor-pointer items-center gap-1 truncate rounded-md px-0.5 text-xs transition-colors'
                                     aria-label={t('history.showTotalCost')}>
                                     {t('history.totalCost', { cost: totalCost.toFixed(4) })}
                                 </button>
@@ -536,8 +536,38 @@ function HistoryPanelImpl({
                                 </DialogFooter>
                             </DialogContent>
                         </Dialog>
-                    </div>
-                ) : null}
+                    ) : (
+                        <span aria-hidden='true' />
+                    )}
+                    {history.length > 0 && effectiveActiveTab === 'history' ? (
+                        <div className='flex shrink-0 items-center gap-0.5'>
+                            {canManageRetention ? (
+                                <Button
+                                    type='button'
+                                    variant='ghost'
+                                    size='sm'
+                                    onClick={handleRetentionSelectionModeChange}
+                                    className='text-muted-foreground hover:text-foreground min-h-11 px-2 text-xs lg:min-h-8'
+                                    aria-label={
+                                        isRetentionSelectionActive
+                                            ? t('retention.exitSelection')
+                                            : t('retention.selectHistory')
+                                    }
+                                    title={t('retention.hint')}>
+                                    {isRetentionSelectionActive ? <X className='h-3.5 w-3.5' /> : null}
+                                    {isRetentionSelectionActive ? t('retention.exitSelection') : t('retention.select')}
+                                </Button>
+                            ) : null}
+                            <Button
+                                variant='ghost'
+                                size='sm'
+                                onClick={onClearHistory}
+                                className='text-muted-foreground hover:text-foreground min-h-11 rounded-md px-2 py-1 lg:min-h-8'>
+                                {t('history.clear')}
+                            </Button>
+                        </div>
+                    ) : null}
+                </div>
                 <Tabs
                     value={effectiveActiveTab}
                     onValueChange={(value) => {
@@ -561,36 +591,6 @@ function HistoryPanelImpl({
                     <TabsContent value='inspiration' forceMount className='hidden' />
                     <TabsContent value='history' forceMount className='hidden' />
                 </Tabs>
-                {history.length > 0 && effectiveActiveTab === 'history' ? (
-                    <div className='flex items-center justify-between gap-2'>
-                        {canManageRetention ? (
-                            <Button
-                                type='button'
-                                variant='ghost'
-                                size='sm'
-                                onClick={handleRetentionSelectionModeChange}
-                                className='text-muted-foreground hover:text-foreground min-h-11 px-2 text-xs lg:min-h-8'
-                                aria-label={
-                                    isRetentionSelectionActive
-                                        ? t('retention.exitSelection')
-                                        : t('retention.selectHistory')
-                                }
-                                title={t('retention.hint')}>
-                                {isRetentionSelectionActive ? <X className='h-3.5 w-3.5' /> : null}
-                                {isRetentionSelectionActive ? t('retention.exitSelection') : t('retention.select')}
-                            </Button>
-                        ) : (
-                            <span />
-                        )}
-                        <Button
-                            variant='ghost'
-                            size='sm'
-                            onClick={onClearHistory}
-                            className='text-muted-foreground hover:text-foreground min-h-11 rounded-md px-2 py-1 lg:min-h-8'>
-                            {t('history.clear')}
-                        </Button>
-                    </div>
-                ) : null}
             </CardHeader>
             <CardContent
                 className={cn(
