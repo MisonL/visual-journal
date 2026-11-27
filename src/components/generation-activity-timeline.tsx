@@ -3,7 +3,7 @@
 import { selectAnnouncedGenerationActivity, type GenerationActivityItem } from '@/lib/generation-activity';
 import { getHistoryEntryId, type HistoryMetadata } from '@/lib/history-metadata';
 import { cn } from '@/lib/utils';
-import { FileImage } from 'lucide-react';
+import { ChevronDown, FileImage } from 'lucide-react';
 import Image from 'next/image';
 import { useState } from 'react';
 
@@ -183,35 +183,77 @@ export function ActivityTimeline({
     activityItems,
     history,
     onSelectImage,
-    onClearHistory,
     getImageSrc,
     formatStatusTime,
     formatDuration,
     t
 }: ActivityTimelineProps) {
+    const [isExpanded, setIsExpanded] = useState(false);
     const hasActivity = activityItems.length > 0 || history.length > 0;
     const liveActivity = selectAnnouncedGenerationActivity(activityItems);
 
     if (!hasActivity) return null;
 
+    const expanded = isExpanded || Boolean(liveActivity);
+    const latestTone = liveActivity ? liveActivity.tone : history[0]?.status === 'failed' ? 'warning' : 'success';
+    const latestLabel = liveActivity ? liveActivity.label : history[0] ? formatStatusTime(history[0].timestamp) : '';
+
     return (
-        <div className='border-border/60 bg-background/48 shrink-0 border-t p-3 lg:mt-1 lg:min-h-[16.5rem] lg:border-t-0 lg:bg-transparent xl:max-h-[13rem] xl:min-h-0 xl:flex-none'>
-            <div className='border-border bg-card space-y-2 rounded-md border p-2.5 shadow-[0_6px_16px_rgb(15,23,42,0.06)] xl:flex xl:h-full xl:min-h-0 xl:flex-col'>
-                <div className='flex items-center justify-between gap-2'>
-                    <div className='min-w-0'>
-                        <div className='flex items-center gap-2'>
-                            <span className='h-2 w-2 rounded-full bg-amber-500' />
-                            <p className='text-sm font-medium'>{t('history.generationStatus')}</p>
-                        </div>
-                        <p className='text-muted-foreground mt-0.5 text-[11px] leading-4 break-words'>
-                            {t('history.generationStatusHint')}
-                        </p>
-                    </div>
-                </div>
+        <div
+            className={cn(
+                'border-border/60 shrink-0 border-t',
+                expanded
+                    ? 'bg-background/48 p-3 lg:mt-1 lg:min-h-[16.5rem] lg:border-t-0 lg:bg-transparent xl:max-h-[13rem] xl:min-h-0 xl:flex-none'
+                    : 'px-3 py-2 lg:mt-1 lg:border-t-0 lg:bg-transparent xl:flex-none'
+            )}>
+            <div
+                className={cn(
+                    'border-border bg-card rounded-md border',
+                    expanded
+                        ? 'space-y-2 p-2.5 shadow-[0_6px_16px_rgb(15,23,42,0.06)] xl:flex xl:h-full xl:min-h-0 xl:flex-col'
+                        : 'px-2.5 py-2'
+                )}>
+                <button
+                    type='button'
+                    onClick={() => setIsExpanded((current) => !current)}
+                    aria-expanded={expanded}
+                    aria-controls='generation-activity-list'
+                    className='focus-visible:ring-ring flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none'>
+                    <span className='flex min-w-0 items-center gap-2'>
+                        <span className={cn('h-2 w-2 shrink-0 rounded-full', getActivityToneClass(latestTone))} />
+                        <span className='text-foreground truncate text-sm font-medium'>
+                            {t('history.generationStatus')}
+                        </span>
+                        {latestLabel ? (
+                            <span className='text-muted-foreground min-w-0 truncate text-[11px] tabular-nums'>
+                                {latestLabel}
+                            </span>
+                        ) : null}
+                    </span>
+                    <ChevronDown
+                        aria-hidden='true'
+                        className={cn(
+                            'text-muted-foreground h-4 w-4 shrink-0 transition-transform duration-200',
+                            expanded && 'rotate-180'
+                        )}
+                    />
+                </button>
                 <p role='status' aria-live='polite' aria-atomic='true' className='sr-only'>
                     {liveActivity ? `${liveActivity.label} ${liveActivity.detail}` : ''}
                 </p>
-                <div className='max-h-56 space-y-2 overflow-y-auto pr-1 text-xs lg:max-h-[12.5rem] xl:max-h-none xl:min-h-0 xl:flex-1'>
+                <p
+                    className={cn(
+                        'text-muted-foreground mt-0.5 text-[11px] leading-4 break-words',
+                        !expanded && 'hidden'
+                    )}>
+                    {t('history.generationStatusHint')}
+                </p>
+                <div
+                    id='generation-activity-list'
+                    className={cn(
+                        'max-h-56 space-y-2 overflow-y-auto pr-1 text-xs lg:max-h-[12.5rem] xl:max-h-none xl:min-h-0 xl:flex-1',
+                        !expanded && 'hidden'
+                    )}>
                     <GenerationActivityRows items={activityItems} t={t} compact />
                     {history.slice(0, 4).map((item, index) => (
                         <ActivityHistoryRow

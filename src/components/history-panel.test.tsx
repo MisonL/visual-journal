@@ -734,6 +734,32 @@ describe('HistoryPanel recent history actions', () => {
         }
     });
 
+    it('keeps the activity timeline collapsed until the user opens it', () => {
+        const collapsedHtml = renderHistoryPanel([batchHistoryItem], [inspirationItem]);
+
+        assert.match(collapsedHtml, /aria-expanded="false"/);
+        assert.match(collapsedHtml, /aria-controls="generation-activity-list"/);
+        assert.doesNotMatch(collapsedHtml, /xl:max-h-\[13rem\]/);
+        assert.match(collapsedHtml, /id="generation-activity-list"[^>]*class="[^"]*hidden/);
+
+        const expandedHtml = renderHistoryPanel(
+            [batchHistoryItem],
+            [inspirationItem],
+            [
+                {
+                    id: 'generating',
+                    label: '正在生成',
+                    detail: '正在提交创作单。',
+                    tone: 'progress'
+                }
+            ]
+        );
+
+        assert.match(expandedHtml, /aria-expanded="true"/);
+        assert.match(expandedHtml, /xl:max-h-\[13rem\]/);
+        assert.doesNotMatch(expandedHtml, /id="generation-activity-list"[^>]*class="[^"]*hidden/);
+    });
+
     it('announces saved completion after retained streaming preview activity', () => {
         const html = renderHistoryPanel(
             [historyItem],
