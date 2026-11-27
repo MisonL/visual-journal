@@ -495,7 +495,7 @@ describe('page state regressions', () => {
         );
         assert.match(
             styles,
-            /@media \(min-width: 1280px\) \{[\s\S]*?grid-template-columns: minmax\(320px, 360px\) minmax\(0, 1fr\) minmax\(232px, 272px\);/
+            /@media \(min-width: 1280px\) \{[\s\S]*?grid-template-columns: minmax\(320px, 360px\) minmax\(0, 1fr\) minmax\(280px, 320px\);/
         );
         assert.match(
             styles,

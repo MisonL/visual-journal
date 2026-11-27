@@ -378,7 +378,7 @@
 
     @media (min-width: 1280px) {
         .workbench-layout {
-            grid-template-columns: minmax(320px, 360px) minmax(0, 1fr) minmax(232px, 272px);
+            grid-template-columns: minmax(320px, 360px) minmax(0, 1fr) minmax(280px, 320px);
         }
     }
 
