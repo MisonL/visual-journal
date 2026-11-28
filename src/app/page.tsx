@@ -1052,16 +1052,15 @@ export default function HomePage() {
 
     // 生成中每秒推进一次已用时间，让「还在等」和「已经卡死」区分得开。
     React.useEffect(() => {
-        if (!isLoading) {
-            setGenerationElapsedSeconds(0);
-            return;
-        }
+        if (!isLoading) return;
         const startedAt = Date.now();
-        setGenerationElapsedSeconds(0);
         const timer = window.setInterval(() => {
             setGenerationElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
         }, 1000);
-        return () => window.clearInterval(timer);
+        return () => {
+            window.clearInterval(timer);
+            setGenerationElapsedSeconds(0);
+        };
     }, [isLoading]);
 
     const handleCancelGeneration = React.useCallback(() => {
@@ -4457,7 +4456,7 @@ export default function HomePage() {
                                         baseImagePreviewUrl={editSourceImagePreviewUrls[0] || null}
                                         streamingPreviewImages={streamingPreviewImages}
                                         isStreamingRequest={activeRequestStreaming}
-                                        elapsedSeconds={generationElapsedSeconds}
+                                        elapsedSeconds={isLoading ? generationElapsedSeconds : 0}
                                         onCancel={isLoading ? handleCancelGeneration : undefined}
                                         clientPasswordHash={clientPasswordHash}
                                         canOpenLogs={canOpenLogs}

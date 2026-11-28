@@ -88,6 +88,8 @@ type HistoryPanelProps = {
     onUpdatePermanentSave?: (action: 'preserve' | 'release', filenames: string[]) => Promise<void>;
 };
 
+const EMPTY_FAILED_THUMBNAILS: Record<string, boolean> = {};
+
 type HistoryPanelTab = 'inspiration' | 'history';
 
 export function resolveHistoryPanelTabSync(input: {
@@ -308,16 +310,24 @@ function HistoryPanelImpl({
     const [isTotalCostDialogOpen, setIsTotalCostDialogOpen] = React.useState(false);
     const [copiedHistoryId, setCopiedHistoryId] = React.useState<string | null>(null);
     const [imageResolutions, setImageResolutions] = React.useState<Record<string, string>>({});
-    const [failedThumbnails, setFailedThumbnails] = React.useState<Record<string, boolean>>({});
     // 历史条目变化时重试缩略图：运行目录被清理过后，重试能立刻恢复，
     // 而不是把「预览不可用」永久钉在这一批文件名上。
     const historyThumbnailSignature = React.useMemo(
         () => history.map((item) => item.images?.[0]?.filename ?? '').join('|'),
         [history]
     );
-    React.useEffect(() => {
-        setFailedThumbnails({});
-    }, [historyThumbnailSignature]);
+    const [failedThumbnailsState, setFailedThumbnailsState] = React.useState<{
+        signature: string;
+        entries: Record<string, boolean>;
+    }>(() => ({ signature: historyThumbnailSignature, entries: {} }));
+    // 条目标识变了就丢弃旧的失败记录；在渲染期调整，避免额外的副作用轮次。
+    if (failedThumbnailsState.signature !== historyThumbnailSignature) {
+        setFailedThumbnailsState({ signature: historyThumbnailSignature, entries: {} });
+    }
+    const failedThumbnails =
+        failedThumbnailsState.signature === historyThumbnailSignature
+            ? failedThumbnailsState.entries
+            : EMPTY_FAILED_THUMBNAILS;
     const [expandedBatchId, setExpandedBatchId] = React.useState<string | null>(null);
     const [isSelectingRetention, setIsSelectingRetention] = React.useState(false);
     const [selectedRetentionFilenames, setSelectedRetentionFilenames] = React.useState<Set<string>>(() => new Set());
@@ -441,9 +451,9 @@ function HistoryPanelImpl({
         });
     }, []);
     const handleThumbnailError = React.useCallback((filename: string) => {
-        setFailedThumbnails((current) => {
-            if (current[filename]) return current;
-            return { ...current, [filename]: true };
+        setFailedThumbnailsState((current) => {
+            if (current.entries[filename]) return current;
+            return { ...current, entries: { ...current.entries, [filename]: true } };
         });
     }, []);
     const formatResolution = React.useCallback(
