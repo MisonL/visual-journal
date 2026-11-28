@@ -218,7 +218,7 @@ export function ActivityTimeline({
                     onClick={() => setIsExpanded((current) => !current)}
                     aria-expanded={expanded}
                     aria-controls='generation-activity-list'
-                    className='focus-visible:ring-ring hover:bg-muted/50 flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm px-1 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none'>
+                    className='focus-visible:ring-ring hover:bg-muted/50 flex min-h-11 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm px-1 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none lg:min-h-0'>
                     <span className='flex min-w-0 items-center gap-2'>
                         <span className={cn('h-2 w-2 shrink-0 rounded-full', getActivityToneClass(latestTone))} />
                         <span className='text-foreground truncate text-sm font-medium'>

@@ -467,7 +467,7 @@ function HistoryPanelImpl({
                             <DialogTrigger asChild>
                                 <button
                                     type='button'
-                                    className='text-muted-foreground hover:text-foreground ui-stat -my-1 inline-flex min-h-9 min-w-0 cursor-pointer items-center gap-1 truncate rounded-md px-0.5 text-xs transition-colors'
+                                    className='text-muted-foreground hover:text-foreground ui-stat -my-1 inline-flex min-h-11 min-w-0 cursor-pointer items-center gap-1 truncate rounded-md px-0.5 text-xs transition-colors lg:min-h-6'
                                     aria-label={t('history.showTotalCost')}>
                                     {t('history.totalCost', { cost: totalCost.toFixed(4) })}
                                 </button>
@@ -547,7 +547,7 @@ function HistoryPanelImpl({
                                     variant='ghost'
                                     size='sm'
                                     onClick={handleRetentionSelectionModeChange}
-                                    className='text-muted-foreground hover:text-foreground min-h-11 px-2 text-xs lg:min-h-8'
+                                    className='text-muted-foreground hover:text-foreground min-h-11 min-w-11 px-2 text-xs lg:min-h-8 lg:min-w-0'
                                     aria-label={
                                         isRetentionSelectionActive
                                             ? t('retention.exitSelection')
@@ -912,7 +912,7 @@ function HistoryPanelImpl({
                                                             setOpenCostDialogId(itemKey);
                                                         }}
                                                         className={cn(
-                                                            'ui-stat absolute top-7 right-1 z-20 inline-flex min-h-6 cursor-pointer items-center gap-0.5 rounded-sm px-1.5 py-1 text-[11px] leading-4 font-medium text-white shadow-sm transition-[background-color,transform] hover:-translate-y-0.5 active:translate-y-0',
+                                                            'ui-stat absolute top-7 right-1 z-20 inline-flex min-h-9 cursor-pointer items-center gap-0.5 rounded-sm px-1.5 py-1 text-[11px] leading-4 font-medium text-white shadow-sm transition-[background-color,transform] hover:-translate-y-0.5 active:translate-y-0 lg:min-h-6',
                                                             costBadge.actual
                                                                 ? 'bg-secondary text-secondary-foreground hover:bg-secondary/85'
                                                                 : 'bg-foreground/80 text-background hover:bg-foreground/70'

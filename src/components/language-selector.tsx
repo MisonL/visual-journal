@@ -27,7 +27,10 @@ export function LanguageSelector({ className }: LanguageSelectorProps) {
                 aria-label={t('app.language')}
                 data-language-selector
                 size='sm'
-                className={cn('bg-card/80 h-11 min-w-28 shrink-0 shadow-sm lg:h-9', className)}>
+                className={cn(
+                    'bg-card/80 min-w-28 shrink-0 shadow-sm data-[size=sm]:h-11 lg:data-[size=sm]:h-9',
+                    className
+                )}>
                 <SelectValue />
             </SelectTrigger>
             <SelectContent align='end'>
