@@ -491,7 +491,7 @@ describe('page state regressions', () => {
         assert.doesNotMatch(source, /min-\[1160px\]/);
         assert.match(
             styles,
-            /@media \(min-width: 1160px\) \{[\s\S]*?\.workbench-layout \{[\s\S]*?grid-template-columns: minmax\(320px, 340px\) minmax\(0, 1fr\) minmax\(220px, 244px\);/
+            /@media \(min-width: 1160px\) \{[\s\S]*?\.workbench-layout \{[\s\S]*?grid-template-columns: minmax\(320px, 340px\) minmax\(0, 1fr\) minmax\(248px, 272px\);/
         );
         assert.match(
             styles,

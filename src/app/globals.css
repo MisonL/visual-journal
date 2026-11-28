@@ -362,7 +362,7 @@
             min-height: 0;
             align-items: stretch;
             grid-template-rows: minmax(0, 1fr);
-            grid-template-columns: minmax(320px, 340px) minmax(0, 1fr) minmax(220px, 244px);
+            grid-template-columns: minmax(320px, 340px) minmax(0, 1fr) minmax(248px, 272px);
         }
 
         .workbench-history-column {
