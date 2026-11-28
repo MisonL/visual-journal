@@ -780,7 +780,10 @@ function HistoryPanelImpl({
                                                 isFailedItem || (isRetentionSelectionActive && isRetentionManagedItem)
                                             }
                                             className={cn(
-                                                'focus:ring-ring focus:ring-offset-background border-border relative block aspect-square w-full overflow-hidden rounded-t-md border transition-[border-color,filter,transform,box-shadow] duration-150 focus:ring-2 focus:ring-offset-2 focus:outline-none active:translate-y-0 lg:aspect-[5/4]',
+                                                'focus:ring-ring focus:ring-offset-background border-border relative block w-full overflow-hidden rounded-t-md border transition-[border-color,filter,transform,box-shadow] duration-150 focus:ring-2 focus:ring-offset-2 focus:outline-none active:translate-y-0',
+                                                isFailedItem || isThumbnailUnavailable
+                                                    ? 'aspect-[2/1] h-28 lg:aspect-auto lg:h-28'
+                                                    : 'aspect-square lg:aspect-[5/4]',
                                                 isFailedItem || (isRetentionSelectionActive && isRetentionManagedItem)
                                                     ? 'cursor-default'
                                                     : 'hover:border-foreground/20 cursor-pointer hover:-translate-y-0.5 hover:brightness-110'
@@ -851,22 +854,24 @@ function HistoryPanelImpl({
                                                     {imageCount}
                                                 </div>
                                             )}
-                                            <div className='pointer-events-none absolute bottom-1 left-1 z-10 flex items-center gap-1'>
-                                                <div className='bg-background/85 text-muted-foreground border-border flex items-center gap-1 rounded-sm border px-1 py-0.5 text-[11px]'>
-                                                    {originalStorageMode === 'fs' ? (
-                                                        <HardDrive size={12} className='text-muted-foreground' />
-                                                    ) : (
-                                                        <Database size={12} className='text-primary' />
-                                                    )}
-                                                    <span>{getStorageLabel(originalStorageMode, t)}</span>
-                                                </div>
-                                                {item.output_format && (
+                                            {!(isFailedItem || isThumbnailUnavailable) && (
+                                                <div className='pointer-events-none absolute bottom-1 left-1 z-10 flex items-center gap-1'>
                                                     <div className='bg-background/85 text-muted-foreground border-border flex items-center gap-1 rounded-sm border px-1 py-0.5 text-[11px]'>
-                                                        <FileImage size={12} className='text-muted-foreground' />
-                                                        <span>{getImageOutputFormatLabel(outputFormat, t)}</span>
+                                                        {originalStorageMode === 'fs' ? (
+                                                            <HardDrive size={12} className='text-muted-foreground' />
+                                                        ) : (
+                                                            <Database size={12} className='text-primary' />
+                                                        )}
+                                                        <span>{getStorageLabel(originalStorageMode, t)}</span>
                                                     </div>
-                                                )}
-                                            </div>
+                                                    {item.output_format && (
+                                                        <div className='bg-background/85 text-muted-foreground border-border flex items-center gap-1 rounded-sm border px-1 py-0.5 text-[11px]'>
+                                                            <FileImage size={12} className='text-muted-foreground' />
+                                                            <span>{getImageOutputFormatLabel(outputFormat, t)}</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                         </button>
                                         {isRetentionManagedItem && firstImageIsPermanentlySaved ? (
                                             <span
