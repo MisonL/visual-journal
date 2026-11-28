@@ -302,6 +302,15 @@ export function ImageOutput({
     const compareError =
         isSelectedImageUnavailable || isCandidateCompareTargetUnavailable ? t('output.compareUnavailable') : null;
     const selectedImageDimensions = selectedImage ? imageDimensions[selectedImage.filename] : null;
+    // 单图预览框跟随图片自身比例：方图不再被 4:3 画框左右留白，极端比例则夹在安全区间内。
+    const singlePreviewFilename =
+        typeof viewMode === 'number' && imageBatch?.[viewMode] ? imageBatch[viewMode].filename : null;
+    // 尺寸未就绪时不给宽高比：画框先按内容撑开，测到尺寸后再切换，避免 4:3 的瞬间跳变。
+    const singlePreviewRatio = React.useMemo(() => {
+        const dimensions = singlePreviewFilename ? imageDimensions[singlePreviewFilename] : undefined;
+        if (!dimensions?.width || !dimensions?.height) return null;
+        return Math.min(2.4, Math.max(0.62, dimensions.width / dimensions.height));
+    }, [imageDimensions, singlePreviewFilename]);
     const hasFailure = !isLoading && !hasSelectedImageBatch && Boolean(failureMessage);
     const hasEditReferencePreview = currentMode === 'edit' && Boolean(baseImagePreviewUrl);
     const isGenerateEmptyState = !isLoading && !hasFailure && !hasSelectedImageBatch && currentMode === 'generate';
@@ -703,7 +712,11 @@ export function ImageOutput({
                     ) : imageBatch[viewMode] ? (
                         <div
                             key={imageBatch[viewMode].filename}
-                            className='photo-paper reveal-image relative aspect-[4/3] w-full max-w-[780px] p-3 2xl:max-w-[860px]'>
+                            style={singlePreviewRatio ? { aspectRatio: singlePreviewRatio } : undefined}
+                            className={cn(
+                                'photo-paper reveal-image relative max-h-full w-full max-w-[780px] p-3 2xl:max-w-[860px]',
+                                singlePreviewRatio ? null : 'aspect-[4/3]'
+                            )}>
                             <Image
                                 src={imageBatch[viewMode].path}
                                 alt={resolvedAltText}
