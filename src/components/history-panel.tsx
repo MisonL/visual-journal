@@ -731,6 +731,9 @@ function HistoryPanelImpl({
                                 !!firstImage && activeSelectedRetentionFilenames.has(firstImage.filename);
                             const outputFormat = item.output_format || 'png';
                             const resolutionLabel = formatResolution(item, firstImage);
+                            const qualityLabel = getImageQualityLabel(item.quality, t);
+                            const backgroundLabel = getImageBackgroundLabel(item.background, t);
+                            const moderationLabel = getImageModerationLabel(item.moderation, t);
                             const costBadge = getCostBadge(item, {
                                 actual: t('history.actualCostShort'),
                                 estimated: t('history.estimatedCostShort'),
@@ -1160,13 +1163,13 @@ function HistoryPanelImpl({
                                             <span className='text-foreground font-medium'>
                                                 {t('history.quality')}
                                             </span>{' '}
-                                            {getImageQualityLabel(item.quality, t)}
+                                            {qualityLabel}
                                             <span className='text-muted-foreground/50 px-1'>·</span>
                                             <span className='text-foreground font-medium'>{t('history.bg')}</span>{' '}
-                                            {getImageBackgroundLabel(item.background, t)}
+                                            {backgroundLabel}
                                             <span className='text-muted-foreground/50 px-1'>·</span>
                                             <span className='text-foreground font-medium'>{t('history.mod')}</span>{' '}
-                                            {getImageModerationLabel(item.moderation, t)}
+                                            {moderationLabel}
                                         </p>
                                         <p
                                             className='mt-2 max-h-10 min-h-8 overflow-hidden leading-5 break-words'
@@ -1176,48 +1179,50 @@ function HistoryPanelImpl({
                                         {!isFailedItem && (
                                             <div className='mt-2 space-y-1'>
                                                 <div className='flex items-center justify-between gap-2'>
-                                                    <span className='text-muted-foreground text-[11px]'>
-                                                        {t('history.resultFeedback')}
-                                                    </span>
-                                                    <span className='text-muted-foreground text-[11px]'>
+                                                    <span className='text-muted-foreground min-w-0 truncate text-[11px]'>
+                                                        <span className='text-foreground/80 font-medium'>
+                                                            {t('history.resultFeedback')}
+                                                        </span>{' '}
                                                         {resultFeedback
                                                             ? `${resultFeedbackLabel} ${formatStatusTime(resultFeedback.updatedAt)}`
                                                             : resultFeedbackLabel}
                                                     </span>
-                                                </div>
-                                                <div className='grid grid-cols-2 gap-1'>
-                                                    <Button
-                                                        type='button'
-                                                        variant={
-                                                            resultFeedback?.value === 'usable' ? 'secondary' : 'outline'
-                                                        }
-                                                        size='sm'
-                                                        className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-2'
-                                                        onClick={() => onMarkResultFeedback(item, 'usable')}
-                                                        aria-pressed={resultFeedback?.value === 'usable'}
-                                                        aria-label={t('history.markResultUsable')}>
-                                                        <ThumbsUp className='h-3.5 w-3.5' />
-                                                        <span className='truncate'>
-                                                            {t('history.resultFeedbackUsable')}
-                                                        </span>
-                                                    </Button>
-                                                    <Button
-                                                        type='button'
-                                                        variant={
-                                                            resultFeedback?.value === 'needs_revision'
-                                                                ? 'secondary'
-                                                                : 'outline'
-                                                        }
-                                                        size='sm'
-                                                        className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-2'
-                                                        onClick={() => onMarkResultFeedback(item, 'needs_revision')}
-                                                        aria-pressed={resultFeedback?.value === 'needs_revision'}
-                                                        aria-label={t('history.markResultNeedsRevision')}>
-                                                        <ThumbsDown className='h-3.5 w-3.5' />
-                                                        <span className='truncate'>
-                                                            {t('history.resultFeedbackNeedsRevision')}
-                                                        </span>
-                                                    </Button>
+                                                    <div className='flex shrink-0 items-center gap-1'>
+                                                        <Button
+                                                            type='button'
+                                                            variant={
+                                                                resultFeedback?.value === 'usable'
+                                                                    ? 'secondary'
+                                                                    : 'outline'
+                                                            }
+                                                            size='sm'
+                                                            className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-2'
+                                                            onClick={() => onMarkResultFeedback(item, 'usable')}
+                                                            aria-pressed={resultFeedback?.value === 'usable'}
+                                                            aria-label={t('history.markResultUsable')}>
+                                                            <ThumbsUp className='h-3.5 w-3.5' />
+                                                            <span className='truncate'>
+                                                                {t('history.resultFeedbackUsable')}
+                                                            </span>
+                                                        </Button>
+                                                        <Button
+                                                            type='button'
+                                                            variant={
+                                                                resultFeedback?.value === 'needs_revision'
+                                                                    ? 'secondary'
+                                                                    : 'outline'
+                                                            }
+                                                            size='sm'
+                                                            className='min-h-11 min-w-0 px-2 text-[11px] lg:h-7 lg:min-h-0 lg:px-2'
+                                                            onClick={() => onMarkResultFeedback(item, 'needs_revision')}
+                                                            aria-pressed={resultFeedback?.value === 'needs_revision'}
+                                                            aria-label={t('history.markResultNeedsRevision')}>
+                                                            <ThumbsDown className='h-3.5 w-3.5' />
+                                                            <span className='truncate'>
+                                                                {t('history.resultFeedbackNeedsRevision')}
+                                                            </span>
+                                                        </Button>
+                                                    </div>
                                                 </div>
                                                 {resultFeedback && (
                                                     <>
@@ -1677,7 +1682,7 @@ function HistoryPanelImpl({
                                                 }}>
                                                 <DialogTrigger asChild>
                                                     <Button
-                                                        className='bg-destructive hover:bg-destructive/90 min-h-11 min-w-11 text-white lg:min-h-7 lg:min-w-7'
+                                                        className='bg-destructive hover:bg-destructive/90 min-h-11 min-w-11 text-white lg:h-7 lg:min-h-7 lg:w-7 lg:min-w-7'
                                                         onClick={(e) => {
                                                             e.stopPropagation();
                                                             onDeleteItemRequest(item);
