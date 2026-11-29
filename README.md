@@ -228,6 +228,14 @@ node skills/visual-journal-image-agent/scripts/generate-image.mjs \
 
 真实上游冒烟验证必须显式传入 `--allow-billable`。`npm run status` 和默认诊断只检查配置与合同，不会产生图片费用。
 
+整套测试在繁忙机器上并发跑时，个别 smoke 用例可能因排队触发 Node 默认的单用例 60 秒上限而误报超时。用 `VJ_TEST_TIMEOUT_MS` 显式放宽即可（默认行为不变）：
+
+```bash
+VJ_TEST_TIMEOUT_MS=180000 npm test
+```
+
+`npm run verify` 会在内部依次跑测试、lint、格式检查与构建；如果机器较慢导致测试步骤超时，先用上面的变量确认测试本身是绿的，再单独运行 `npm run verify -- --quick` 作为提交前基线。
+
 ## 常见问题
 
 | 问题              | 处理                                                               |

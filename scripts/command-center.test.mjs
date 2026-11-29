@@ -2079,6 +2079,20 @@ exit 1
         assert.equal(summary, 'error: spawn missing ENOENT');
     });
 
+    it('keeps the failing tail instead of the passing head when output is long', () => {
+        const passing = Array.from({ length: 400 }, (_, index) => `  ✔ case ${index}`);
+        const result = {
+            stdout: [...passing, '  ✖ accounts for the real failure', '  status: 1'].join('\n'),
+            status: 1
+        };
+
+        const summary = pickFailureOutput(result, 300);
+
+        assert.match(summary, /已省略/);
+        assert.match(summary, /✖ accounts for the real failure/);
+        assert.doesNotMatch(summary, /case 0\b/);
+    });
+
     it('includes non-zero exit status in failure summaries', () => {
         const summary = pickFailureOutput({ stdout: '', stderr: 'bad option', status: 129, signal: null });
 

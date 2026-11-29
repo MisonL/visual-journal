@@ -77,7 +77,9 @@ export function parseJsonPayload(output, label = 'command') {
         }
     }
     if (!sawCandidate) throw new Error(`${label} did not return JSON output.`);
-    throw new Error(`${label} returned invalid JSON: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+    throw new Error(
+        `${label} returned invalid JSON: ${lastError instanceof Error ? lastError.message : String(lastError)}`
+    );
 }
 
 export function redactBaseUrl(value) {
@@ -134,5 +136,11 @@ export function pickFailureOutput(result, maxLength = 4000) {
         .filter(Boolean)
         .join('\n')
         .trim();
-    return output.length > maxLength ? `${output.slice(0, maxLength)}...` : output;
+    if (output.length <= maxLength) return output;
+    // 失败结论（✖ 行、`ℹ fail` 汇总、退出状态）总在输出尾部；截头部会把真正要看的部分切掉。
+    // 从最近的换行处开始截，避免把首行截成半句。
+    const tail = output.slice(-maxLength);
+    const firstNewline = tail.indexOf('\n');
+    const aligned = firstNewline > 0 && firstNewline < 200 ? tail.slice(firstNewline + 1) : tail;
+    return `...(前面 ${output.length - aligned.length} 字符已省略)\n${aligned}`;
 }

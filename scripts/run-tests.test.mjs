@@ -5,6 +5,7 @@ import {
     DEFAULT_TEST_TIMEOUT_MS,
     findTestFiles,
     parseTestRunnerArguments,
+    resolveTestTimeoutMs,
     selectTestFiles
 } from './run-tests.mjs';
 import assert from 'node:assert/strict';
@@ -123,5 +124,30 @@ describe('test runner arguments', () => {
         } finally {
             await rm(root, { force: true, recursive: true });
         }
+    });
+});
+
+describe('test runner timeout override', () => {
+    it('defaults to the built-in timeout when VJ_TEST_TIMEOUT_MS is absent', () => {
+        assert.equal(resolveTestTimeoutMs({}), DEFAULT_TEST_TIMEOUT_MS);
+        assert.equal(resolveTestTimeoutMs({ VJ_TEST_TIMEOUT_MS: '  ' }), DEFAULT_TEST_TIMEOUT_MS);
+    });
+
+    it('accepts a positive integer override', () => {
+        assert.equal(resolveTestTimeoutMs({ VJ_TEST_TIMEOUT_MS: '180000' }), 180000);
+        assert.deepEqual(buildTestArguments(true, ['a.test.ts'], [], true, 180000), [
+            '--test',
+            `--test-concurrency=${DEFAULT_TEST_CONCURRENCY}`,
+            '--test-timeout=180000',
+            '--import',
+            'tsx',
+            'a.test.ts'
+        ]);
+    });
+
+    it('rejects a non-numeric override instead of silently falling back', () => {
+        assert.throws(() => resolveTestTimeoutMs({ VJ_TEST_TIMEOUT_MS: 'soon' }), /VJ_TEST_TIMEOUT_MS/);
+        assert.throws(() => resolveTestTimeoutMs({ VJ_TEST_TIMEOUT_MS: '0' }), /VJ_TEST_TIMEOUT_MS/);
+        assert.throws(() => resolveTestTimeoutMs({ VJ_TEST_TIMEOUT_MS: '-5' }), /VJ_TEST_TIMEOUT_MS/);
     });
 });

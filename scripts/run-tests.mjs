@@ -77,18 +77,31 @@ export function selectTestFiles(root, scope, nodeArguments) {
     return hasExplicitTestFile(nodeArguments) ? [] : findTestFiles(root, scope);
 }
 
+// 单测默认 60s：本地空闲时足够，但整套 240+ 文件在繁忙机器上并发跑时，
+// smoke 类用例会因排队而误伤。用 VJ_TEST_TIMEOUT_MS 显式放宽，默认行为不变。
+export function resolveTestTimeoutMs(environment = process.env) {
+    const raw = environment.VJ_TEST_TIMEOUT_MS;
+    if (raw === undefined || String(raw).trim() === '') return DEFAULT_TEST_TIMEOUT_MS;
+    const parsed = Number(String(raw).trim());
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new Error(`VJ_TEST_TIMEOUT_MS 必须是正整数，当前为 ${raw}`);
+    }
+    return parsed;
+}
+
 export function buildTestArguments(
     supportsTestConcurrency,
     testFiles = findTestFiles(),
     nodeArguments = [],
-    supportsTestTimeout = false
+    supportsTestTimeout = false,
+    timeoutMs = DEFAULT_TEST_TIMEOUT_MS
 ) {
     const defaultConcurrency =
         supportsTestConcurrency && !hasTestConcurrencyArgument(nodeArguments)
             ? [`--test-concurrency=${DEFAULT_TEST_CONCURRENCY}`]
             : [];
     const defaultTimeout =
-        supportsTestTimeout && !hasTestTimeoutArgument(nodeArguments) ? [`--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`] : [];
+        supportsTestTimeout && !hasTestTimeoutArgument(nodeArguments) ? [`--test-timeout=${timeoutMs}`] : [];
     return ['--test', ...defaultConcurrency, ...defaultTimeout, '--import', 'tsx', ...nodeArguments, ...testFiles];
 }
 
@@ -117,10 +130,20 @@ export function runTests(scope = 'all', nodeArguments = []) {
         console.error(`[test] Node ${process.version} 不支持 --test-concurrency，使用运行时默认并发。`);
     }
 
-    return spawn(process.execPath, buildTestArguments(supportsTestConcurrency, testFiles, nodeArguments, supportsTestTimeout), {
-        stdio: 'inherit',
-        env: buildTestEnvironment()
-    });
+    return spawn(
+        process.execPath,
+        buildTestArguments(
+            supportsTestConcurrency,
+            testFiles,
+            nodeArguments,
+            supportsTestTimeout,
+            resolveTestTimeoutMs()
+        ),
+        {
+            stdio: 'inherit',
+            env: buildTestEnvironment()
+        }
+    );
 }
 
 function main() {
