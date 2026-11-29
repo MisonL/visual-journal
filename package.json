@@ -4,7 +4,7 @@
     "license": "MIT",
     "private": true,
     "allowScripts": {
-        "better-sqlite3@13.0.1": true,
+        "better-sqlite3@13.2.0": true,
         "esbuild@0.28.1": true,
         "fsevents@2.3.3": true,
         "unrs-resolver@1.6.4": true
