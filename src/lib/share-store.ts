@@ -130,7 +130,9 @@ export async function readImageShare(token: string): Promise<ImageShareRecord | 
 }
 
 export async function readImageShareContent(record: ImageShareRecord): Promise<ImageShareContent> {
-    const buffer = await fs.readFile(assertShareContentPathAllowed(record.contentFilename));
+    // 路径由校验函数算出，静态分析看不到范围；不抑制追踪会把整个仓库（含图片目录）
+    // 打进服务端产物，镜像和 standalone 都会白白胖一圈。
+    const buffer = await fs.readFile(/* turbopackIgnore: true */ assertShareContentPathAllowed(record.contentFilename));
     return { buffer, mimeType: record.mimeType };
 }
 
