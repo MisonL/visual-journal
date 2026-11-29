@@ -2093,6 +2093,17 @@ exit 1
         assert.doesNotMatch(summary, /case 0\b/);
     });
 
+    it('keeps the docker compose timeout at ten minutes unless overridden', async () => {
+        const { resolveDockerComposeTimeoutMs } = await import('./deploy-local.mjs');
+
+        assert.equal(resolveDockerComposeTimeoutMs({}), 600000);
+        assert.equal(resolveDockerComposeTimeoutMs({ VJ_DOCKER_COMPOSE_TIMEOUT_MS: '1800000' }), 1800000);
+        assert.throws(
+            () => resolveDockerComposeTimeoutMs({ VJ_DOCKER_COMPOSE_TIMEOUT_MS: 'soon' }),
+            /VJ_DOCKER_COMPOSE_TIMEOUT_MS/
+        );
+    });
+
     it('includes non-zero exit status in failure summaries', () => {
         const summary = pickFailureOutput({ stdout: '', stderr: 'bad option', status: 129, signal: null });
 

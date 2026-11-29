@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 
+import {
+    fetchJsonWithTimeout,
+    isMainModule,
+    pickFailureOutput,
+    printJson,
+    runCommand
+} from './command-center-utils.mjs';
+import { parseEnvContent } from './env-summary.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-
-import { fetchJsonWithTimeout, isMainModule, pickFailureOutput, printJson, runCommand } from './command-center-utils.mjs';
-import { parseEnvContent } from './env-summary.mjs';
 
 const CONTAINER_NAME = 'visual-journal';
 const IMAGE_REPOSITORY = 'visual-journal';
@@ -15,7 +20,19 @@ const PROBE_PATHS = ['/api/auth-status', '/api/runtime-capabilities', '/api/agen
 const PROBE_ATTEMPTS = 30;
 const PROBE_INTERVAL_MS = 2000;
 const PROBE_TIMEOUT_MS = 5000;
-const DOCKER_COMPOSE_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_DOCKER_COMPOSE_TIMEOUT_MS = 10 * 60 * 1000;
+
+// 慢机器上一次冷构建能到 10 分钟以上，默认上限会把已经构建成功的镜像判成失败。
+// VJ_DOCKER_COMPOSE_TIMEOUT_MS 允许显式放宽，默认值不变。
+export function resolveDockerComposeTimeoutMs(environment = process.env) {
+    const raw = environment.VJ_DOCKER_COMPOSE_TIMEOUT_MS;
+    if (raw === undefined || String(raw).trim() === '') return DEFAULT_DOCKER_COMPOSE_TIMEOUT_MS;
+    const parsed = Number(String(raw).trim());
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new Error(`VJ_DOCKER_COMPOSE_TIMEOUT_MS 必须是正整数毫秒数，当前为 ${raw}`);
+    }
+    return parsed;
+}
 const DOCKER_COMPOSE_WAIT_TIMEOUT_SECONDS = 120;
 const GIT_REVISION_PATTERN = /^[0-9a-f]{40}$/i;
 const IMAGE_AUTO_CLEANUP_ENABLED_ENV = 'WEBUI_IMAGE_AUTO_CLEANUP_ENABLED';
@@ -78,7 +95,14 @@ export function buildLocalBaseUrl(bindHost = DEFAULT_BIND_HOST, hostPort = DEFAU
         throw new Error(`VJ_PORT 必须是 1 到 65535 的整数，收到：${hostPort}`);
     }
 
-    const probeHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '[::1]' : host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    const probeHost =
+        host === '0.0.0.0'
+            ? '127.0.0.1'
+            : host === '::'
+              ? '[::1]'
+              : host.includes(':') && !host.startsWith('[')
+                ? `[${host}]`
+                : host;
     return `http://${probeHost}:${port}`;
 }
 
@@ -93,7 +117,8 @@ export function parsePublishedContainerPortBindings(output) {
         throw new Error('Docker 容器未发布 4783/tcp 端口。');
     }
 
-    const binding = bindings.find((entry) => typeof entry?.HostIp === 'string' && !entry.HostIp.includes(':')) || bindings[0];
+    const binding =
+        bindings.find((entry) => typeof entry?.HostIp === 'string' && !entry.HostIp.includes(':')) || bindings[0];
     const bindHost = typeof binding?.HostIp === 'string' && binding.HostIp.trim() ? binding.HostIp.trim() : '0.0.0.0';
     const hostPort = typeof binding?.HostPort === 'string' ? binding.HostPort.trim() : '';
     return { bindHost, hostPort, baseUrl: buildLocalBaseUrl(bindHost, hostPort) };
@@ -114,15 +139,9 @@ export function assertDeploymentImageIdentity(identity, deployment) {
 function parseArgs(argv) {
     const unknown = argv.find(
         (arg) =>
-            ![
-                '--help',
-                '-h',
-                '--memory',
-                '--postgres',
-                '--tun',
-                '--skip-probe',
-                '--allow-image-auto-cleanup'
-            ].includes(arg)
+            !['--help', '-h', '--memory', '--postgres', '--tun', '--skip-probe', '--allow-image-auto-cleanup'].includes(
+                arg
+            )
     );
     if (unknown) throw new Error(`Unknown option: ${unknown}`);
     const options = {
@@ -247,12 +266,15 @@ export function assertLocalProbeMatchesMode(probe, options = {}) {
         mismatches.push(`stateBackend=${probe.stateBackend ?? '<missing>'} expected ${expected.stateBackend}`);
     }
     if (probe.imageStorageMode !== expected.imageStorageMode) {
-        mismatches.push(`imageStorageMode=${probe.imageStorageMode ?? '<missing>'} expected ${expected.imageStorageMode}`);
+        mismatches.push(
+            `imageStorageMode=${probe.imageStorageMode ?? '<missing>'} expected ${expected.imageStorageMode}`
+        );
     }
     if (options.tun && probe.tunMode !== 'synthetic-dns') {
         mismatches.push(`tunMode=${probe.tunMode ?? '<missing>'} expected synthetic-dns`);
     }
-    if (mismatches.length) throw new Error(`${expected.label} deployment mode did not take effect: ${mismatches.join(', ')}.`);
+    if (mismatches.length)
+        throw new Error(`${expected.label} deployment mode did not take effect: ${mismatches.join(', ')}.`);
 }
 
 function inspectDeploymentImage(deployment) {
@@ -296,7 +318,7 @@ async function main() {
     const deployment = readCleanGitRevision();
     const docker = runCommand('docker', buildDockerComposeArgs(options), {
         env: buildDockerComposeEnv(process.env, deployment),
-        timeoutMs: DOCKER_COMPOSE_TIMEOUT_MS
+        timeoutMs: resolveDockerComposeTimeoutMs()
     });
     if (!docker.ok) {
         printJson({ ok: false, phase: 'docker-compose', output: pickFailureOutput(docker) });
