@@ -19,6 +19,10 @@ beforeEach(async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'image-delete-route-'));
     process.chdir(tempDir);
     delete process.env.APP_PASSWORD;
+    // 这些用例用 process.chdir(tempDir) 决定图片目录；外部若导出了 WORKBENCH_ROOT
+    // 或 IMAGE_OUTPUT_DIR（容器部署常见），基准目录就会被改到仓库根，用例互相污染。
+    delete process.env.WORKBENCH_ROOT;
+    delete process.env.IMAGE_OUTPUT_DIR;
     resetWebuiImageRetentionStoresForTests();
 });
 

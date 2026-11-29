@@ -79,19 +79,20 @@ Windows、macOS 和 Linux 也可分别使用 `start-windows.bat`、`start-macos.
 
 完整配置、默认值和高级示例见 [.env.example](./.env.example)。常用变量如下：
 
-| 场景               | 变量                                                             | 说明                                                                                          |
-| ------------------ | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 默认上游           | `OPENAI_API_KEY`、`OPENAI_API_BASE_URL`                          | 配置服务端默认 OpenAI 或兼容接口。页面 `API 设置` 优先级更高。                                |
-| 默认模型           | `OPENAI_IMAGE_MODEL`                                             | 设置页面、Agent 和模型目录在省略 `model` 时使用的默认图片模型；未设置时为 `gpt-image-2`。     |
-| 多渠道             | `OPENAI_CHANNEL_N_*`                                             | 配置多个渠道、多个 key、请求方式白名单和渠道级覆盖。                                          |
-| 上游代理           | `OPENAI_UPSTREAM_PROXY_URL`、`OPENAI_CHANNEL_N_PROXY_URL`        | 仅代理服务端到图片上游的 HTTP(S) 请求。                                                       |
-| 主机 TUN/fake DNS  | `OPENAI_TUN_MODE`、`OPENAI_ALLOW_SYNTHETIC_DNS_IPS`              | 默认关闭；TUN 主机可使用 `OPENAI_TUN_MODE=synthetic-dns`，仅放行明确受限的合成 DNS 地址。       |
-| 页面访问码         | `APP_PASSWORD`                                                   | 设置后，页面生图和受保护图片需要访问码。公网部署建议开启。                                    |
-| Agent 鉴权         | `AGENT_API_TOKEN`                                                | 设置后，`/api/agent/*` 需要 Bearer 令牌。                                                     |
-| Agent 客户端 token | `GPT_IMAGE_AGENT_TOKEN`                                          | Skill 独立脚本使用的本机 token 别名；DSH 插件优先读取 `AGENT_API_TOKEN`，未设置时回退此变量。 |
-| Agent 状态         | `AGENT_STATE_BACKEND`                                            | 支持 `memory`、`sqlite` 和 `postgres`；Compose 默认使用 SQLite。                              |
-| 图片存储           | `NEXT_PUBLIC_IMAGE_STORAGE_MODE`                                 | 支持 `fs` 和 `indexeddb`；Compose 默认使用文件系统。                                          |
-| 图片清理           | `WEBUI_IMAGE_AUTO_CLEANUP_ENABLED`、`WEBUI_IMAGE_RETENTION_DAYS` | 默认关闭；启用后默认保留 30 天。                                                              |
+| 场景               | 变量                                                             | 说明                                                                                                              |
+| ------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 默认上游           | `OPENAI_API_KEY`、`OPENAI_API_BASE_URL`                          | 配置服务端默认 OpenAI 或兼容接口。页面 `API 设置` 优先级更高。                                                    |
+| 默认模型           | `OPENAI_IMAGE_MODEL`                                             | 设置页面、Agent 和模型目录在省略 `model` 时使用的默认图片模型；未设置时为 `gpt-image-2`。                         |
+| 多渠道             | `OPENAI_CHANNEL_N_*`                                             | 配置多个渠道、多个 key、请求方式白名单和渠道级覆盖。                                                              |
+| 上游代理           | `OPENAI_UPSTREAM_PROXY_URL`、`OPENAI_CHANNEL_N_PROXY_URL`        | 仅代理服务端到图片上游的 HTTP(S) 请求。                                                                           |
+| 主机 TUN/fake DNS  | `OPENAI_TUN_MODE`、`OPENAI_ALLOW_SYNTHETIC_DNS_IPS`              | 默认关闭；TUN 主机可使用 `OPENAI_TUN_MODE=synthetic-dns`，仅放行明确受限的合成 DNS 地址。                         |
+| 页面访问码         | `APP_PASSWORD`                                                   | 设置后，页面生图和受保护图片需要访问码。公网部署建议开启。                                                        |
+| Agent 鉴权         | `AGENT_API_TOKEN`                                                | 设置后，`/api/agent/*` 需要 Bearer 令牌。                                                                         |
+| Agent 客户端 token | `GPT_IMAGE_AGENT_TOKEN`                                          | Skill 独立脚本使用的本机 token 别名；DSH 插件优先读取 `AGENT_API_TOKEN`，未设置时回退此变量。                     |
+| Agent 状态         | `AGENT_STATE_BACKEND`                                            | 支持 `memory`、`sqlite` 和 `postgres`；Compose 默认使用 SQLite。                                                  |
+| 图片存储           | `NEXT_PUBLIC_IMAGE_STORAGE_MODE`                                 | 支持 `fs` 和 `indexeddb`；Compose 默认使用文件系统。                                                              |
+| 图片目录           | `IMAGE_OUTPUT_DIR`、`WORKBENCH_ROOT`                             | `fs` 存储的落盘位置；默认 `generated-images`。`WORKBENCH_ROOT` 把产物钉在项目根，避免 standalone 重建后图片丢失。 |
+| 图片清理           | `WEBUI_IMAGE_AUTO_CLEANUP_ENABLED`、`WEBUI_IMAGE_RETENTION_DAYS` | 默认关闭；启用后默认保留 30 天。                                                                                  |
 
 配置优先级：
 
