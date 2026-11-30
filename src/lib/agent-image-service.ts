@@ -641,10 +641,10 @@ async function executeAgentGenerateUpstream(
         background: request.background as OpenAI.Images.ImageGenerateParams['background'],
         moderation: request.moderation as OpenAI.Images.ImageGenerateParams['moderation'],
         ...(request.output_compression !== undefined ? { output_compression: request.output_compression } : {}),
-        // complexity 尚未进入 OpenAI SDK 类型定义，在 SDK 边界显式断言；
-        // 契约层已保证只有 gpt-image-2.6 族才会带这个字段。
+        // complexity 从 SDK v7 起进入官方类型，取值与本服务契约一致；
+        // 契约层已保证只有支持该字段的模型才会带它。
         ...(request.complexity !== undefined
-            ? { complexity: request.complexity as unknown as OpenAI.Images.ImageGenerateParams['quality'] }
+            ? { complexity: request.complexity as OpenAI.Images.ImageGenerateParams['complexity'] }
             : {}),
         ...(request.force_web !== undefined ? { force_web: request.force_web } : {})
     };
