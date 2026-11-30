@@ -58,3 +58,7 @@ generated-images/
 
 # local agent/tool configuration
 .antigravitycli/
+
+# 门禁缓存
+.eslintcache
+node_modules/.cache/prettier

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -89,16 +90,34 @@ export function resolveTestTimeoutMs(environment = process.env) {
     return parsed;
 }
 
+/**
+ * 全量门禁里最慢的一步是测试，而并发度原先硬编码为 2。
+ * 这里按 CPU 数放宽默认值，同时保留 VJ_TEST_CONCURRENCY 让慢机器或
+ * 依赖端口/时序的排查场景能退回串行。
+ */
+export function resolveTestConcurrency(environment = process.env, cpuCount = os.cpus().length) {
+    const raw = environment.VJ_TEST_CONCURRENCY;
+    if (raw !== undefined && String(raw).trim() !== '') {
+        const parsed = Number(String(raw).trim());
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new Error(`VJ_TEST_CONCURRENCY 必须是正整数，当前为 ${raw}`);
+        }
+        return parsed;
+    }
+    return Math.max(DEFAULT_TEST_CONCURRENCY, Math.min(8, Math.floor(cpuCount / 2) || DEFAULT_TEST_CONCURRENCY));
+}
+
 export function buildTestArguments(
     supportsTestConcurrency,
     testFiles = findTestFiles(),
     nodeArguments = [],
     supportsTestTimeout = false,
-    timeoutMs = DEFAULT_TEST_TIMEOUT_MS
+    timeoutMs = DEFAULT_TEST_TIMEOUT_MS,
+    concurrency = DEFAULT_TEST_CONCURRENCY
 ) {
     const defaultConcurrency =
         supportsTestConcurrency && !hasTestConcurrencyArgument(nodeArguments)
-            ? [`--test-concurrency=${DEFAULT_TEST_CONCURRENCY}`]
+            ? [`--test-concurrency=${concurrency}`]
             : [];
     const defaultTimeout =
         supportsTestTimeout && !hasTestTimeoutArgument(nodeArguments) ? [`--test-timeout=${timeoutMs}`] : [];
@@ -130,6 +149,9 @@ export function runTests(scope = 'all', nodeArguments = []) {
         console.error(`[test] Node ${process.version} 不支持 --test-concurrency，使用运行时默认并发。`);
     }
 
+    const concurrency = resolveTestConcurrency();
+    console.error(`[test] 并发度 ${concurrency}（可用 VJ_TEST_CONCURRENCY 覆盖）`);
+
     return spawn(
         process.execPath,
         buildTestArguments(
@@ -137,7 +159,8 @@ export function runTests(scope = 'all', nodeArguments = []) {
             testFiles,
             nodeArguments,
             supportsTestTimeout,
-            resolveTestTimeoutMs()
+            resolveTestTimeoutMs(),
+            concurrency
         ),
         {
             stdio: 'inherit',

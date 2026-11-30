@@ -39,10 +39,10 @@
         "smoke:image-upstream-local": "node scripts/smoke-image-upstream-local-final-gate.mjs",
         "smoke:image-upstream-real": "node --import tsx -- scripts/smoke-image-upstream-real.mjs",
         "start": "node scripts/start-standalone.mjs",
-        "lint": "eslint src",
+        "lint": "eslint src --cache",
         "lint:scripts": "node scripts/check-node-syntax.mjs",
         "format": "prettier --write \"src/**/*.{ts,tsx}\"",
-        "format:check": "prettier --check \"src/**/*.{ts,tsx}\""
+        "format:check": "prettier --check --cache \"src/**/*.{ts,tsx}\""
     },
     "dependencies": {
         "@next/env": "^16.2.10",
