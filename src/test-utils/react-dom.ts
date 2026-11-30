@@ -11,7 +11,9 @@ const clientDomGlobalNames = [
     'Element',
     'HTMLElement',
     'HTMLButtonElement',
+    'HTMLFormElement',
     'HTMLInputElement',
+    'HTMLSelectElement',
     'HTMLTextAreaElement',
     'Node',
     'NodeFilter',
@@ -50,7 +52,11 @@ function setClientDomGlobals(window: Window): Map<ClientDomGlobalName, PropertyD
         Element: window.Element,
         HTMLElement: window.HTMLElement,
         HTMLButtonElement: window.HTMLButtonElement,
+        // Radix 1.3+ 的 radio-group/select 在 effect 里直接实例化了 FormElement/SelectElement，
+        // 缺这两个全局量会让整个组件树在挂载时抛错。
+        HTMLFormElement: window.HTMLFormElement,
         HTMLInputElement: window.HTMLInputElement,
+        HTMLSelectElement: window.HTMLSelectElement,
         HTMLTextAreaElement: window.HTMLTextAreaElement,
         Node: window.Node,
         NodeFilter: window.NodeFilter,
