@@ -236,6 +236,12 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 
 `npm run verify` 会在内部依次跑测试、lint、格式检查与构建；如果机器较慢导致测试步骤超时，先用上面的变量确认测试本身是绿的，再单独运行 `npm run verify -- --quick` 作为提交前基线。
 
+测试并发度按 CPU 数自动缩放（取一半核心数，上限 8，下限 2），lint 与格式检查使用磁盘缓存。需要复现旧行为或排查时序相关问题时用 `VJ_TEST_CONCURRENCY` 固定并发度（会被清空缓存后的第一次运行放大，属正常）：
+
+```bash
+VJ_TEST_CONCURRENCY=2 npm test
+```
+
 ## 常见问题
 
 | 问题              | 处理                                                               |
