@@ -49,6 +49,7 @@ import {
     HardDrive,
     Database,
     FileImage,
+    RotateCcw,
     Trash2,
     WandSparkles,
     Bookmark,
@@ -328,6 +329,9 @@ function HistoryPanelImpl({
         failedThumbnailsState.signature === historyThumbnailSignature
             ? failedThumbnailsState.entries
             : EMPTY_FAILED_THUMBNAILS;
+    // 手动重试计数：失败一次就永久钉死会让临时抖动看起来像文件丢失，
+    // 用户可以主动重拉一次；计数用来绕过浏览器对上一次失败的缓存。
+    const [thumbnailRetryCounts, setThumbnailRetryCounts] = React.useState<Record<string, number>>({});
     const [expandedBatchId, setExpandedBatchId] = React.useState<string | null>(null);
     const [isSelectingRetention, setIsSelectingRetention] = React.useState(false);
     const [selectedRetentionFilenames, setSelectedRetentionFilenames] = React.useState<Set<string>>(() => new Set());
@@ -455,6 +459,14 @@ function HistoryPanelImpl({
             if (current.entries[filename]) return current;
             return { ...current, entries: { ...current.entries, [filename]: true } };
         });
+    }, []);
+    const handleThumbnailRetry = React.useCallback((filename: string) => {
+        setFailedThumbnailsState((current) => {
+            if (!current.entries[filename]) return current;
+            const { [filename]: _removed, ...rest } = current.entries;
+            return { ...current, entries: rest };
+        });
+        setThumbnailRetryCounts((current) => ({ ...current, [filename]: (current[filename] || 0) + 1 }));
     }, []);
     const formatResolution = React.useCallback(
         (item: HistoryMetadata, firstImage: { filename: string } | undefined) => {
@@ -768,7 +780,10 @@ function HistoryPanelImpl({
                                 if (originalStorageMode === 'indexeddb') {
                                     thumbnailUrl = getImageSrc(firstImage.filename);
                                 } else {
-                                    thumbnailUrl = `/api/image/${firstImage.filename}`;
+                                    const retryCount = thumbnailRetryCounts[firstImage.filename] || 0;
+                                    thumbnailUrl = `/api/image/${firstImage.filename}${
+                                        retryCount > 0 ? `?retry=${retryCount}` : ''
+                                    }`;
                                 }
                             }
                             const isThumbnailUnavailable =
@@ -883,6 +898,21 @@ function HistoryPanelImpl({
                                                 </div>
                                             )}
                                         </button>
+                                        {isThumbnailUnavailable && firstImage && !isFailedItem ? (
+                                            <div className='pointer-events-none absolute inset-0 z-20 flex items-end justify-center pb-1.5'>
+                                                <button
+                                                    type='button'
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        handleThumbnailRetry(firstImage.filename);
+                                                    }}
+                                                    className='bg-background/92 text-foreground border-border hover:border-foreground/30 hover:bg-background ui-stat pointer-events-auto flex min-h-9 items-center gap-1 rounded-sm border px-2 text-[11px] font-medium shadow-sm transition-colors'
+                                                    aria-label={t('history.retryPreview')}>
+                                                    <RotateCcw size={12} aria-hidden='true' />
+                                                    {t('history.retryPreview')}
+                                                </button>
+                                            </div>
+                                        ) : null}
                                         {isRetentionManagedItem && firstImageIsPermanentlySaved ? (
                                             <span
                                                 className='bg-background/92 text-primary border-primary/25 pointer-events-none absolute top-1 right-1 z-20 flex h-7 w-7 items-center justify-center rounded-sm border shadow-sm'

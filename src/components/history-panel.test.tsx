@@ -11,6 +11,7 @@ import { renderInClientDom } from '@/test-utils/react-dom';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
+import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const noop = () => {};
@@ -294,6 +295,38 @@ describe('HistoryPanel recent history actions', () => {
             estimatedImages: 1,
             averageCost: 0.0312
         });
+    });
+
+    it('offers a manual reload for a thumbnail that failed to load', async () => {
+        const retention = {
+            cleanupEnabled: false,
+            permanentlySavedFilenames: new Set<string>(),
+            onUpdatePermanentSave: async () => {}
+        };
+        const view = await renderInClientDom(historyPanelNode([singleFsHistoryItem], retention));
+        try {
+            const thumbnail = view.container.querySelector<HTMLImageElement>('img');
+            assert.ok(thumbnail, 'missing thumbnail image');
+            assert.match(thumbnail.getAttribute('src') || '', /^https?:\/\/localhost\/api\/image\/1781567999000-/);
+
+            const window = thumbnail.ownerDocument.defaultView as Window & typeof globalThis;
+            await act(async () => {
+                thumbnail.dispatchEvent(new window.Event('error'));
+            });
+
+            assert.match(view.container.textContent || '', /预览不可用/);
+            const retry = view.container.querySelector<HTMLButtonElement>('[aria-label="重新加载"]');
+            assert.ok(retry, 'missing reload control for an unavailable preview');
+
+            await view.click(retry);
+
+            const reloaded = view.container.querySelector<HTMLImageElement>('img');
+            assert.ok(reloaded, 'thumbnail should come back after a reload request');
+            // 计数参数绕过浏览器对上一次失败的缓存，否则重试只会拿到同一个错误结果。
+            assert.match(reloaded.getAttribute('src') || '', /1781567999000-[a-f0-9]+-0\.png\?retry=1$/);
+        } finally {
+            await view.cleanup();
+        }
     });
 
     it('renders permanent-save selection controls only for fs history when cleanup is enabled', () => {
