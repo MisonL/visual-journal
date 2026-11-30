@@ -329,6 +329,63 @@ describe('HistoryPanel recent history actions', () => {
         }
     });
 
+    it('separates a deleted file from a transient fetch failure on the placeholder', async () => {
+        const retention = {
+            cleanupEnabled: false,
+            permanentlySavedFilenames: new Set<string>(),
+            onUpdatePermanentSave: async () => {}
+        };
+        const originalFetch = globalThis.fetch;
+        const reasons: string[] = [];
+        const view = await renderInClientDom(historyPanelNode([singleFsHistoryItem], retention));
+        try {
+            globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+                reasons.push(`${String(input)}|${init?.method ?? 'GET'}`);
+                return new Response(null, { status: 404 });
+            }) as typeof fetch;
+
+            const thumbnail = view.container.querySelector<HTMLImageElement>('img');
+            assert.ok(thumbnail, 'missing thumbnail image');
+            const window = thumbnail.ownerDocument.defaultView as Window & typeof globalThis;
+            await act(async () => {
+                thumbnail.dispatchEvent(new window.Event('error'));
+            });
+
+            assert.match(view.container.textContent || '', /原图已不在运行目录/);
+            assert.equal(reasons.length, 1, 'a single probe per failure');
+            assert.match(reasons[0], /^\/api\/image\/1781567999000-[a-f0-9]+-0\.png\|HEAD$/);
+        } finally {
+            globalThis.fetch = originalFetch;
+            await view.cleanup();
+        }
+    });
+
+    it('keeps the generic wording when the probe cannot confirm a deletion', async () => {
+        const retention = {
+            cleanupEnabled: false,
+            permanentlySavedFilenames: new Set<string>(),
+            onUpdatePermanentSave: async () => {}
+        };
+        const originalFetch = globalThis.fetch;
+        const view = await renderInClientDom(historyPanelNode([singleFsHistoryItem], retention));
+        try {
+            globalThis.fetch = (async () => new Response(null, { status: 503 })) as typeof fetch;
+
+            const thumbnail = view.container.querySelector<HTMLImageElement>('img');
+            assert.ok(thumbnail, 'missing thumbnail image');
+            const window = thumbnail.ownerDocument.defaultView as Window & typeof globalThis;
+            await act(async () => {
+                thumbnail.dispatchEvent(new window.Event('error'));
+            });
+
+            assert.match(view.container.textContent || '', /这次没能取到，可重试/);
+            assert.doesNotMatch(view.container.textContent || '', /原图已不在运行目录/);
+        } finally {
+            globalThis.fetch = originalFetch;
+            await view.cleanup();
+        }
+    });
+
     it('renders permanent-save selection controls only for fs history when cleanup is enabled', () => {
         const html = renderHistoryPanel([fsHistoryItem, historyItem], [], [], false, {
             cleanupEnabled: true,

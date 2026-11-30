@@ -89,7 +89,22 @@ type HistoryPanelProps = {
     onUpdatePermanentSave?: (action: 'preserve' | 'release', filenames: string[]) => Promise<void>;
 };
 
-const EMPTY_FAILED_THUMBNAILS: Record<string, boolean> = {};
+type ThumbnailFailureReason = 'missing' | 'error';
+
+/**
+ * 判断一次缩略图失败到底是「文件不在了」还是「这次没取到」。
+ * 只有服务端托管的图片能探测；IndexedDB 的 blob 地址没有可探测的语义。
+ */
+async function probeThumbnailAvailability(sourceUrl: string): Promise<ThumbnailFailureReason> {
+    if (!sourceUrl.startsWith('/api/image/')) return 'error';
+    try {
+        const response = await fetch(sourceUrl, { method: 'HEAD', cache: 'no-store' });
+        return response.status === 404 ? 'missing' : 'error';
+    } catch {
+        return 'error';
+    }
+}
+const EMPTY_FAILED_THUMBNAILS: Record<string, ThumbnailFailureReason> = {};
 
 type HistoryPanelTab = 'inspiration' | 'history';
 
@@ -319,7 +334,7 @@ function HistoryPanelImpl({
     );
     const [failedThumbnailsState, setFailedThumbnailsState] = React.useState<{
         signature: string;
-        entries: Record<string, boolean>;
+        entries: Record<string, ThumbnailFailureReason>;
     }>(() => ({ signature: historyThumbnailSignature, entries: {} }));
     // 条目标识变了就丢弃旧的失败记录；在渲染期调整，避免额外的副作用轮次。
     if (failedThumbnailsState.signature !== historyThumbnailSignature) {
@@ -454,12 +469,23 @@ function HistoryPanelImpl({
             return { ...current, [filename]: resolution };
         });
     }, []);
-    const handleThumbnailError = React.useCallback((filename: string) => {
+    const markThumbnailFailure = React.useCallback((filename: string, reason: ThumbnailFailureReason) => {
         setFailedThumbnailsState((current) => {
-            if (current.entries[filename]) return current;
-            return { ...current, entries: { ...current.entries, [filename]: true } };
+            if (current.entries[filename] === reason) return current;
+            return { ...current, entries: { ...current.entries, [filename]: reason } };
         });
     }, []);
+    const handleThumbnailError = React.useCallback(
+        (filename: string, sourceUrl: string) => {
+            // 先按「加载失败」处理，再补一次探测把「文件真的没了」和
+            // 「这次没取到」分开，否则两种完全不同的处境共用一句文案。
+            markThumbnailFailure(filename, 'error');
+            void probeThumbnailAvailability(sourceUrl).then((reason) => {
+                if (reason === 'missing') markThumbnailFailure(filename, reason);
+            });
+        },
+        [markThumbnailFailure]
+    );
     const handleThumbnailRetry = React.useCallback((filename: string) => {
         setFailedThumbnailsState((current) => {
             if (!current.entries[filename]) return current;
@@ -842,13 +868,22 @@ function HistoryPanelImpl({
                                                     height={150}
                                                     className='image-edge h-full w-full object-cover'
                                                     onLoad={(event) => handleThumbnailLoad(firstImage.filename, event)}
-                                                    onError={() => handleThumbnailError(firstImage.filename)}
+                                                    onError={() =>
+                                                        handleThumbnailError(firstImage.filename, thumbnailUrl || '')
+                                                    }
                                                     unoptimized
                                                 />
                                             ) : (
                                                 <div className='bg-muted text-muted-foreground flex h-full w-full flex-col items-center justify-center gap-1 px-3 text-center text-xs'>
                                                     <FileImage size={18} className='text-muted-foreground' />
                                                     <span>{t('history.previewUnavailable')}</span>
+                                                    {firstImage && failedThumbnails[firstImage.filename] ? (
+                                                        <span className='text-[10px] leading-3 opacity-80'>
+                                                            {failedThumbnails[firstImage.filename] === 'missing'
+                                                                ? t('history.previewMissing')
+                                                                : t('history.previewNetwork')}
+                                                        </span>
+                                                    ) : null}
                                                 </div>
                                             )}
                                             <div
@@ -1429,13 +1464,19 @@ function HistoryPanelImpl({
                                                                                 )
                                                                             }
                                                                             onError={() =>
-                                                                                handleThumbnailError(image.filename)
+                                                                                handleThumbnailError(
+                                                                                    image.filename,
+                                                                                    imageSrc || ''
+                                                                                )
                                                                             }
                                                                             unoptimized
                                                                         />
                                                                     ) : (
                                                                         <span className='text-muted-foreground flex h-full items-center justify-center px-1 text-center text-[10px] leading-3'>
-                                                                            {t('history.previewUnavailable')}
+                                                                            {failedThumbnails[image.filename] ===
+                                                                            'missing'
+                                                                                ? t('history.previewMissing')
+                                                                                : t('history.previewUnavailable')}
                                                                         </span>
                                                                     )}
                                                                     {isRetentionManagedItem && isPermanentlySaved ? (
