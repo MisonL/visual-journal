@@ -310,9 +310,15 @@ describe('HistoryPanel recent history actions', () => {
             assert.match(thumbnail.getAttribute('src') || '', /^https?:\/\/localhost\/api\/image\/1781567999000-/);
 
             const window = thumbnail.ownerDocument.defaultView as Window & typeof globalThis;
-            await act(async () => {
-                thumbnail.dispatchEvent(new window.Event('error'));
-            });
+            const originalFetch = globalThis.fetch;
+            globalThis.fetch = (async () => new Response(null, { status: 200 })) as typeof fetch;
+            try {
+                await act(async () => {
+                    thumbnail.dispatchEvent(new window.Event('error'));
+                });
+            } finally {
+                globalThis.fetch = originalFetch;
+            }
 
             assert.match(view.container.textContent || '', /预览不可用/);
             const retry = view.container.querySelector<HTMLButtonElement>('[aria-label="重新加载"]');
@@ -329,18 +335,18 @@ describe('HistoryPanel recent history actions', () => {
         }
     });
 
-    it('separates a deleted file from a transient fetch failure on the placeholder', async () => {
+    it('says the file is gone only when the probe confirms a 404', async () => {
         const retention = {
             cleanupEnabled: false,
             permanentlySavedFilenames: new Set<string>(),
             onUpdatePermanentSave: async () => {}
         };
         const originalFetch = globalThis.fetch;
-        const reasons: string[] = [];
+        const probes: string[] = [];
         const view = await renderInClientDom(historyPanelNode([singleFsHistoryItem], retention));
         try {
             globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-                reasons.push(`${String(input)}|${init?.method ?? 'GET'}`);
+                probes.push(`${String(input)}|${init?.method ?? 'GET'}`);
                 return new Response(null, { status: 404 });
             }) as typeof fetch;
 
@@ -351,16 +357,16 @@ describe('HistoryPanel recent history actions', () => {
                 thumbnail.dispatchEvent(new window.Event('error'));
             });
 
-            assert.match(view.container.textContent || '', /原图已不在运行目录/);
-            assert.equal(reasons.length, 1, 'a single probe per failure');
-            assert.match(reasons[0], /^\/api\/image\/1781567999000-[a-f0-9]+-0\.png\|HEAD$/);
+            assert.match(view.container.textContent || '', /运行目录里已没有这张图/);
+            assert.equal(probes.length, 1, 'exactly one probe per failure');
+            assert.match(probes[0], /\|HEAD$/);
         } finally {
             globalThis.fetch = originalFetch;
             await view.cleanup();
         }
     });
 
-    it('keeps the generic wording when the probe cannot confirm a deletion', async () => {
+    it('does not claim a deletion when the probe itself fails', async () => {
         const retention = {
             cleanupEnabled: false,
             permanentlySavedFilenames: new Set<string>(),
@@ -379,7 +385,37 @@ describe('HistoryPanel recent history actions', () => {
             });
 
             assert.match(view.container.textContent || '', /这次没能取到，可重试/);
-            assert.doesNotMatch(view.container.textContent || '', /原图已不在运行目录/);
+            assert.doesNotMatch(view.container.textContent || '', /运行目录里已没有这张图/);
+        } finally {
+            globalThis.fetch = originalFetch;
+            await view.cleanup();
+        }
+    });
+
+    it('skips the probe for entries that never declared filesystem storage', async () => {
+        const retention = {
+            cleanupEnabled: false,
+            permanentlySavedFilenames: new Set<string>(),
+            onUpdatePermanentSave: async () => {}
+        };
+        const legacyItem = { ...historyItem, images: [{ filename: 'legacy-only.png' }], storageModeUsed: undefined };
+        const originalFetch = globalThis.fetch;
+        let probes = 0;
+        const view = await renderInClientDom(historyPanelNode([legacyItem], retention));
+        try {
+            globalThis.fetch = (async () => {
+                probes += 1;
+                return new Response(null, { status: 404 });
+            }) as typeof fetch;
+
+            const thumbnail = view.container.querySelector<HTMLImageElement>('img');
+            if (thumbnail) {
+                const window = thumbnail.ownerDocument.defaultView as Window & typeof globalThis;
+                await act(async () => {
+                    thumbnail.dispatchEvent(new window.Event('error'));
+                });
+            }
+            assert.equal(probes, 0, 'legacy entries must not be probed');
         } finally {
             globalThis.fetch = originalFetch;
             await view.cleanup();

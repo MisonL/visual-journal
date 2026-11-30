@@ -90,13 +90,15 @@ type HistoryPanelProps = {
 };
 
 type ThumbnailFailureReason = 'missing' | 'error';
+const EMPTY_FAILED_THUMBNAILS: Record<string, ThumbnailFailureReason> = {};
 
 /**
- * 判断一次缩略图失败到底是「文件不在了」还是「这次没取到」。
- * 只有服务端托管的图片能探测；IndexedDB 的 blob 地址没有可探测的语义。
+ * 确认这次失败是不是「当前运行目录里确实没有这张图」。
+ * 只对明确记录为 fs 存储的条目探测：历史里没有 storageModeUsed 的旧条目
+ * 默认按 fs 渲染，但它们的文件可能从来只在浏览器里，探不到也不代表丢了。
  */
-async function probeThumbnailAvailability(sourceUrl: string): Promise<ThumbnailFailureReason> {
-    if (!sourceUrl.startsWith('/api/image/')) return 'error';
+async function probeThumbnailAvailability(sourceUrl: string, probeable: boolean): Promise<ThumbnailFailureReason> {
+    if (!probeable || !sourceUrl.startsWith('/api/image/')) return 'error';
     try {
         const response = await fetch(sourceUrl, { method: 'HEAD', cache: 'no-store' });
         return response.status === 404 ? 'missing' : 'error';
@@ -104,7 +106,6 @@ async function probeThumbnailAvailability(sourceUrl: string): Promise<ThumbnailF
         return 'error';
     }
 }
-const EMPTY_FAILED_THUMBNAILS: Record<string, ThumbnailFailureReason> = {};
 
 type HistoryPanelTab = 'inspiration' | 'history';
 
@@ -476,11 +477,9 @@ function HistoryPanelImpl({
         });
     }, []);
     const handleThumbnailError = React.useCallback(
-        (filename: string, sourceUrl: string) => {
-            // 先按「加载失败」处理，再补一次探测把「文件真的没了」和
-            // 「这次没取到」分开，否则两种完全不同的处境共用一句文案。
+        (filename: string, sourceUrl: string, probeable: boolean) => {
             markThumbnailFailure(filename, 'error');
-            void probeThumbnailAvailability(sourceUrl).then((reason) => {
+            void probeThumbnailAvailability(sourceUrl, probeable).then((reason) => {
                 if (reason === 'missing') markThumbnailFailure(filename, reason);
             });
         },
@@ -869,7 +868,11 @@ function HistoryPanelImpl({
                                                     className='image-edge h-full w-full object-cover'
                                                     onLoad={(event) => handleThumbnailLoad(firstImage.filename, event)}
                                                     onError={() =>
-                                                        handleThumbnailError(firstImage.filename, thumbnailUrl || '')
+                                                        handleThumbnailError(
+                                                            firstImage.filename,
+                                                            thumbnailUrl || '',
+                                                            item.storageModeUsed === 'fs'
+                                                        )
                                                     }
                                                     unoptimized
                                                 />
@@ -1466,7 +1469,8 @@ function HistoryPanelImpl({
                                                                             onError={() =>
                                                                                 handleThumbnailError(
                                                                                     image.filename,
-                                                                                    imageSrc || ''
+                                                                                    imageSrc || '',
+                                                                                    item.storageModeUsed === 'fs'
                                                                                 )
                                                                             }
                                                                             unoptimized
