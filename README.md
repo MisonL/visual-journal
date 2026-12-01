@@ -224,7 +224,10 @@ node skills/visual-journal-image-agent/scripts/generate-image.mjs \
 | `npm run format:check`               | 检查 TypeScript 和 TSX 格式。                        |
 | `npm run build`                      | 执行生产构建。                                       |
 | `npm run verify`                     | 运行提交前完整基线。                                 |
+| `npm run e2e:browser`                | 浏览器跑通生成全流程（需要 ego-browser）。           |
 | `npm run smoke:image-upstream-local` | 运行本地非计费上游兼容最终门禁。                     |
+
+`npm run e2e:browser` 是唯一在真实浏览器里跑主流程的验证：它自建本地假上游、自起服务、用浏览器填提示词并点生成，然后检查图片真的落盘、能被 `/api/image` 读回、历史里出现对应条目，最后删掉自己产出的图片。缺 `ego-browser` 时它会自动跳过而不是报错，所以不会被纳入提交前门禁，需要手工触发。
 
 真实上游冒烟验证必须显式传入 `--allow-billable`。`npm run status` 和默认诊断只检查配置与合同，不会产生图片费用。
 

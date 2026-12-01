@@ -42,7 +42,8 @@
         "lint": "eslint src --cache",
         "lint:scripts": "node scripts/check-node-syntax.mjs",
         "format": "prettier --write \"src/**/*.{ts,tsx}\"",
-        "format:check": "prettier --check --cache \"src/**/*.{ts,tsx}\""
+        "format:check": "prettier --check --cache \"src/**/*.{ts,tsx}\"",
+        "e2e:browser": "node scripts/e2e-browser-flow.mjs"
     },
     "dependencies": {
         "@next/env": "^16.2.10",
