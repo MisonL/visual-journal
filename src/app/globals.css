@@ -358,6 +358,20 @@
 
     /* Tailwind v4 does not emit this arbitrary breakpoint reliably in the current build. */
     @media (min-width: 1160px) {
+        /* 三栏从 1160 就开始，但视口锁定原先要等到 xl(1280)：中间这段
+           页面会继续按内容撑高，主按钮被推到首屏之外。这里让页面在
+           1160 起就锁定视口高度、由内层滚动。 */
+        main.studio-paper {
+            height: 100dvh;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        .workbench-shell {
+            height: 100%;
+            min-height: 0;
+        }
+
         .workbench-layout {
             min-height: 0;
             align-items: stretch;

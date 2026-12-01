@@ -260,7 +260,10 @@ describe('page state regressions', () => {
         const editingFormSource = await readFile(new URL('../components/editing-form.tsx', import.meta.url), 'utf8');
         const styles = await readFile(new URL('./globals.css', import.meta.url), 'utf8');
 
-        assert.match(source, /\[--mobile-action-dock-height:8\.5rem\]/);
+        // 底栏实际内容约 84px（把手 12 + 间距 8 + 按钮 44 + 内边距 20）。
+        // 原来的 8.5rem(136px) 多出 40px 空白，把手机首屏的相册标签一起盖住，
+        // 所以按内容收紧到 6rem(96px)。这是有意改的布局数值。
+        assert.match(source, /\[--mobile-action-dock-height:6rem\]/);
         assert.match(source, /pb-\[calc\(var\(--mobile-action-dock-height\)\+env\(safe-area-inset-bottom\)\)\]/);
         assert.match(source, /fixed inset-x-0 top-4 bottom-0 z-50 flex min-h-0 flex-col overflow-hidden/);
         assert.match(source, /lg:overflow-visible/);

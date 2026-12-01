@@ -9,6 +9,7 @@ import { LanguageSelector } from '@/components/language-selector';
 import type { WorkbenchMode } from '@/components/mode-toggle';
 import { PasswordDialog } from '@/components/password-dialog';
 import { ShareDialog, type ShareDialogValues } from '@/components/share-dialog';
+import { ThemeToggle } from '@/components/theme-toggle';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { WorkbenchProDock } from '@/components/workbench-pro-dock';
@@ -4060,7 +4061,7 @@ export default function HomePage() {
     }
 
     return (
-        <main className='studio-paper text-foreground min-h-screen overflow-x-hidden pb-[calc(var(--mobile-action-dock-height)+env(safe-area-inset-bottom))] [--mobile-action-dock-height:8.5rem] xl:h-dvh xl:pb-0'>
+        <main className='studio-paper text-foreground min-h-screen overflow-x-hidden pb-[calc(var(--mobile-action-dock-height)+env(safe-area-inset-bottom))] [--mobile-action-dock-height:6rem] xl:h-dvh xl:pb-0'>
             <PasswordDialog
                 isOpen={isPasswordDialogOpen}
                 onOpenChange={setIsPasswordDialogOpen}
@@ -4104,6 +4105,9 @@ export default function HomePage() {
                 <div className='mx-auto flex min-h-screen w-full max-w-md flex-col items-center justify-center gap-6 px-4 text-center'>
                     <div className='absolute top-3 right-4'>
                         <LanguageSelector />
+                    </div>
+                    <div className='absolute top-3 right-40'>
+                        <ThemeToggle />
                     </div>
                     <div className='bg-primary text-primary-foreground border-primary/20 flex size-14 items-center justify-center rounded-full border shadow-sm'>
                         <Lock className='h-6 w-6' />
@@ -4181,6 +4185,7 @@ export default function HomePage() {
                                     runtimeLastFailure={runtimeCapabilities?.streamingBatch.lastFailure ?? null}
                                 />
                                 <LanguageSelector />
+                                <ThemeToggle className='text-muted-foreground' />
                                 <div className='text-muted-foreground hidden items-center sm:flex'>
                                     <button
                                         type='button'

@@ -488,7 +488,8 @@ function HistoryPanelImpl({
     const handleThumbnailRetry = React.useCallback((filename: string) => {
         setFailedThumbnailsState((current) => {
             if (!current.entries[filename]) return current;
-            const { [filename]: _removed, ...rest } = current.entries;
+            const rest = { ...current.entries };
+            delete rest[filename];
             return { ...current, entries: rest };
         });
         setThumbnailRetryCounts((current) => ({ ...current, [filename]: (current[filename] || 0) + 1 }));
