@@ -1,4 +1,4 @@
-import { isValidImageFilename } from './image-request-utils';
+import { isGeneratedImageFilename } from './image-request-utils';
 import { resolveImageOutputDir } from './server-runtime';
 import type { PublicWebuiImageCleanupRun } from './webui-image-cleanup-runtime';
 import Database from 'better-sqlite3';
@@ -175,7 +175,7 @@ export function resetWebuiImageRetentionStoresForTests(): void {
 function normalizeFilenames(filenames: readonly string[]): string[] {
     const uniqueFilenames = [...new Set(filenames)];
     for (const filename of uniqueFilenames) {
-        if (!isValidImageFilename(filename)) {
+        if (!isGeneratedImageFilename(filename)) {
             throw new Error('WebUI 图片保留状态包含无效文件名。');
         }
     }

@@ -3,9 +3,28 @@ import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { createAccessToken } from '@/lib/server-runtime';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'node:test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 const originalAppPassword = process.env.APP_PASSWORD;
+let originalCwd = '';
+let tempDir = '';
+
+beforeEach(async () => {
+    originalCwd = process.cwd();
+    tempDir = await mkdtemp(path.join(os.tmpdir(), 'image-route-'));
+    process.chdir(tempDir);
+    delete process.env.APP_PASSWORD;
+    delete process.env.WORKBENCH_ROOT;
+    delete process.env.IMAGE_OUTPUT_DIR;
+});
+
+afterEach(async () => {
+    process.chdir(originalCwd);
+    await rm(tempDir, { recursive: true, force: true });
+});
 const PAGE_PASSWORD_FIXTURE = ['customer', 'access', 'code'].join('-');
 const OTHER_PAGE_PASSWORD_FIXTURE = ['other', 'access', 'code'].join('-');
 
@@ -42,5 +61,25 @@ describe('GET /api/image/[filename]', () => {
 
         assert.equal(response.status, 401);
         assert.equal(result.code, PAGE_PASSWORD_AUTH_ERROR_CODES.invalid);
+    });
+    it('serves an imported image that was not produced by this service', async () => {
+        await mkdir(path.join(tempDir, 'generated-images'), { recursive: true });
+        await writeFile(path.join(tempDir, 'generated-images', 'my-imported_photo.png'), Buffer.from('png-bytes'));
+        const request = new NextRequest('http://localhost/api/image/my-imported_photo.png');
+
+        const response = await GET(request, { params: Promise.resolve({ filename: 'my-imported_photo.png' }) });
+
+        assert.equal(response.status, 200);
+        assert.equal(await response.text(), 'png-bytes');
+    });
+
+    it('still rejects names that could escape the image directory', async () => {
+        const escaping = ['../secret.png', 'sub/dir.png', 'sub\\dir.png', '.hidden.png', 'tricky.png.exe', ''];
+
+        for (const filename of escaping) {
+            const request = new NextRequest('http://localhost/api/image/x.png');
+            const response = await GET(request, { params: Promise.resolve({ filename }) });
+            assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(filename)}`);
+        }
     });
 });

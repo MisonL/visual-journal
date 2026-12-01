@@ -1,4 +1,4 @@
-import { isValidImageFilename } from './image-request-utils';
+import { isGeneratedImageFilename } from './image-request-utils';
 import { readPositiveIntegerFromEnv } from './positive-integer-config.mjs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -122,7 +122,8 @@ export async function cleanupExpiredWebuiImages(input: CleanupInput): Promise<We
     );
 
     for (const entry of entries) {
-        if (!isValidImageFilename(entry.name)) continue;
+        // 自动清理只处理本服务产出的文件名，导入的图片永远不归它管。
+        if (!isGeneratedImageFilename(entry.name)) continue;
         const filepath = path.resolve(canonicalOutputDir, entry.name);
         if (path.dirname(filepath) !== canonicalOutputDir) continue;
 

@@ -14,7 +14,13 @@ import { promisify } from 'node:util';
 import { inflate } from 'node:zlib';
 import type OpenAI from 'openai';
 
-export const VALID_IMAGE_FILENAME_PATTERN = /^\d{13}(?:-[a-f0-9]{16})?-\d+\.(png|jpe?g|webp)$/i;
+// 本服务写出的产物名带 13 位时间戳前缀，但运行目录也可以放手工导入的图片，
+// 因此读取时只要求「单段安全文件名 + 图片扩展名」：不含目录分隔符、
+// 不以点开头（避免 .gitignore 一类的点文件），路径逃逸另由 resolve 校验兜底。
+export const VALID_IMAGE_FILENAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\.(png|jpe?g|webp)$/i;
+
+// 清理、保护标记等只应作用于本服务自己产出的文件，仍然要求严格命名。
+export const GENERATED_IMAGE_FILENAME_PATTERN = /^\d{13}(?:-[a-f0-9]{16})?-\d+\.(png|jpe?g|webp)$/i;
 export const MAX_IMAGE_COUNT = 10;
 export const MAX_UPLOAD_BYTES = MAX_OPENAI_UPLOAD_BYTES;
 export { MAX_PROMPT_LENGTH } from './image-request-limits';
@@ -411,6 +417,11 @@ function normalizeApiBaseUrl(parsed: URL): string {
 
 export function isValidImageFilename(filename: string): boolean {
     return VALID_IMAGE_FILENAME_PATTERN.test(filename);
+}
+
+/** 是否是本服务生成的产物文件名（自动清理、保护标记判断用）。 */
+export function isGeneratedImageFilename(filename: string): boolean {
+    return GENERATED_IMAGE_FILENAME_PATTERN.test(filename);
 }
 
 export function safeImagePath(baseDir: string, filename: string): string {

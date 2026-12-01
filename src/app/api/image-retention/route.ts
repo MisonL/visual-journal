@@ -1,5 +1,5 @@
 import { appLogger } from '@/lib/app-logger';
-import { isValidImageFilename } from '@/lib/image-request-utils';
+import { isGeneratedImageFilename } from '@/lib/image-request-utils';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { resolveImageOutputDir, verifyAccessToken, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLocks } from '@/lib/webui-image-retention-lock';
@@ -151,7 +151,7 @@ async function applyRetentionRequest(body: RetentionRequestBody): Promise<Retent
 }
 
 async function validatePreservedFile(filename: string, outputDir: string): Promise<string | undefined> {
-    if (!isValidImageFilename(filename)) return '文件名格式无效。';
+    if (!isGeneratedImageFilename(filename)) return '文件名格式无效。';
     const filepath = path.resolve(outputDir, filename);
     if (path.dirname(filepath) !== outputDir) return '文件名格式无效。';
     try {
@@ -166,7 +166,7 @@ async function validatePreservedFile(filename: string, outputDir: string): Promi
 }
 
 function validateReleaseFilename(filename: string): string | undefined {
-    return isValidImageFilename(filename) ? undefined : '文件名格式无效。';
+    return isGeneratedImageFilename(filename) ? undefined : '文件名格式无效。';
 }
 
 function isMissingFileError(error: unknown): boolean {
