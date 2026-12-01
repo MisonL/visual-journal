@@ -209,7 +209,9 @@ describe('GenerationForm submit footer', () => {
         const html = renderGenerationForm();
 
         assert.match(html, /flex min-h-0 flex-1 flex-col overflow-hidden/);
-        assert.match(html, /literary-scrollbar min-h-0 flex-1 space-y-2\.5 overflow-y-auto p-4 pb-4/);
+        // 新增 scroll-hint-y：1160–1279 之间左栏要内滚，没有滚动条提示时
+        // 用户看不出还有内容，所以补一层纯 CSS 滚动阴影。
+        assert.match(html, /literary-scrollbar scroll-hint-y min-h-0 flex-1 space-y-2\.5 overflow-y-auto p-4 pb-4/);
         assert.match(html, /border-border bg-card flex shrink-0 border-t p-3/);
         assert.doesNotMatch(html, /lg:max-h-\[calc\(100%-9\.75rem\)\]/);
     });

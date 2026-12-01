@@ -256,6 +256,23 @@
         }
     }
 
+    /* 纯 CSS 滚动阴影：内容没超出时不显示，滚到底自动消失。
+       1160–1279 之间左栏要内滚，之前没有任何提示。 */
+    .scroll-hint-y {
+        background:
+            linear-gradient(var(--card) 30%, color-mix(in oklab, var(--card) 0%, transparent)) center top,
+            linear-gradient(color-mix(in oklab, var(--card) 0%, transparent), var(--card) 70%) center bottom,
+            radial-gradient(farthest-side at 50% 0, rgb(15 23 42 / 14%), transparent) center top,
+            radial-gradient(farthest-side at 50% 100%, rgb(15 23 42 / 14%), transparent) center bottom;
+        background-repeat: no-repeat;
+        background-size:
+            100% 28px,
+            100% 28px,
+            100% 8px,
+            100% 8px;
+        background-attachment: local, local, scroll, scroll;
+    }
+
     .literary-scrollbar {
         scrollbar-color: oklch(0.66 0.013 250 / 0.6) transparent;
         scrollbar-width: thin;

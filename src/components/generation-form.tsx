@@ -628,7 +628,7 @@ export function GenerationForm({
                 <ModeToggle currentMode={currentMode} onModeChange={onModeChange} />
             </CardHeader>
             <div className='mobile-drawer-form-frame flex min-h-0 flex-1 flex-col overflow-hidden'>
-                <CardContent className='mobile-drawer-form-content literary-scrollbar min-h-0 flex-1 space-y-2.5 overflow-y-auto p-4 pb-4 lg:px-5 lg:py-3 2xl:space-y-2.5'>
+                <CardContent className='mobile-drawer-form-content literary-scrollbar scroll-hint-y min-h-0 flex-1 space-y-2.5 overflow-y-auto p-4 pb-4 lg:px-5 lg:py-3 2xl:space-y-2.5'>
                     <div className='flex items-center'>
                         <CardTitle className='editorial-title py-0.5 text-xl font-semibold'>
                             {t('workbench.creationSheet')}

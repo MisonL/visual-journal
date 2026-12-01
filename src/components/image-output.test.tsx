@@ -98,14 +98,64 @@ describe('ImageOutput result actions', () => {
         assert.doesNotMatch(html, /workbench-sample/);
         assert.doesNotMatch(html, /灵感样张/);
         assert.doesNotMatch(html, /1024 x 768/);
+        // 产品决定：空态不再渲染整排禁用动作按钮。
+        // 原来 5 个灰按钮既点不动、又让人以为功能缺失，还被判为低对比噪音；
+        // 空态本身已经把「写下灵感后点击生成」说清楚了。
         for (const action of ['继续编辑', '再次生成', '复用提示词', '对比', '下载']) {
-            assert.match(
-                html,
-                new RegExp(
-                    `<button[^>]*disabled=""[^>]*>${buttonContentPattern}${action}${buttonContentPattern}</button>`
-                )
-            );
+            assert.doesNotMatch(html, new RegExp(`${action}</button>`));
         }
+    });
+
+    it('offers a start button only when a handler is supplied', () => {
+        // 手机首屏没有输入框，空态必须给一个能直接打开创作单的入口。
+        const withHandler = renderToStaticMarkup(
+            <I18nProvider>
+                <ImageOutput
+                    imageBatch={null}
+                    viewMode='grid'
+                    onViewChange={noop}
+                    isLoading={false}
+                    onSendToEdit={noop}
+                    onDownloadImage={noop}
+                    onShareImage={noop}
+                    onCreateVariant={noop}
+                    onReusePrompt={noop}
+                    canCreateVariant={false}
+                    canReusePrompt={false}
+                    currentMode='generate'
+                    baseImagePreviewUrl={null}
+                    clientPasswordHash={null}
+                    canOpenLogs={false}
+                    onStartCreating={noop}
+                />
+            </I18nProvider>
+        );
+        assert.match(withHandler, /data-empty-start/);
+        assert.match(withHandler, /开始创作/);
+        assert.match(withHandler, /lg:hidden/);
+
+        const withoutHandler = renderToStaticMarkup(
+            <I18nProvider>
+                <ImageOutput
+                    imageBatch={null}
+                    viewMode='grid'
+                    onViewChange={noop}
+                    isLoading={false}
+                    onSendToEdit={noop}
+                    onDownloadImage={noop}
+                    onShareImage={noop}
+                    onCreateVariant={noop}
+                    onReusePrompt={noop}
+                    canCreateVariant={false}
+                    canReusePrompt={false}
+                    currentMode='generate'
+                    baseImagePreviewUrl={null}
+                    clientPasswordHash={null}
+                    canOpenLogs={false}
+                />
+            </I18nProvider>
+        );
+        assert.doesNotMatch(withoutHandler, /data-empty-start/);
     });
 
     it('keeps the full preview stage height after images exist', () => {

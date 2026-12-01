@@ -275,6 +275,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'edit.fidelityHint':
             'gpt-image-2 始终以高保真方式处理参考图。编辑质量更好，但比 gpt-image-1.5 的默认保真度消耗更多输入图片 token。',
         'output.empty': '生成的图片会显示在这里。',
+        'output.startCreating': '开始创作',
         'output.emptyTitle': '还没有生成图像',
         'output.emptyDescription': '写下灵感后点击生成，这里会显示预览、最终图片和后续编辑动作。',
         'output.error': '图片显示失败。',
@@ -924,6 +925,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'edit.fidelityHint':
             "gpt-image-2 always processes reference images at high fidelity. This improves edit quality but uses more input image tokens per request than gpt-image-1.5's default fidelity.",
         'output.empty': 'Your generated image will appear here.',
+        'output.startCreating': 'Start creating',
         'output.emptyTitle': 'No image yet',
         'output.emptyDescription':
             'Write an idea and generate. Previews, final images, and follow-up actions appear here.',

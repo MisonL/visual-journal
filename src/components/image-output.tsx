@@ -25,7 +25,8 @@ import {
     Share2,
     Activity,
     Trash2,
-    ImageIcon
+    ImageIcon,
+    PenLine
 } from 'lucide-react';
 import Image from 'next/image';
 import * as React from 'react';
@@ -73,6 +74,8 @@ type ImageOutputProps = {
     logClientRequestIds?: string[];
     logFilenames?: string[];
     isLogScopeBatch?: boolean;
+    /** 手机端空态提供「开始创作」入口：首屏没有输入框，需要一步到位。 */
+    onStartCreating?: () => void;
 };
 
 type LogEntry = {
@@ -231,7 +234,8 @@ export function ImageOutput({
     openLogsSignal,
     logClientRequestIds = [],
     logFilenames = [],
-    isLogScopeBatch = false
+    isLogScopeBatch = false,
+    onStartCreating
 }: ImageOutputProps) {
     const { locale, t } = useI18n();
     const resolvedAltText = altText ?? t('output.alt');
@@ -777,6 +781,16 @@ export function ImageOutput({
                             <h3 className='editorial-title text-lg font-semibold'>{t('output.emptyTitle')}</h3>
                             <p className='text-muted-foreground text-sm leading-6'>{t('output.emptyDescription')}</p>
                         </div>
+                        {onStartCreating ? (
+                            <Button
+                                type='button'
+                                onClick={onStartCreating}
+                                className='mt-1 min-h-11 lg:hidden'
+                                data-empty-start>
+                                <PenLine className='mr-2 h-4 w-4' aria-hidden='true' />
+                                {t('output.startCreating')}
+                            </Button>
+                        ) : null}
                     </div>
                 )}
             </div>
@@ -884,133 +898,135 @@ export function ImageOutput({
                 </DialogContent>
             </Dialog>
 
-            <div
-                className={cn(
-                    'border-border/40 flex w-full shrink-0 flex-wrap items-center justify-center gap-1.5 border-t bg-transparent px-3 py-2',
-                    !hasSelectedImageBatch && 'bg-background/36'
-                )}>
-                {hasSelectedImageBatch ? (
-                    <>
-                        {showCarousel && (
-                            <div className='bg-card/80 border-border literary-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto rounded-md border p-1'>
-                                <Button
-                                    variant='ghost'
-                                    size='icon'
-                                    className={cn(
-                                        'touch-target rounded p-1',
-                                        viewMode === 'grid'
-                                            ? 'bg-accent text-accent-foreground'
-                                            : 'text-muted-foreground'
-                                    )}
-                                    onClick={() => onViewChange('grid')}
-                                    aria-label={t('output.showGrid')}>
-                                    <Grid className='h-4 w-4' />
-                                </Button>
-                                {imageBatch.map((img, index) => (
+            {isGenerateEmptyState ? null : (
+                <div
+                    className={cn(
+                        'border-border/40 flex w-full shrink-0 flex-wrap items-center justify-center gap-1.5 border-t bg-transparent px-3 py-2',
+                        !hasSelectedImageBatch && 'bg-background/36'
+                    )}>
+                    {hasSelectedImageBatch ? (
+                        <>
+                            {showCarousel && (
+                                <div className='bg-card/80 border-border literary-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto rounded-md border p-1'>
                                     <Button
-                                        key={img.filename}
                                         variant='ghost'
                                         size='icon'
                                         className={cn(
-                                            'touch-target overflow-hidden rounded p-0.5',
-                                            viewMode === index
-                                                ? 'ring-ring ring-offset-background ring-2 ring-offset-1'
-                                                : 'opacity-60 hover:opacity-100'
+                                            'touch-target rounded p-1',
+                                            viewMode === 'grid'
+                                                ? 'bg-accent text-accent-foreground'
+                                                : 'text-muted-foreground'
                                         )}
-                                        onClick={() => onViewChange(index)}
-                                        aria-label={t('output.selectImage', { index: index + 1 })}>
-                                        <Image
-                                            src={img.path}
-                                            alt={t('output.thumbnail', { index: index + 1 })}
-                                            width={28}
-                                            height={28}
-                                            className='image-edge h-full w-full rounded object-cover'
-                                            unoptimized
-                                        />
+                                        onClick={() => onViewChange('grid')}
+                                        aria-label={t('output.showGrid')}>
+                                        <Grid className='h-4 w-4' />
                                     </Button>
-                                ))}
-                            </div>
-                        )}
+                                    {imageBatch.map((img, index) => (
+                                        <Button
+                                            key={img.filename}
+                                            variant='ghost'
+                                            size='icon'
+                                            className={cn(
+                                                'touch-target overflow-hidden rounded p-0.5',
+                                                viewMode === index
+                                                    ? 'ring-ring ring-offset-background ring-2 ring-offset-1'
+                                                    : 'opacity-60 hover:opacity-100'
+                                            )}
+                                            onClick={() => onViewChange(index)}
+                                            aria-label={t('output.selectImage', { index: index + 1 })}>
+                                            <Image
+                                                src={img.path}
+                                                alt={t('output.thumbnail', { index: index + 1 })}
+                                                width={28}
+                                                height={28}
+                                                className='image-edge h-full w-full rounded object-cover'
+                                                unoptimized
+                                            />
+                                        </Button>
+                                    ))}
+                                </div>
+                            )}
 
-                        {canOpenLogs && (
+                            {canOpenLogs && (
+                                <ResultActionButton
+                                    icon={<Activity className='mr-2 h-4 w-4' />}
+                                    label={t('logs.open')}
+                                    onClick={() => setIsLogDialogOpen(true)}
+                                />
+                            )}
+
                             <ResultActionButton
-                                icon={<Activity className='mr-2 h-4 w-4' />}
-                                label={t('logs.open')}
-                                onClick={() => setIsLogDialogOpen(true)}
+                                icon={<Download className='mr-2 h-4 w-4' />}
+                                label={t('output.download')}
+                                onClick={handleDownloadClick}
+                                disabled={!canUseSelectedImageActions}
+                                emphasized={showCarousel && viewMode === 'grid'}
                             />
-                        )}
-
-                        <ResultActionButton
-                            icon={<Download className='mr-2 h-4 w-4' />}
-                            label={t('output.download')}
-                            onClick={handleDownloadClick}
-                            disabled={!canUseSelectedImageActions}
-                            emphasized={showCarousel && viewMode === 'grid'}
-                        />
-                        <ResultActionButton
-                            icon={<Send className='mr-2 h-4 w-4' />}
-                            label={t('output.continueEdit')}
-                            onClick={handleSendClick}
-                            disabled={!canUseSelectedImageActions}
-                            emphasized={showCarousel && viewMode === 'grid'}
-                        />
-                        <ResultActionButton
-                            icon={<RefreshCcw className='mr-2 h-4 w-4' />}
-                            label={t('output.createVariant')}
-                            onClick={onCreateVariant}
-                            disabled={isLoading || !canCreateVariant}
-                        />
-                        <ResultActionButton
-                            icon={<Copy className='mr-2 h-4 w-4' />}
-                            label={t('output.reusePrompt')}
-                            onClick={onReusePrompt}
-                            disabled={isLoading || !canReusePrompt}
-                        />
-                        <ResultActionButton
-                            icon={<GitCompare className='mr-2 h-4 w-4' />}
-                            label={isCompareView ? t('output.exitCompare') : t('output.compare')}
-                            onClick={handleCompareClick}
-                            disabled={!canCompareImages}
-                            active={isCompareView}
-                        />
-                        <ResultActionButton
-                            icon={<Share2 className='mr-2 h-4 w-4' />}
-                            label={t('output.share')}
-                            onClick={handleShareClick}
-                            disabled={!canUseSelectedImageActions}
-                            emphasized={showCarousel && viewMode === 'grid'}
-                        />
-                    </>
-                ) : (
-                    <>
-                        <ResultActionButton
-                            icon={<Download className='mr-2 h-4 w-4' />}
-                            label={t('output.download')}
-                            disabled
-                        />
-                        <ResultActionButton
-                            icon={<Send className='mr-2 h-4 w-4' />}
-                            label={t('output.continueEdit')}
-                            disabled
-                        />
-                        <ResultActionButton
-                            icon={<RefreshCcw className='mr-2 h-4 w-4' />}
-                            label={t('output.createVariant')}
-                            disabled
-                        />
-                        <ResultActionButton
-                            icon={<Copy className='mr-2 h-4 w-4' />}
-                            label={t('output.reusePrompt')}
-                            disabled
-                        />
-                        <ResultActionButton
-                            icon={<GitCompare className='mr-2 h-4 w-4' />}
-                            label={t('output.compare')}
-                            disabled
-                        />
-                    </>
-                )}
-            </div>
+                            <ResultActionButton
+                                icon={<Send className='mr-2 h-4 w-4' />}
+                                label={t('output.continueEdit')}
+                                onClick={handleSendClick}
+                                disabled={!canUseSelectedImageActions}
+                                emphasized={showCarousel && viewMode === 'grid'}
+                            />
+                            <ResultActionButton
+                                icon={<RefreshCcw className='mr-2 h-4 w-4' />}
+                                label={t('output.createVariant')}
+                                onClick={onCreateVariant}
+                                disabled={isLoading || !canCreateVariant}
+                            />
+                            <ResultActionButton
+                                icon={<Copy className='mr-2 h-4 w-4' />}
+                                label={t('output.reusePrompt')}
+                                onClick={onReusePrompt}
+                                disabled={isLoading || !canReusePrompt}
+                            />
+                            <ResultActionButton
+                                icon={<GitCompare className='mr-2 h-4 w-4' />}
+                                label={isCompareView ? t('output.exitCompare') : t('output.compare')}
+                                onClick={handleCompareClick}
+                                disabled={!canCompareImages}
+                                active={isCompareView}
+                            />
+                            <ResultActionButton
+                                icon={<Share2 className='mr-2 h-4 w-4' />}
+                                label={t('output.share')}
+                                onClick={handleShareClick}
+                                disabled={!canUseSelectedImageActions}
+                                emphasized={showCarousel && viewMode === 'grid'}
+                            />
+                        </>
+                    ) : (
+                        <>
+                            <ResultActionButton
+                                icon={<Download className='mr-2 h-4 w-4' />}
+                                label={t('output.download')}
+                                disabled
+                            />
+                            <ResultActionButton
+                                icon={<Send className='mr-2 h-4 w-4' />}
+                                label={t('output.continueEdit')}
+                                disabled
+                            />
+                            <ResultActionButton
+                                icon={<RefreshCcw className='mr-2 h-4 w-4' />}
+                                label={t('output.createVariant')}
+                                disabled
+                            />
+                            <ResultActionButton
+                                icon={<Copy className='mr-2 h-4 w-4' />}
+                                label={t('output.reusePrompt')}
+                                disabled
+                            />
+                            <ResultActionButton
+                                icon={<GitCompare className='mr-2 h-4 w-4' />}
+                                label={t('output.compare')}
+                                disabled
+                            />
+                        </>
+                    )}
+                </div>
+            )}
         </div>
     );
 }

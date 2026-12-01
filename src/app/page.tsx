@@ -4471,6 +4471,7 @@ export default function HomePage() {
                                         isLogScopeBatch={
                                             imageOutputView === 'grid' && (latestImageBatch?.length ?? 0) > 1
                                         }
+                                        onStartCreating={openMobileCreationDrawer}
                                     />
                                 </div>
                                 <WorkbenchProDock
