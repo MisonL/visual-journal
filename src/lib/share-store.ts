@@ -1,5 +1,6 @@
 import { deleteFileIfExists, writeFileAtomic } from './agent-file-utils';
 import { ensureAgentStateStoreReady } from './agent-state-runtime';
+import { resolveWorkbenchRoot } from './server-runtime';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -41,7 +42,9 @@ export type ImageShareStateStore = {
 };
 
 function shareDir(): string {
-    return path.join(/* turbopackIgnore: true */ process.cwd(), 'generated-images', '.shares');
+    // 分享内容必须和图片一样钉在项目根：跟着 process.cwd() 走会落到
+    // .next/standalone 里，下次 npm run build 直接连同分享文件一起删掉。
+    return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(), 'generated-images', '.shares');
 }
 
 function shareContentPath(contentFilename: string): string {

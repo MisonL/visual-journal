@@ -1,4 +1,4 @@
-import { buildContentSecurityPolicy } from './src/lib/content-security-policy';
+import { buildContentSecurityPolicy } from './lib/content-security-policy';
 import { NextRequest, NextResponse } from 'next/server';
 
 export function proxy(request: NextRequest) {

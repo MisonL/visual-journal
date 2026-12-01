@@ -36,6 +36,19 @@ export function readOutputDirEnv(
     return value;
 }
 
+/**
+ * 运行时数据根目录：图片、分享内容、应用日志都挂在它下面。
+ * Next 的 standalone server 会把 cwd 切到 .next/standalone，而 prebuild
+ * 每次都会整个删掉那个目录，所以这些数据必须钉回项目根，不能跟着 cwd 走。
+ */
+export function resolveWorkbenchRoot(
+    env: Record<string, string | undefined> = process.env,
+    cwd = process.cwd()
+): string {
+    const configuredRoot = env.WORKBENCH_ROOT?.trim();
+    return configuredRoot ? path.resolve(/* turbopackIgnore: true */ configuredRoot) : cwd;
+}
+
 export function resolveImageOutputDir(
     env: Record<string, string | undefined> = process.env,
     cwd = process.cwd()
@@ -43,8 +56,7 @@ export function resolveImageOutputDir(
     // Next 的 standalone server 会把进程 cwd 切到 .next/standalone，
     // 而 prebuild 每次都会删掉整个 standalone 目录。用 WORKBENCH_ROOT 把
     // 运行时产物钉回项目根目录，避免重建后图片被整体清空、历史卡片变成 404。
-    const configuredRoot = env.WORKBENCH_ROOT?.trim();
-    const baseDir = configuredRoot ? path.resolve(/* turbopackIgnore: true */ configuredRoot) : cwd;
+    const baseDir = resolveWorkbenchRoot(env, cwd);
     return path.resolve(/* turbopackIgnore: true */ baseDir, readOutputDirEnv(env, 'IMAGE_OUTPUT_DIR', baseDir));
 }
 

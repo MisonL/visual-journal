@@ -1,4 +1,5 @@
 import { readAppLogRetentionMetadata as readRetentionMetadata } from './app-log-retention';
+import { resolveWorkbenchRoot } from './server-runtime';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,10 @@ export {
 } from './app-log-retention';
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
-const LOG_DIR = path.join(/* turbopackIgnore: true */ process.cwd(), 'generated-images', '.app-logs');
+// 同上：日志不能写进 .next/standalone，否则每次重建都会丢。
+function resolveLogDir(): string {
+    return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(), 'generated-images', '.app-logs');
+}
 const DEFAULT_LOG_FILE_NAME = 'app.log.jsonl';
 const TEST_LOG_DIR = path.join(os.tmpdir(), 'visual-journal-app-logs');
 const TEST_LOG_FILE_NAME = 'app-test.log.jsonl';
@@ -55,7 +59,7 @@ function resolveLogFile(): string {
             overrideName && path.basename(overrideName) === overrideName ? overrideName : TEST_LOG_FILE_NAME;
         return path.join(TEST_LOG_DIR, fileName);
     }
-    return path.join(LOG_DIR, DEFAULT_LOG_FILE_NAME);
+    return path.join(resolveLogDir(), DEFAULT_LOG_FILE_NAME);
 }
 
 function shouldPersistEntries(): boolean {

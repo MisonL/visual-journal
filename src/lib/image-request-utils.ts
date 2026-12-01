@@ -8,8 +8,9 @@ import {
     type ImageUpstreamProfile,
     type NumericRange
 } from './image-upstream-profile';
-import { isLoopbackIpAddress } from './network-security';
+import { isLoopbackIpAddress, isPublicIpAddress, isSyntheticDnsIpAddress } from './network-security';
 import { validateGptImage2Size, validatePositiveIntegerImageSize } from './size-utils';
+import net from 'node:net';
 import { promisify } from 'node:util';
 import { inflate } from 'node:zlib';
 import type OpenAI from 'openai';
@@ -353,6 +354,25 @@ export function validateApiBaseUrl(baseUrl: string, options: { allowedPlainHttpB
     }
     if (parsed.search || parsed.hash) {
         throw new RequestValidationError('API URL 不能包含查询参数或片段。');
+    }
+    // IP 字面量不会经过 DNS 校验，必须在入口就挡掉私有段：
+    // 否则 https://169.254.169.254 这类地址能直连云元数据、内网服务。
+    // 两种例外都代表运维的显式授权：回环地址（本地开发），
+    // 以及被写进 OPENAI_ALLOWED_PLAIN_HTTP_API_BASE_URLS 的地址。
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const explicitlyAllowedBaseUrl =
+        isAllowedPlainHttpApiBaseUrl(parsed, options.allowedPlainHttpBaseUrls) &&
+        (options.allowedPlainHttpBaseUrls ?? []).some(
+            (value) => normalizeApiBaseUrlSafely(value) === normalizeApiBaseUrl(parsed)
+        );
+    if (
+        net.isIP(hostname) &&
+        !isLoopbackIpAddress(hostname) &&
+        !isSyntheticDnsIpAddress(hostname) &&
+        !explicitlyAllowedBaseUrl &&
+        !isPublicIpAddress(hostname)
+    ) {
+        throw new RequestValidationError('API URL 不能指向私有或保留 IP 地址。');
     }
 }
 

@@ -1,5 +1,5 @@
 import { appLogger } from '@/lib/app-logger';
-import { isValidImageFilename } from '@/lib/image-request-utils';
+import { isGeneratedImageFilename, isValidImageFilename } from '@/lib/image-request-utils';
 import { resolveImageOutputDir, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLock } from '@/lib/webui-image-retention-lock';
 import { getWebuiImageRetentionStore } from '@/lib/webui-image-retention-store';
@@ -94,6 +94,13 @@ async function deleteImageAndRetentionMarker(filename: string, outputDir: string
             appLogger.error(`删除图片失败 ${filepath}：`, error);
             return { filename, success: false, error: '删除文件失败。' };
         }
+    }
+
+    // 清理保护名单只登记本服务产出的文件名；手工导入的图片从来不会进名单，
+    // 对它们调用 remove 会抛「无效文件名」并伪装成删除失败。
+    if (!isGeneratedImageFilename(filename)) {
+        if (fileDeleted) return { filename, success: true };
+        return { filename, success: false, fileAbsent: true, markerRemoved: true, error: '文件不存在。' };
     }
 
     try {

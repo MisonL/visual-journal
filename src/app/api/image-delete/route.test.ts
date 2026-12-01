@@ -34,6 +34,20 @@ afterEach(async () => {
 });
 
 describe('POST /api/image-delete', { concurrency: false }, () => {
+    it('deletes a hand-imported image without faking a protection-cleanup failure', async () => {
+        // 导入的图片从来不会进自动清理的保护名单，删除时不能因为
+        // 「名单里没有这个名字」就回报失败。
+        const imported = 'my-imported_photo.png';
+        const filepath = await writeOutputFile(imported);
+
+        const response = await POST(jsonRequest({ filenames: [imported] }));
+        const body = (await response.json()) as { results: Array<{ filename: string; success: boolean }> };
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(body.results, [{ filename: imported, success: true }]);
+        await assert.rejects(() => access(filepath));
+    });
+
     it('removes automatic-cleanup protection after deleting an image successfully', async () => {
         const filepath = await writeOutputFile(validFilename);
         const store = await getWebuiImageRetentionStore();

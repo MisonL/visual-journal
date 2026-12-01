@@ -100,6 +100,38 @@ describe('image share store', { concurrency: false }, () => {
         assert.equal(await readImageShare('../escape'), undefined);
     });
 
+    it('keeps share content inside WORKBENCH_ROOT so a rebuild cannot delete it', async () => {
+        // standalone 的 cwd 是会被重建删掉的 .next/standalone，
+        // 分享内容必须跟着 WORKBENCH_ROOT 走。
+        const previousRoot = process.env.WORKBENCH_ROOT;
+        const root = await mkdtemp(path.join(os.tmpdir(), 'image-share-root-'));
+        process.env.WORKBENCH_ROOT = root;
+        try {
+            const { createImageShare, readImageShareContent } = await import('./share-store');
+            const share = await createImageShare({
+                imageBuffer: Buffer.from('rooted-image'),
+                sourceFilename: 'rooted.png',
+                mimeType: 'image/png',
+                expiresInMinutes: null
+            });
+            const contentPath = path.join(root, 'generated-images', '.shares', share.contentFilename);
+            const content = await readImageShareContent(share);
+            assert.equal(content.buffer.toString(), 'rooted-image');
+            assert.equal(
+                await access(contentPath).then(
+                    () => true,
+                    () => false
+                ),
+                true
+            );
+            assert.equal(contentPath.startsWith(root), true);
+        } finally {
+            if (previousRoot === undefined) delete process.env.WORKBENCH_ROOT;
+            else process.env.WORKBENCH_ROOT = previousRoot;
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('resolves the share directory from the active working directory', async () => {
         const { createImageShare, readImageShare, readImageShareContent } = await import('./share-store');
 

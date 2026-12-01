@@ -89,6 +89,27 @@ describe('validateApiBaseUrl', () => {
         assert.doesNotThrow(() => validateApiBaseUrl('http://loopback.localhost:4783/v1'));
     });
 
+    it('rejects private and reserved IP literals even over https', () => {
+        // IP 字面量不经过 DNS 校验：不在这里挡住，169.254.169.254 这类地址
+        // 就能把服务端连接引到云元数据或内网服务上。
+        for (const url of [
+            'https://169.254.169.254/v1',
+            'https://10.0.0.5/v1',
+            'https://192.168.1.1/v1',
+            'https://172.16.0.9/v1',
+            'https://[fd00::1]/v1',
+            'https://0.0.0.0/v1'
+        ]) {
+            assert.throws(() => validateApiBaseUrl(url), /私有或保留 IP/, url);
+        }
+    });
+
+    it('still accepts public IP literals and loopback addresses', () => {
+        assert.doesNotThrow(() => validateApiBaseUrl('https://8.8.8.8/v1'));
+        assert.doesNotThrow(() => validateApiBaseUrl('http://127.0.0.1:4783/v1'));
+        assert.doesNotThrow(() => validateApiBaseUrl('https://[::1]:4783/v1'));
+    });
+
     it('rejects remote plain-http API base URLs by default', () => {
         assert.throws(() => validateApiBaseUrl('http://api.j3gb.com/v1'), /HTTPS/);
         assert.throws(() => validateApiBaseUrl('http://192.168.1.2/v1'), /HTTPS/);

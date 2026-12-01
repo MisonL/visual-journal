@@ -407,17 +407,13 @@ export function resolveUpstreamDnsPolicy(
     } catch {
         return { allowPrivate: false, allowSyntheticDns };
     }
-    if (parsed.protocol !== 'http:') return { allowPrivate: false, allowSyntheticDns };
     const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+    // 回环地址在 https 下同样放行（含 127.0.0.0/8 与 ::1），只限真正回环，
+    // 不能顺带把 169.254/10/192.168 这类私有段也放进去。
+    if (hostname === 'localhost' || hostname.endsWith('.localhost') || isLoopbackIpAddress(hostname)) {
         return { allowPrivate: true, allowSyntheticDns, allowedPrivateHostnames: [hostname] };
     }
-    if (net.isIP(hostname) === 4 && hostname.startsWith('127.')) {
-        return { allowPrivate: true, allowSyntheticDns, allowedPrivateHostnames: [hostname] };
-    }
-    if (net.isIP(hostname) === 6 && isLoopbackIpAddress(hostname)) {
-        return { allowPrivate: true, allowSyntheticDns, allowedPrivateHostnames: [hostname] };
-    }
+    if (parsed.protocol !== 'http:') return { allowPrivate: false, allowSyntheticDns };
     const normalized = normalizePlainHttpBaseUrl(parsed);
     const explicitlyAllowed = (allowedPlainHttpBaseUrls ?? []).some((value) => {
         try {
