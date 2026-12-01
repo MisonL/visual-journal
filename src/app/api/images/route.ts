@@ -70,6 +70,7 @@ import {
 } from '@/lib/image-upstream-strategy';
 import { createOpenAIImageClientOptions } from '@/lib/openai-image-transport';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { getServerChannelState } from '@/lib/server-channel-router';
 import { buildAccessCookie, readAffinityKey, verifyPasswordHash } from '@/lib/server-runtime';
 import type { StreamingAvailabilityKey, StreamingOperation } from '@/lib/streaming-availability';
@@ -754,6 +755,15 @@ export async function POST(request: NextRequest) {
         }
 
         const appPassword = process.env.APP_PASSWORD?.trim();
+        // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
+        // 不触发预检，也能把上游额度刷掉。这里至少拦住其它站点的来源。
+        if (!appPassword && isCrossSiteRequest(request)) {
+            appLogger.warn('拒绝跨站来源的图片请求。', requestLogContext);
+            return NextResponse.json(
+                { error: '未授权：不允许跨站来源发起的请求。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
+                { status: 403 }
+            );
+        }
         if (appPassword) {
             const clientPasswordHash = formData.get('passwordHash');
             if (typeof clientPasswordHash !== 'string' || !clientPasswordHash) {
