@@ -458,9 +458,9 @@ export async function ensureOutputDirExists() {
             return;
         }
         appLogger.error(`访问图片输出目录失败 ${outputDir}：`, error);
-        throw new Error(
-            `访问或确认图片输出目录失败。原始错误：${error instanceof Error ? error.message : String(error)}`
-        );
+        // 原始错误里常带绝对路径（EACCES: ... '/Users/xxx/...'），
+        // 只进日志，不回给客户端。
+        throw new Error('访问或确认图片输出目录失败。');
     }
 }
 

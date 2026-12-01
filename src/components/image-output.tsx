@@ -642,7 +642,10 @@ export function ImageOutput({
                         </div>
                     )
                 ) : hasFailure ? (
-                    <div className='photo-paper reveal-image relative flex aspect-[4/3] w-full max-w-[780px] flex-col justify-between p-5 sm:p-6 2xl:max-w-[860px]'>
+                    <div
+                        role='alert'
+                        aria-live='assertive'
+                        className='photo-paper reveal-image relative flex aspect-[4/3] w-full max-w-[780px] flex-col justify-between p-5 sm:p-6 2xl:max-w-[860px]'>
                         <div className='space-y-3'>
                             <div className='text-muted-foreground text-xs'>{failureKicker}</div>
                             <div className='space-y-2'>

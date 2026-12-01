@@ -462,6 +462,10 @@ describe('ImageOutput result actions', () => {
             </I18nProvider>
         );
 
+        // 失败必须作为 alert 播报，否则读屏用户只看到按钮状态恢复，
+        // 不知道请求到底失败了。
+        assert.match(html, /role="alert"/);
+        assert.match(html, /aria-live="assertive"/);
         assert.match(html, /生成失败/);
         assert.match(html, /上游或 API 中转站异常。请稍后重试。/);
         assert.match(html, new RegExp(`<button[^>]*>${buttonContentPattern}重试生成${buttonContentPattern}</button>`));
