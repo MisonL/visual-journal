@@ -113,6 +113,14 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         // agent.sqlite-wal（这里实测 4.2MB vs 主库 700KB）。收紧到 256 页，
         // 并让关闭时做一次 checkpoint，避免残留大文件随镜像一起搬走。
         this.db.pragma('wal_autocheckpoint = 256');
+        // 启动时先收一次 WAL。进程被 SIGKILL 或没走到 close() 时，
+        // 上一轮留下的 wal 会一直挂着（实测 4.2MB vs 主库 700KB）。
+        // 这里只做 checkpoint，不删任何数据，失败也继续启动。
+        try {
+            this.db.pragma('wal_checkpoint(TRUNCATE)');
+        } catch {
+            // 另一个连接短暂占用时可能失败，不影响后续读写。
+        }
         runSqliteMigrations(this.db);
     }
 
