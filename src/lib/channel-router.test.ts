@@ -1877,6 +1877,16 @@ describe('isChannelRequestModeFailure', () => {
             ),
             true
         );
+        // 上游不一定用 status= 这个写法。认不出来就会把可恢复的
+        // 「该渠道不支持 Responses 模式」当成未知失败，白跑一轮重试。
+        for (const message of [
+            'Error code: 403 - Image generation is not enabled for this group',
+            'HTTP 403: Image generation is not enabled for this group',
+            'HTTP/1.1 403 Forbidden - Image generation is not enabled for this group',
+            '403 Forbidden: Image generation is not enabled for this group'
+        ]) {
+            assert.equal(isChannelRequestModeFailure(new Error(message), 'responses-sse'), true, message);
+        }
         assert.equal(
             isChannelRequestModeFailure(
                 { status: 403, error: { message: 'Image generation is not enabled for this group' } },

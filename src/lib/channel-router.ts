@@ -1666,10 +1666,22 @@ function readErrorMessage(error: unknown): string {
 }
 
 function readStatusCodeFromMessage(message: string): number | undefined {
-    const match = /\bstatus(?:_code)?\s*=\s*(\d{3})\b/i.exec(message);
-    if (!match) return undefined;
-    const status = Number(match[1]);
-    return Number.isInteger(status) ? status : undefined;
+    // 上游不只用一种写法：`status=403`、`Error code: 403`、`HTTP 403`、
+    // `403 Forbidden` 都见过。只认第一种会把「渠道不支持该请求模式」
+    // 这类可恢复错误当成未知失败，白跑一轮重试。
+    const patterns = [
+        /\bstatus(?:_code)?\s*=\s*(\d{3})\b/i,
+        /\berror[ _-]?code\s*[:=]\s*(\d{3})\b/i,
+        /\bhttp(?:\/\d(?:\.\d)?)?\s+(\d{3})\b/i,
+        /(?:^|\s)([45]\d{2})\s+(?:error|bad request|unauthorized|forbidden|not found|too many|internal|bad gateway|service unavailable|gateway timeout)\b/i
+    ];
+    for (const pattern of patterns) {
+        const match = pattern.exec(message);
+        if (!match) continue;
+        const status = Number(match[1]);
+        if (Number.isInteger(status) && status >= 100 && status <= 599) return status;
+    }
+    return undefined;
 }
 
 function isConnectionFailure(error: unknown): boolean {
