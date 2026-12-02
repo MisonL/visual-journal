@@ -159,7 +159,10 @@ export function createChannelHealthProber(options: ChannelHealthProberOptions): 
                     const result = await probe(candidate, options.timeoutMs);
                     lastCheckedCount += 1;
                     lastProbe = toProbeRecord(candidate, result, currentTime);
-                    if (result.ok) {
+                    // 有些兼容上游根本不实现 /v1/models。把 404/405 当成「渠道故障」
+                    // 会每次探针都重新上冷却，渠道永远等不到恢复——实际只是探针
+                    // 问错了地方。这种「探不出来」按冷却到期处理，不额外惩罚。
+                    if (result.ok || isModelsEndpointUnsupported(result)) {
                         if (options.router.reportRecoveryProbeSuccess(candidate)) {
                             lastRecoveredCount += 1;
                         }
@@ -210,6 +213,14 @@ export function createChannelHealthProber(options: ChannelHealthProberOptions): 
 
 function toCandidateKey(candidate: ChannelRecoveryProbeCandidate): string {
     return `${candidate.scope}:${candidate.credential.id}:${candidate.requestMode ?? ''}:${candidate.unhealthyUntil}`;
+}
+
+/**
+ * 上游没有实现 models 端点时的响应。这类响应说明「探针无法判断」，
+ * 而不是「渠道坏了」，不能据此延长冷却。
+ */
+function isModelsEndpointUnsupported(result: ProbeResult): boolean {
+    return result.status === 404 || result.status === 405 || result.status === 501;
 }
 
 function toFailureCandidate(

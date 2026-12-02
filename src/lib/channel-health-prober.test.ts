@@ -384,6 +384,43 @@ describe('createChannelHealthProber', () => {
         assert.equal(router.getHealthSummary().pendingRecoveryProbeCredentialCount, 0);
     });
 
+    it('does not re-arm the cooldown when the upstream has no models endpoint', async () => {
+        let now = 1000;
+        const config = parseChannelPoolConfig({
+            OPENAI_CHANNEL_1_ID: 'a',
+            OPENAI_CHANNEL_1_BASE_URL: 'https://a.example.com/v1',
+            OPENAI_CHANNEL_1_API_KEYS: 'a1'
+        });
+        const router = createChannelRouter({
+            ...config,
+            failureCooldownMs: 100,
+            now: () => now,
+            requireProbeForRecovery: true
+        });
+        router.reportFailure(config.credentials[0], { scope: 'channel' });
+        now = 1100;
+
+        const prober = createChannelHealthProber({
+            router,
+            enabled: true,
+            intervalMs: 1000,
+            timeoutMs: 5000,
+            maxPerTick: 1,
+            now: () => now,
+            // 很多兼容上游根本没有 /v1/models，回 404 是常态。
+            probe: async () => ({ ok: false, status: 404 })
+        });
+
+        const tick = await prober.runDueTick();
+
+        // 探不出来不等于渠道坏了：按冷却到期处理，否则每次探针都重新上锁，
+        // 这个渠道永远恢复不了。
+        assert.equal(tick.recovered, 1);
+        assert.equal(tick.failed, 0);
+        assert.equal(router.getHealthSummary().healthyChannelCount, 1);
+        assert.equal(router.getHealthSummary().pendingRecoveryProbeChannelCount, 0);
+    });
+
     it('summarizes pending recovery probe backlog and estimated drain time', () => {
         let now = 1000;
         const config = parseChannelPoolConfig({
