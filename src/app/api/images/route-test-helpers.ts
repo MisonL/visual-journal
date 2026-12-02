@@ -369,6 +369,53 @@ export async function startHangingImagesStreamUpstream(): Promise<{
     };
 }
 
+/**
+ * 非流式请求也一直挂着不回，用来验证「用户取消」这条路径。
+ * startHangingImagesStreamUpstream 对非流式请求会立刻返回成功，拿它测不了。
+ */
+export async function startHangingImagesJsonUpstream(): Promise<{
+    baseUrl: string;
+    calls: number;
+    waitForRequest: () => Promise<void>;
+    close: () => Promise<void>;
+}> {
+    const state = { calls: 0 };
+    const activeResponses = new Set<http.ServerResponse>();
+    let resolveRequest: () => void = () => {};
+    const firstRequest = new Promise<void>((resolve) => {
+        resolveRequest = resolve;
+    });
+    const server = http.createServer(async (request, response) => {
+        if (request.method !== 'POST' || !request.url?.endsWith('/images/generations')) {
+            response.writeHead(404, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify({ error: { message: 'not found' } }));
+            return;
+        }
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk: Buffer) => chunks.push(chunk));
+        await new Promise<void>((resolve) => request.on('end', resolve));
+        state.calls += 1;
+        activeResponses.add(response);
+        response.on('close', () => activeResponses.delete(response));
+        resolveRequest();
+        // 故意不回包：客户端取消后这里会随连接关闭被清理。
+    });
+    const result = await listen(server);
+    return {
+        baseUrl: result.baseUrl,
+        get calls() {
+            return state.calls;
+        },
+        waitForRequest: () => firstRequest,
+        close: async () => {
+            for (const response of activeResponses) {
+                response.destroy();
+            }
+            await result.close();
+        }
+    };
+}
+
 export async function startResponsesImageUpstream(
     handler: (body: string) => Promise<unknown>
 ): Promise<{ baseUrl: string; close: () => Promise<void> }> {

@@ -1,5 +1,6 @@
 import { buildBrowserFlowScript, describeE2eFailure, extractBrowserPayload } from './e2e-browser-flow-utils.mjs';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 
 describe('browser end-to-end flow helpers', () => {
@@ -67,5 +68,15 @@ describe('browser end-to-end flow helpers', () => {
         assert.match(script, /textarea/);
         assert.match(script, /生成/);
         assert.match(script, /1440/);
+    });
+});
+
+describe('e2e 环境隔离', () => {
+    it('启动被测服务时跳过 .env.local，避免打到真实上游', async () => {
+        // 这个测试原本会继承仓库里的 .env.local：真实渠道配置的优先级高于
+        // OPENAI_API_BASE_URL，于是「本地假上游」的端到端验证其实在打真实接口，
+        // 既不是它想测的东西，还会真的产生费用。
+        const source = await readFile(new URL('./e2e-browser-flow.mjs', import.meta.url), 'utf8');
+        assert.match(source, /START_STANDALONE_SKIP_ENV_FILES: '1'/);
     });
 });

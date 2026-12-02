@@ -3,6 +3,7 @@ import {
     PNG_BASE64,
     imageFormRequest,
     readSseEvents,
+    startHangingImagesJsonUpstream,
     startHangingImagesStreamUpstream,
     startImagesAcceptedTaskStreamFallbackUpstream,
     startImagesJsonUpstream,
@@ -931,6 +932,39 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
                 [true]
             );
             assert.equal(getServerChannelState().streamingAvailability.summary().mark_count, 0);
+        } finally {
+            abortController.abort();
+            await upstream.close();
+        }
+    });
+
+    it('answers 499 instead of 500 when the caller cancels a non-streaming request', async () => {
+        const { POST } = await import('./route');
+        const { getServerChannelState } = await import('@/lib/server-channel-router');
+        const upstream = await startHangingImagesJsonUpstream();
+        const abortController = new AbortController();
+
+        try {
+            const pending = POST(
+                imageFormRequest({
+                    apiBaseUrl: upstream.baseUrl,
+                    apiKey: 'test-key',
+                    stream: false,
+                    clientRequestId: 'client-route-cancelled-json',
+                    signal: abortController.signal
+                })
+            );
+
+            // 上游会一直挂着不回，等它收到请求再取消，模拟用户点「取消」。
+            await upstream.waitForRequest();
+            abortController.abort();
+            const response = await pending;
+
+            // 用户主动取消不是服务端故障：500 会在日志和监控里变成一条假故障。
+            assert.equal(response.status, 499);
+            const body = (await response.json()) as { code?: string };
+            assert.equal(body.code, 'request_aborted');
+            assert.equal(getServerChannelState().router?.getHealthSummary()?.unhealthyCredentialCount ?? 0, 0);
         } finally {
             abortController.abort();
             await upstream.close();

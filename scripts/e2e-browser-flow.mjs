@@ -136,6 +136,10 @@ async function main() {
                 NODE_ENV: '',
                 PORT: String(appPort),
                 HOSTNAME: '127.0.0.1',
+                // 仓库里的 .env.local 会带来真实渠道配置，优先级高于下面的
+                // OPENAI_API_BASE_URL。不隔离的话这个测试会绕开本地假上游，
+                // 直接打真实接口（还会真的计费）。
+                START_STANDALONE_SKIP_ENV_FILES: '1',
                 OPENAI_API_BASE_URL: fixtureBaseUrl,
                 OPENAI_API_KEY: 'sk-e2e-fixture',
                 OPENAI_ALLOWED_PLAIN_HTTP_API_BASE_URLS: fixtureBaseUrl,

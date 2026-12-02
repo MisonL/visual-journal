@@ -21,7 +21,11 @@ async function copyIfPresent(source, destination) {
     await cp(source, destination, { recursive: true, force: true });
 }
 
-export function loadStandaloneEnvironment(root = process.cwd()) {
+/** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */
+export const SKIP_ENV_FILES_ENV = 'START_STANDALONE_SKIP_ENV_FILES';
+
+export function loadStandaloneEnvironment(root = process.cwd(), env = process.env) {
+    if (env[SKIP_ENV_FILES_ENV] === '1') return;
     return loadEnvConfig(root, false);
 }
 

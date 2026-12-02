@@ -532,6 +532,15 @@ function appendChannelQueueHeaders(response: Response, lease: ChannelCapacityLea
     });
 }
 
+/** abort 在不同 SDK 里名字不一样，统一在这里认。 */
+function isAbortLikeRequestError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false;
+    const name = 'name' in error ? error.name : undefined;
+    if (name === 'AbortError' || name === 'APIUserAbortError' || name === 'CanceledError') return true;
+    const message = 'message' in error && typeof error.message === 'string' ? error.message : '';
+    return /\brequest was aborted\b/i.test(message);
+}
+
 function releaseChannelLeaseAfterResponse(response: Response, lease: ChannelCapacityLease): Response {
     if (!response.body) {
         const responseWithHeaders = appendChannelQueueHeaders(response, lease);
@@ -1047,6 +1056,12 @@ export async function POST(request: NextRequest) {
     } catch (error: unknown) {
         channelLease?.release();
         channelLease = undefined;
+        // 用户点「取消」时上游调用会以 abort 结束。这是正常操作，
+        // 不是服务端故障：既不该记成 error，也不该拿去判断渠道健康。
+        if (request.signal.aborted || isAbortLikeRequestError(error)) {
+            appLogger.debug('/api/images 请求已取消。', requestLogContext);
+            return NextResponse.json({ error: '请求已取消。', code: 'request_aborted' }, { status: 499 });
+        }
         reportServerCredentialFailure(selectedServerCredential, error, selectedServerRequestMode, selectedModel);
         const upstreamDiagnostics = inspectUpstreamError(error);
 
