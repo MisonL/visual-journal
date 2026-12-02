@@ -139,6 +139,16 @@ export async function readImageShareContent(record: ImageShareRecord): Promise<I
     return { buffer, mimeType: record.mimeType };
 }
 
+/**
+ * 分享内容的磁盘路径。
+ *
+ * 读取整份到内存再回传，在 30MB 上限下几张并发分享就能吃掉上百 MB；
+ * 调用方拿到路径后可以流式回传，只占一个文件描述符。
+ */
+export function resolveImageShareContentPath(record: ImageShareRecord): string {
+    return assertShareContentPathAllowed(record.contentFilename);
+}
+
 export async function purgeExpiredImageShares(now = new Date()): Promise<number> {
     return purgeExpiredImageSharesForStore(await getImageShareStore(), now);
 }

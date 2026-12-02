@@ -1,5 +1,13 @@
-import { isImageShareExpired, readImageShare, readImageShareContent, verifyImageShareAccess } from '@/lib/share-store';
+import {
+    isImageShareExpired,
+    readImageShare,
+    resolveImageShareContentPath,
+    verifyImageShareAccess
+} from '@/lib/share-store';
+import fs from 'fs/promises';
 import { NextResponse } from 'next/server';
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 
 const MAX_ACCESS_FAILURES = 10;
 const ACCESS_FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -134,12 +142,21 @@ async function serveShareContent(
     }
     clearAccessFailure(token);
 
-    const content = await readImageShareContent(record);
-    return new NextResponse(content.buffer, {
+    // 分享图片上限 30MB，整份读进内存再回传，几个人同时打开就成倍放大。
+    // 这里改为流式回传，只占一个文件描述符。
+    const contentPath = resolveImageShareContentPath(record);
+    let stat;
+    try {
+        stat = await fs.stat(contentPath);
+    } catch {
+        // 分享记录还在但内容文件已被清理，属于分享内容缺失，不是服务端故障。
+        return jsonError('share_content_missing', '分享内容已不可用。', 410);
+    }
+    return new NextResponse(Readable.toWeb(createReadStream(contentPath)) as ReadableStream<Uint8Array>, {
         status: 200,
         headers: {
-            'Content-Type': content.mimeType,
-            'Content-Length': content.buffer.length.toString(),
+            'Content-Type': record.mimeType,
+            'Content-Length': stat.size.toString(),
             'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate',
             Pragma: 'no-cache',
             Expires: '0',

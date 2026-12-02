@@ -366,6 +366,33 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(await ok.text(), 'protected-image');
     });
 
+    it('answers 410 when the share record survives but its content file is gone', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('vanishing-image'),
+            sourceFilename: 'image.png',
+            mimeType: 'image/png',
+            accessCode: undefined,
+            expiresInMinutes: null
+        });
+
+        // 清理流程删掉内容文件、但记录还在时，不应该变成 500。
+        await fs.rm(path.join(tempDir, 'generated-images', '.shares', record.contentFilename), { force: true });
+
+        const response = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({})
+            }),
+            params(record.token)
+        );
+
+        assert.equal(response.status, 410);
+        const body = (await response.json()) as { code?: string };
+        assert.equal(body.code, 'share_content_missing');
+    });
+
     it('uses the detected image MIME type for public content filenames', async () => {
         await withTempCwd();
         const record = await createImageShare({
