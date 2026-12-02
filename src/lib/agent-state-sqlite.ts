@@ -109,12 +109,21 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         this.db.pragma('journal_mode = WAL');
         this.db.pragma('synchronous = NORMAL');
         this.db.pragma('busy_timeout = 5000');
+        // WAL 默认每 1000 页才回写一次，长期运行会攒出一个几 MB 的
+        // agent.sqlite-wal（这里实测 4.2MB vs 主库 700KB）。收紧到 256 页，
+        // 并让关闭时做一次 checkpoint，避免残留大文件随镜像一起搬走。
+        this.db.pragma('wal_autocheckpoint = 256');
         runSqliteMigrations(this.db);
     }
 
     async close(): Promise<void> {
         const db = this.db;
         if (!db) return;
+        try {
+            db.pragma('wal_checkpoint(TRUNCATE)');
+        } catch {
+            // 关闭时 checkpoint 失败不影响数据完整性（WAL 会在下次打开时重放）。
+        }
         db.close();
         this.db = undefined;
     }

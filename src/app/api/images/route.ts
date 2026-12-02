@@ -1,4 +1,5 @@
 import { classifyApiErrorCode } from '@/lib/api-error-guidance';
+import { redactErrorText } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import type { ChannelCapacityLease } from '@/lib/channel-capacity-queue';
 import {
@@ -1063,7 +1064,7 @@ export async function POST(request: NextRequest) {
             errorCode = classifyApiErrorCode(readErrorCode(error), errorMessage) || 'validation_error';
             status = error.status;
         } else if (error instanceof Error) {
-            errorMessage = error.message;
+            errorMessage = redactErrorText(error.message);
             errorCode = classifyApiErrorCode(readErrorCode(error), errorMessage);
             if (errorMessage.includes('<!DOCTYPE html') || errorMessage.includes('<html')) {
                 errorMessage = describeInvalidImagesResponse(errorMessage);

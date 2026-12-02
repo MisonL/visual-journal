@@ -71,6 +71,31 @@ describe('GET /api/image/[filename]', () => {
 
         assert.equal(response.status, 200);
         assert.equal(await response.text(), 'png-bytes');
+        // 流式回传要带上长度和缓存头，否则浏览器每次都得重新下载整张图。
+        assert.equal(response.headers.get('content-length'), '9');
+        assert.match(response.headers.get('etag') ?? '', /^"[0-9a-f]+-[0-9a-f]+"$/);
+        assert.match(response.headers.get('cache-control') ?? '', /immutable/);
+    });
+
+    it('answers 304 when the client already holds the bytes', async () => {
+        await mkdir(path.join(tempDir, 'generated-images'), { recursive: true });
+        await writeFile(path.join(tempDir, 'generated-images', 'cached_photo.png'), Buffer.from('png-bytes'));
+
+        const first = await GET(new NextRequest('http://localhost/api/image/cached_photo.png'), {
+            params: Promise.resolve({ filename: 'cached_photo.png' })
+        });
+        const etag = first.headers.get('etag');
+        assert.ok(etag);
+
+        const second = await GET(
+            new NextRequest('http://localhost/api/image/cached_photo.png', {
+                headers: { 'if-none-match': etag }
+            }),
+            { params: Promise.resolve({ filename: 'cached_photo.png' }) }
+        );
+
+        assert.equal(second.status, 304);
+        assert.equal(second.headers.get('etag'), etag);
     });
 
     it('still rejects names that could escape the image directory', async () => {

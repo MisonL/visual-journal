@@ -75,6 +75,25 @@ export type AgentErrorBody = {
     };
 };
 
+/**
+ * 上游错误原样回传对排查有用，但不能带出本机细节：
+ * 文件系统错误会附上绝对路径，个别上游会把 key 回显在消息里。
+ * 只抹掉这些，不改写其它措辞——用户仍要看到上游到底说了什么。
+ */
+export function redactErrorText(text: string): string {
+    let redacted = text
+        .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***')
+        .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1***');
+
+    // `ENOENT: no such file or directory, open '/app/generated-images/x.png'`
+    // 这类系统错误把路径放在最后一段引号里，替换掉即可保住可读性。
+    redacted = redacted.replace(
+        /\b(E[A-Z]{2,}:[^'"]*?,\s*(?:open|stat|lstat|mkdir|rmdir|unlink|access|read|readFile|write|writeFile)\s*)'[^']+'/g,
+        "$1'<path>'"
+    );
+    return redacted;
+}
+
 export function statusForAgentErrorCode(code: AgentErrorCode, upstreamStatus?: number): number {
     if (code === 'validation_error') return 422;
     if (code === 'unauthorized') return 401;
@@ -548,10 +567,11 @@ export function normalizeAgentError(error: unknown, diagnostics: AgentErrorDiagn
     }
 
     const status = readNumberField(error, 'status') ?? readNumberField(error, 'statusCode');
-    const message =
+    const rawMessage =
         error instanceof Error
             ? error.message
             : (readStringField(error, 'message') ?? readNestedErrorStringField(error, 'message') ?? '发生未知错误。');
+    const message = redactErrorText(rawMessage);
     const upstreamCode =
         readStringField(error, 'code') ||
         readStringField(error, 'errorCode') ||

@@ -444,13 +444,6 @@ export function isGeneratedImageFilename(filename: string): boolean {
     return GENERATED_IMAGE_FILENAME_PATTERN.test(filename);
 }
 
-export function safeImagePath(baseDir: string, filename: string): string {
-    if (!isValidImageFilename(filename)) {
-        throw new RequestValidationError('文件名无效');
-    }
-    return `${baseDir}/${filename}`;
-}
-
 export function readImageFiles(formData: FormData, profile: ImageUpstreamProfile = DEFAULT_IMAGE_PROFILE): File[] {
     const imageFilesByIndex = new Map<number, File>();
     for (const [key, value] of formData.entries()) {

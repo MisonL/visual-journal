@@ -4,6 +4,8 @@ import { resolveImageOutputDir, verifyAccessToken } from '@/lib/server-runtime';
 import fs from 'fs/promises';
 import { lookup } from 'mime-types';
 import { NextRequest, NextResponse } from 'next/server';
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import path from 'path';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ filename: string }> }) {
@@ -31,17 +33,26 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const filepath = path.join(resolveImageOutputDir(), filename);
 
     try {
-        await fs.access(filepath);
-
-        const fileBuffer = await fs.readFile(filepath);
+        // 之前整份读进内存：一张 4K PNG 就是几十 MB，批量预览时成倍放大。
+        // 改成流式回传，只占一个文件描述符。
+        const stat = await fs.stat(filepath);
 
         const contentType = lookup(filename) || 'application/octet-stream';
+        const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
 
-        return new NextResponse(fileBuffer, {
+        if (request.headers.get('if-none-match') === etag) {
+            return new NextResponse(null, { status: 304, headers: { ETag: etag } });
+        }
+
+        const stream = Readable.toWeb(createReadStream(filepath)) as ReadableStream<Uint8Array>;
+        return new NextResponse(stream, {
             status: 200,
             headers: {
                 'Content-Type': contentType,
-                'Content-Length': fileBuffer.length.toString()
+                'Content-Length': stat.size.toString(),
+                ETag: etag,
+                // 文件名为一次性产物，内容永不改写；但受访问码保护，只能私有缓存。
+                'Cache-Control': 'private, max-age=31536000, immutable'
             }
         });
     } catch (error: unknown) {

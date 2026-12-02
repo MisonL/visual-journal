@@ -35,6 +35,10 @@ describe('Docker build context', () => {
             /^COPY --from=builder --chown=node:node \/app\/scripts\/docker-entrypoint\.mjs \.\/scripts\/docker-entrypoint\.mjs$/m
         );
         assert.match(dockerfile, /^HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD /m);
+        // 探 /api/auth-status 只证明进程能应答；/api/health 还会验证
+        // 图片目录真的可写，磁盘满或权限错位才能被 Docker 发现。
+        assert.match(dockerfile, /\/api\/health/);
+        assert.doesNotMatch(dockerfile, /\/api\/auth-status/);
         assert.match(dockerfile, /^LABEL org\.opencontainers\.image\.revision=\$VCS_REF$/m);
         assert.match(gitignore, /^!\.env\.real-smoke\.example$/m);
         assert.match(realSmokeTemplate, /^IMAGE_REAL_SMOKE_TIMEOUT_MS=240000$/m);
