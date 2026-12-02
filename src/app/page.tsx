@@ -67,6 +67,7 @@ import {
     buildFailedHistoryEntry,
     buildHistoryGenerationFormData,
     isSameHistoryEntry,
+    buildHistoryStoragePayload,
     normalizeHistoryEntries,
     readHistoryImageCountSelection,
     readHistorySizeSelection,
@@ -1705,8 +1706,14 @@ export default function HomePage() {
 
     React.useEffect(() => {
         if (!hasLoadedStoredHistoryRef.current) return;
+        // 按字节预算裁剪后再写：超限时原来只是静默失败，
+        // 用户会以为历史还在，其实最新的记录一条都没存下。
+        const { payload, droppedCount } = buildHistoryStoragePayload(history);
         try {
-            localStorage.setItem('openaiImageHistory', JSON.stringify(history));
+            localStorage.setItem('openaiImageHistory', payload);
+            if (droppedCount > 0) {
+                console.warn(`历史记录超出本地存储预算，只保留最近 ${history.length - droppedCount} 条。`);
+            }
         } catch (e) {
             console.error('保存历史记录到 localStorage 失败：', e);
         }

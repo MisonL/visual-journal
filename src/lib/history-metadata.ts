@@ -78,6 +78,43 @@ export function isSameHistoryEntry(left: HistoryMetadata, right: HistoryMetadata
     return getHistoryEntryId(left) === getHistoryEntryId(right);
 }
 
+/**
+ * 历史记录存在 localStorage（约 5MB 上限），而单条 prompt 最长 32000 字符。
+ * 攒够几百条就会超限，而原来的写入是 try/catch 吞掉异常——用户不会收到
+ * 任何提示，最新的记录直接不再保存。
+ *
+ * 这里按字节预算裁剪：仍然保留最新的条目（列表本来就是新的在前），
+ * 只是把装不下的旧记录留在内存里，不再往存储里塞。
+ */
+export const HISTORY_STORAGE_MAX_BYTES = 2 * 1024 * 1024;
+
+export function buildHistoryStoragePayload(
+    history: HistoryMetadata[],
+    maxBytes = HISTORY_STORAGE_MAX_BYTES
+): { payload: string; keptCount: number; droppedCount: number } {
+    const payload = JSON.stringify(history);
+    if (payload.length <= maxBytes) {
+        return { payload, keptCount: history.length, droppedCount: 0 };
+    }
+
+    const kept: HistoryMetadata[] = [];
+    let size = 2; // "[]"
+    for (const item of history) {
+        const itemJson = JSON.stringify(item);
+        const cost = itemJson.length + (kept.length > 0 ? 1 : 0);
+        // 最新的那条哪怕自己就超预算也要保留，否则用户会看不到刚生成的图。
+        if (size + cost > maxBytes && kept.length > 0) break;
+        kept.push(item);
+        size += cost;
+    }
+
+    return {
+        payload: JSON.stringify(kept),
+        keptCount: kept.length,
+        droppedCount: history.length - kept.length
+    };
+}
+
 export function normalizeHistoryEntries(history: HistoryMetadata[]): HistoryMetadata[] {
     const usedIds = new Set<string>();
     return history.map((item) => {

@@ -55,7 +55,13 @@ export function normalizeFeedbackNote(value: unknown): string | undefined {
         throw new FeedbackValidationError('反馈备注必须是字符串。');
     }
     const trimmed = value.trim();
-    return trimmed ? trimmed.slice(0, FEEDBACK_NOTE_MAX_LENGTH) : undefined;
+    if (!trimmed) return undefined;
+    // 静默截断会让用户以为整段备注都存下了。超长就明确拒绝，
+    // 前端 maxLength 已经限制了正常输入，走到这里的是异常请求。
+    if (trimmed.length > FEEDBACK_NOTE_MAX_LENGTH) {
+        throw new FeedbackValidationError(`反馈备注最多 ${FEEDBACK_NOTE_MAX_LENGTH} 个字符。`);
+    }
+    return trimmed;
 }
 
 export function normalizeFeedbackTargetType(value: unknown): FeedbackTargetType {

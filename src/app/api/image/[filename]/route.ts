@@ -1,4 +1,5 @@
-import { RequestValidationError, isValidImageFilename } from '@/lib/image-request-utils';
+import { appLogger } from '@/lib/app-logger';
+import { isValidImageFilename } from '@/lib/image-request-utils';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { resolveImageOutputDir, verifyAccessToken } from '@/lib/server-runtime';
 import fs from 'fs/promises';
@@ -56,13 +57,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             }
         });
     } catch (error: unknown) {
-        console.error(`读取图片失败 ${filename}：`, error);
-        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+        // 文件不存在是正常情况（历史记录指向已清理的图片），不该按故障记。
+        const missing = typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+        if (missing) {
+            appLogger.debug(`图片不存在 ${filename}`);
             return NextResponse.json({ error: '图片不存在' }, { status: 404 });
         }
-        if (error instanceof RequestValidationError) {
-            return NextResponse.json({ error: error.message }, { status: error.status });
-        }
+        appLogger.error(`读取图片失败 ${filename}：`, error);
         return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
     }
 }

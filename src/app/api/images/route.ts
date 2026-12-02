@@ -1049,11 +1049,6 @@ export async function POST(request: NextRequest) {
         channelLease = undefined;
         reportServerCredentialFailure(selectedServerCredential, error, selectedServerRequestMode, selectedModel);
         const upstreamDiagnostics = inspectUpstreamError(error);
-        appLogger.error('/api/images 处理失败：', {
-            ...requestLogContext,
-            error: error instanceof Error ? error.message : String(error),
-            ...(upstreamDiagnostics ? { upstreamDiagnostics } : {})
-        });
 
         let errorMessage = '发生未知错误。';
         let errorCode: string | undefined;
@@ -1091,6 +1086,20 @@ export async function POST(request: NextRequest) {
             errorMessage =
                 upstreamDiagnostics.diagnostic_hint ||
                 '上游返回了无法解析的 HTML 内容，请确认 API URL 是兼容接口根地址。';
+        }
+
+        // 客户端输错参数不是服务端故障。原来一律按 error 记，
+        // 日志里全是「缺少 prompt」「mode 无效」，真正的故障反而淹没了。
+        const logContext = {
+            ...requestLogContext,
+            status,
+            error: errorMessage,
+            ...(upstreamDiagnostics ? { upstreamDiagnostics } : {})
+        };
+        if (status >= 500) {
+            appLogger.error('/api/images 处理失败：', logContext);
+        } else {
+            appLogger.warn('/api/images 拒绝了请求：', logContext);
         }
 
         return NextResponse.json(
