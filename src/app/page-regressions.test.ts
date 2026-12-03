@@ -572,12 +572,14 @@ describe('page state regressions', () => {
         );
     });
 
-    it('looks IndexedDB images up by filename instead of scanning the whole table', async () => {
+    it('reads IndexedDB images one key at a time instead of loading the whole table', async () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
-        // 每次渲染都按文件名 find 一遍是 O(n)；库里几千张图时白烧时间。
-        assert.doesNotMatch(source, /allDbImages\?\.find\(/);
-        assert.match(source, /const allDbImagesByFilename = React\.useMemo\(\(\) => \{/);
-        assert.match(source, /allDbImagesByFilename\.get\(filename\)/);
+        // 整表读完再按文件名找是 O(n)：2000 张图的库要 258ms，按主键取只要几毫秒。
+        assert.doesNotMatch(source, /db\.images\.toArray\(\)/);
+        assert.doesNotMatch(source, /useLiveQuery/);
+        assert.doesNotMatch(source, /\.find\(\(img\) => img\.filename === filename\)/);
+        assert.match(source, /await db\.images\.get\(filename\)/);
+        assert.match(source, /db\.images\s*\n?\s*\.get\(filename\)/);
     });
 });

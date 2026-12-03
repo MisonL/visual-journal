@@ -22,7 +22,7 @@ import {
     type ApiErrorNotice
 } from '@/lib/api-error-guidance';
 import { findBatchPromptOverLimitIndex, formatBatchPromptHistory, readBatchPromptLines } from '@/lib/batch-prompts';
-import { db, type ImageRecord } from '@/lib/db';
+import { db } from '@/lib/db';
 import {
     formatEditSourceValidationFailure,
     hasReachedEditSourceImageLimit,
@@ -139,7 +139,6 @@ import {
     type WebuiImageRetentionAction
 } from '@/lib/webui-image-retention-client';
 import { createZipBlob } from '@/lib/zip-export';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Activity, ArrowUp, Loader2, Lock, Pause, PenLine, Settings2, X } from 'lucide-react';
 import * as React from 'react';
 
@@ -733,13 +732,11 @@ export default function HomePage() {
     const mobileDrawerPointerStartRef = React.useRef<MobileDrawerPointerStart | null>(null);
     const mobileDrawerGestureHandledAtRef = React.useRef(0);
 
-    const allDbImages = useLiveQuery<ImageRecord[] | undefined>(() => db.images.toArray(), []);
-    // 每次渲染都会按文件名查这张表；用数组 find 是 O(n)，库里几千张图时就是纯浪费。
-    const allDbImagesByFilename = React.useMemo(() => {
-        const map = new Map<string, ImageRecord>();
-        for (const record of allDbImages ?? []) map.set(record.filename, record);
-        return map;
-    }, [allDbImages]);
+    // 按文件名逐张取，不再每次数据库变更就把整张图（含 blob）读进内存：
+    // 2000 张图的库整表读要 258ms，按主键取只要几毫秒。
+    const [, bumpBlobUrlVersion] = React.useState(0);
+    const pendingDbImageLoadsRef = React.useRef(new Set<string>());
+    const missingDbImageRef = React.useRef(new Set<string>());
 
     const [editImageFiles, setEditImageFiles] = React.useState<File[]>([]);
     const [editSourceImagePreviewUrls, setEditSourceImagePreviewUrlsState] = React.useState<string[]>([]);
@@ -1411,22 +1408,32 @@ export default function HomePage() {
         };
     }, [isMobileCreationDrawerOpen]);
 
-    const getImageSrc = React.useCallback(
-        (filename: string): string | undefined => {
-            const cached = blobUrlCacheRef.current.get(filename);
-            if (cached) return cached;
+    const getImageSrc = React.useCallback((filename: string): string | undefined => {
+        const cached = blobUrlCacheRef.current.get(filename);
+        if (cached) return cached;
 
-            const record = allDbImagesByFilename.get(filename);
-            if (record?.blob) {
-                const url = URL.createObjectURL(record.blob);
-                blobUrlCacheRef.current.set(filename, url);
-                return url;
-            }
+        // 渲染期不能等 IndexedDB：先返回 undefined 让占位生效，
+        // 取到之后 bump 一次版本号触发重渲染。同一张图只取一次。
+        if (!pendingDbImageLoadsRef.current.has(filename) && !missingDbImageRef.current.has(filename)) {
+            pendingDbImageLoadsRef.current.add(filename);
+            void db.images
+                .get(filename)
+                .then((record) => {
+                    pendingDbImageLoadsRef.current.delete(filename);
+                    if (!record?.blob) {
+                        missingDbImageRef.current.add(filename);
+                        return;
+                    }
+                    blobUrlCacheRef.current.set(filename, URL.createObjectURL(record.blob));
+                    bumpBlobUrlVersion((current) => current + 1);
+                })
+                .catch(() => {
+                    pendingDbImageLoadsRef.current.delete(filename);
+                });
+        }
 
-            return undefined;
-        },
-        [allDbImagesByFilename]
-    );
+        return undefined;
+    }, []);
     const historyCompareImage = React.useMemo(
         () =>
             resolveHistoryCompareImage({
@@ -3704,7 +3711,7 @@ export default function HomePage() {
     const resolveImageBlob = React.useCallback(
         async (filename: string, storageMode: ImageStorageMode = effectiveStorageModeClient): Promise<Blob> => {
             if (storageMode === 'indexeddb') {
-                const record = allDbImagesByFilename.get(filename);
+                const record = await db.images.get(filename);
                 if (!record?.blob) {
                     throw new ApiRequestError(t('error.imageNotFoundDb', { filename }));
                 }
@@ -3729,7 +3736,7 @@ export default function HomePage() {
                 throw new ApiRequestError(t('error.retrieveImage', { filename }));
             }
         },
-        [allDbImagesByFilename, refreshImageAccessCookie, t]
+        [refreshImageAccessCookie, t]
     );
 
     const handleDownloadImage = React.useCallback(
@@ -3861,7 +3868,7 @@ export default function HomePage() {
             let mimeType: string = 'image/png';
 
             if (sourceStorageMode === 'indexeddb') {
-                const record = allDbImagesByFilename.get(filename);
+                const record = await db.images.get(filename);
                 if (record?.blob) {
                     blob = record.blob;
                     mimeType = blob.type || mimeType;
