@@ -1,4 +1,4 @@
-import { HISTORY_STORAGE_MAX_BYTES, buildHistoryStoragePayload } from './history-metadata';
+import { HISTORY_STORAGE_MAX_BYTES, buildHistoryStoragePayload, trimHistoryForStorage } from './history-metadata';
 import type { HistoryMetadata } from './history-metadata';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -49,5 +49,17 @@ describe('history storage budget', () => {
         const kept = JSON.parse(result.payload) as HistoryMetadata[];
         assert.equal(kept.length, 1);
         assert.equal(kept[0].id, 'entry-0');
+    });
+
+    it('trims in-memory history with the same budget as storage', () => {
+        // 每条 100KB，40 条远超 2MB 预算。
+        const history = Array.from({ length: 40 }, (_, index) => entry(index, 100_000));
+
+        const trimmed = trimHistoryForStorage(history);
+
+        // 内存里留下的必须和真正写得进去的一致，否则界面会显示打不开的旧条目。
+        assert.deepEqual(trimmed, JSON.parse(buildHistoryStoragePayload(history).payload));
+        assert.equal(trimmed.length < history.length, true);
+        assert.equal(trimmed[0]?.id, 'entry-0');
     });
 });

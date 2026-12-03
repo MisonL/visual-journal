@@ -91,10 +91,10 @@ export const HISTORY_STORAGE_MAX_BYTES = 2 * 1024 * 1024;
 export function buildHistoryStoragePayload(
     history: HistoryMetadata[],
     maxBytes = HISTORY_STORAGE_MAX_BYTES
-): { payload: string; keptCount: number; droppedCount: number } {
+): { payload: string; kept: HistoryMetadata[]; keptCount: number; droppedCount: number } {
     const payload = JSON.stringify(history);
     if (payload.length <= maxBytes) {
-        return { payload, keptCount: history.length, droppedCount: 0 };
+        return { payload, kept: history, keptCount: history.length, droppedCount: 0 };
     }
 
     const kept: HistoryMetadata[] = [];
@@ -110,9 +110,23 @@ export function buildHistoryStoragePayload(
 
     return {
         payload: JSON.stringify(kept),
+        kept,
         keptCount: kept.length,
         droppedCount: history.length - kept.length
     };
+}
+
+/**
+ * 插到内存里的历史同样按字节预算裁剪。
+ *
+ * 只在写入 localStorage 时裁剪是不够的：界面还留着那些条目，而它们的图会被
+ * IndexedDB 的孤儿回收删掉，变成一排打不开的缩略图。内存和存储必须用同一套规则。
+ */
+export function trimHistoryForStorage(
+    history: HistoryMetadata[],
+    maxBytes = HISTORY_STORAGE_MAX_BYTES
+): HistoryMetadata[] {
+    return buildHistoryStoragePayload(history, maxBytes).kept;
 }
 
 export function normalizeHistoryEntries(history: HistoryMetadata[]): HistoryMetadata[] {

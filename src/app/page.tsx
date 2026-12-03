@@ -68,6 +68,7 @@ import {
     buildHistoryGenerationFormData,
     isSameHistoryEntry,
     buildHistoryStoragePayload,
+    trimHistoryForStorage,
     normalizeHistoryEntries,
     readHistoryImageCountSelection,
     readHistorySizeSelection,
@@ -1799,14 +1800,14 @@ export default function HomePage() {
         if (!hasLoadedStoredHistoryRef.current) return;
         // 按字节预算裁剪后再写：超限时原来只是静默失败，
         // 用户会以为历史还在，其实最新的记录一条都没存下。
-        const { payload, droppedCount } = buildHistoryStoragePayload(history);
+        const { payload, kept, droppedCount } = buildHistoryStoragePayload(history);
         try {
             // 另一个标签页可能刚写过同样的内容；不比对就会两边来回触发 storage 事件。
             if (localStorage.getItem('openaiImageHistory') !== payload) {
                 localStorage.setItem('openaiImageHistory', payload);
             }
             if (droppedCount > 0) {
-                console.warn(`历史记录超出本地存储预算，只保留最近 ${history.length - droppedCount} 条。`);
+                console.warn(`历史记录超出本地存储预算，只保留最近 ${kept.length} 条。`);
             }
         } catch (e) {
             console.error('保存历史记录到 localStorage 失败：', e);
@@ -2059,7 +2060,7 @@ export default function HomePage() {
                 promptOverride
             });
             setActiveResultSource(historyEntry);
-            setHistory((prevHistory) => [historyEntry, ...prevHistory]);
+            setHistory((prevHistory) => trimHistoryForStorage([historyEntry, ...prevHistory]));
         },
         [materializeImages, t]
     );
@@ -2788,16 +2789,18 @@ export default function HomePage() {
             setError(createErrorNotice(message));
             setGenerationFailureMessage(message);
             setLatestImageBatch(null);
-            setHistory((prevHistory) => [
-                buildFailedHistoryEntry({
-                    message,
-                    durationMs,
-                    formData: effectiveFormData,
-                    requestMode,
-                    storageMode: effectiveStorageModeClient
-                }),
-                ...prevHistory
-            ]);
+            setHistory((prevHistory) =>
+                trimHistoryForStorage([
+                    buildFailedHistoryEntry({
+                        message,
+                        durationMs,
+                        formData: effectiveFormData,
+                        requestMode,
+                        storageMode: effectiveStorageModeClient
+                    }),
+                    ...prevHistory
+                ])
+            );
             setStreamingPreviewImages(new Map());
             await refreshRuntimeCapabilities();
         } finally {
