@@ -1,4 +1,10 @@
-import { NewApiCostResolver, matchNewApiCostLog, quotaToUsdEquivalent } from './new-api';
+import {
+    COST_RESOLUTION_BUDGET_MS,
+    NewApiCostResolver,
+    buildNewApiLogTokenUrl,
+    matchNewApiCostLog,
+    quotaToUsdEquivalent
+} from './new-api';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -91,5 +97,71 @@ describe('NewApiCostResolver', () => {
         } finally {
             globalThis.fetch = originalFetch;
         }
+    });
+});
+
+describe('NewApiCostResolver budget', () => {
+    it('gives up inside the budget instead of stalling the response', async () => {
+        const originalFetch = globalThis.fetch;
+        // 每次都要 800ms 才回、而且日志一直是空的：
+        // 3 轮拉取加两次间隔 = 3.6 秒，没有预算就会全部耗在等日志上。
+        globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+            new Promise((resolve, reject) => {
+                const timer = setTimeout(
+                    () =>
+                        resolve(
+                            new Response(JSON.stringify({ success: true, data: [] }), {
+                                status: 200,
+                                headers: { 'content-type': 'application/json' }
+                            })
+                        ),
+                    800
+                );
+                init?.signal?.addEventListener('abort', () => {
+                    clearTimeout(timer);
+                    reject(new Error('aborted'));
+                });
+            })) as typeof fetch;
+        try {
+            const startedAt = Date.now();
+            const result = await NewApiCostResolver.prototype.resolve.call(new NewApiCostResolver(), {
+                ...baseInput,
+                expectedImageCount: 1,
+                apiBaseUrl: 'https://newapi.example.com/v1',
+                apiKey: 'sk-test'
+            });
+            const elapsed = Date.now() - startedAt;
+
+            assert.equal(result.source, 'unavailable');
+            assert.ok(
+                elapsed < COST_RESOLUTION_BUDGET_MS + 1_000,
+                `扣费查询耗时 ${elapsed}ms，超出预算 ${COST_RESOLUTION_BUDGET_MS}ms`
+            );
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
+});
+
+describe('buildNewApiLogTokenUrl', () => {
+    it('keeps the deployment subpath when building the log endpoint', () => {
+        // 子路径部署的上游，日志接口在 /newapi/api/log/token，
+        // 只取 origin 会打到 /api/log/token 上。
+        assert.equal(
+            buildNewApiLogTokenUrl('https://example.com/newapi/v1')?.toString(),
+            'https://example.com/newapi/api/log/token'
+        );
+    });
+
+    it('still resolves the root deployment', () => {
+        assert.equal(buildNewApiLogTokenUrl('https://example.com/v1')?.toString(), 'https://example.com/api/log/token');
+        assert.equal(
+            buildNewApiLogTokenUrl('https://example.com/v1/')?.toString(),
+            'https://example.com/api/log/token'
+        );
+    });
+
+    it('returns undefined for an unparsable base url', () => {
+        assert.equal(buildNewApiLogTokenUrl('not a url'), undefined);
     });
 });

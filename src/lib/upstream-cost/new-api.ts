@@ -9,6 +9,12 @@ const LOG_MATCH_WINDOW_AFTER_MS = 15_000;
 const POLL_ATTEMPTS = 3;
 const POLL_DELAY_MS = 600;
 const FETCH_TIMEOUT_MS = 1_500;
+/**
+ * 查扣费日志是「锦上添花」，却卡在图片返回之前：3 次拉取各 1.5s 超时
+ * 加两次 600ms 间隔，最坏情况让用户多等 5.7 秒才看到已经生成好的图。
+ * 这里给它一个总预算，超了就按「查不到」处理。
+ */
+export const COST_RESOLUTION_BUDGET_MS = 2_000;
 
 type NewApiLogEntry = {
     id?: unknown;
@@ -47,7 +53,11 @@ export function quotaToUsdEquivalent(quota: number): number {
 export function buildNewApiLogTokenUrl(apiBaseUrl: string): URL | undefined {
     try {
         const parsed = new URL(apiBaseUrl);
-        return new URL(LOG_TOKEN_PATH, `${parsed.protocol}//${parsed.host}`);
+        // 上游可能挂在子路径下（如 https://example.com/newapi/v1），
+        // 日志接口在同一前缀里；只取 origin 会打到 /api/log/token 上，
+        // 子路径部署的用户永远查不到扣费。
+        const prefix = parsed.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '');
+        return new URL(`${prefix}${LOG_TOKEN_PATH}`, `${parsed.protocol}//${parsed.host}`);
     } catch {
         return undefined;
     }
@@ -118,10 +128,11 @@ async function fetchLogs(
     url: URL,
     apiKey: string,
     upstreamProxyUrl?: string,
-    input?: Pick<ResolveActualCostInput, 'apiBaseUrl' | 'allowedPlainHttpBaseUrls'>
+    input?: Pick<ResolveActualCostInput, 'apiBaseUrl' | 'allowedPlainHttpBaseUrls'>,
+    timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<NewApiLogEntry[] | undefined> {
     const abortController = new AbortController();
-    const timeout = setTimeout(() => abortController.abort(), FETCH_TIMEOUT_MS);
+    const timeout = setTimeout(() => abortController.abort(), Math.max(1, timeoutMs));
     try {
         const response = await fetchOpenAIUpstream(
             url,
@@ -162,9 +173,19 @@ export class NewApiCostResolver implements ActualCostResolver {
             return unavailable('上游 API URL 无效，无法查询 new-api 扣费日志。');
         }
 
+        const deadline = Date.now() + COST_RESOLUTION_BUDGET_MS;
         try {
             for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
-                const logs = await fetchLogs(url, input.apiKey, input.upstreamProxyUrl, input);
+                if (attempt > 0 && Date.now() >= deadline) {
+                    return unavailable('查询扣费日志超出预算，已跳过。');
+                }
+                const logs = await fetchLogs(
+                    url,
+                    input.apiKey,
+                    input.upstreamProxyUrl,
+                    input,
+                    Math.min(FETCH_TIMEOUT_MS, Math.max(1, deadline - Date.now()))
+                );
                 if (logs) {
                     const result = matchNewApiCostLog({
                         logs,
@@ -172,12 +193,14 @@ export class NewApiCostResolver implements ActualCostResolver {
                         startedAtMs: input.startedAtMs,
                         finishedAtMs: input.finishedAtMs
                     });
-                    if (result.source === 'new-api-log-token' || attempt === POLL_ATTEMPTS - 1) {
+                    if (result.source === 'new-api-log-token' || Date.now() >= deadline) {
                         return result;
                     }
                 }
                 if (attempt < POLL_ATTEMPTS - 1) {
-                    await sleep(POLL_DELAY_MS);
+                    const remaining = deadline - Date.now();
+                    if (remaining <= 0) return unavailable('查询扣费日志超出预算，已跳过。');
+                    await sleep(Math.min(POLL_DELAY_MS, remaining));
                 }
             }
             return unavailable('new-api 扣费日志接口没有返回可解析日志。');
