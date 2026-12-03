@@ -561,4 +561,14 @@ describe('page state regressions', () => {
         assert.match(source, /markGenerationActivity\(false\);/);
         assert.match(source, /isLoading \|\| isOtherTabGenerating\(\)\) return;/);
     });
+
+    it('applies the storage budget when loading history, not only when saving', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 只在写入时裁剪会让内存里留着已经被丢掉的条目，它们的图随后被孤儿回收删掉。
+        assert.match(
+            source,
+            /return trimHistoryForStorage\(normalizeHistoryEntries\(parsedHistory as HistoryMetadata\[\]\)\);/
+        );
+    });
 });

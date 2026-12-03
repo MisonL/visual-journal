@@ -256,7 +256,11 @@ function readStoredHistory(): HistoryMetadata[] {
     if (!storedHistory) return [];
     try {
         const parsedHistory: unknown = JSON.parse(storedHistory);
-        if (Array.isArray(parsedHistory)) return normalizeHistoryEntries(parsedHistory as HistoryMetadata[]);
+        if (Array.isArray(parsedHistory)) {
+            // 读到超预算的历史也要按同一套规则裁剪：否则界面显示的条目比存下来的多，
+            // 那些只存在于内存里的条目，图片会被孤儿回收删掉，留下一排打不开的缩略图。
+            return trimHistoryForStorage(normalizeHistoryEntries(parsedHistory as HistoryMetadata[]));
+        }
         console.warn('localStorage 中发现无效历史记录数据。');
         window.localStorage.removeItem('openaiImageHistory');
     } catch (e) {
@@ -404,11 +408,16 @@ function isOtherTabGenerating(): boolean {
 }
 
 function isIndexedDbQuotaError(error: unknown): boolean {
-    if (typeof error !== 'object' || error === null) return false;
-    const name = 'name' in error ? error.name : undefined;
-    if (name === 'QuotaExceededError') return true;
-    const code = 'code' in error ? error.code : undefined;
-    return code === 22;
+    // Dexie 会把底层配额错误包成 AbortError，原始错误挂在 inner 上；
+    // 只看 name/code 会漏掉这种包装，配额写满就退化成一个笼统的失败。
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+        const record = current as { name?: unknown; code?: unknown; message?: unknown; inner?: unknown };
+        if (record.name === 'QuotaExceededError' || record.code === 22) return true;
+        if (typeof record.message === 'string' && /quotaexceeded/i.test(record.message)) return true;
+        current = record.inner;
+    }
+    return false;
 }
 
 function getMimeTypeFromFormat(format: string): string {
