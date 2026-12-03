@@ -117,6 +117,87 @@ describe(
     'PostgresAgentStateStore live concurrency contract',
     { skip: livePostgresUrl ? false : 'AGENT_POSTGRES_TEST_DATABASE_URL is not set' },
     () => {
+        it('releases a cancelled request so the idempotency key can be reused', async () => {
+            assert.ok(livePostgresUrl);
+            const schemaName = `agent_pg_${crypto.randomUUID().replaceAll('-', '')}`;
+            const schema = quoteIdent(schemaName);
+            const pool = new Pool({ connectionString: livePostgresUrl, max: 1 });
+            const admin = await pool.connect();
+            const connectionString = `${livePostgresUrl}${livePostgresUrl.includes('?') ? '&' : '?'}options=-c%20search_path%3D${schemaName}`;
+            const store = new PostgresAgentStateStore(connectionString);
+            const input = {
+                idempotencyKey: 'cancelled-key',
+                requestHash: 'cancelled-hash',
+                mode: 'generate' as const,
+                requestJson: { prompt: 'cancelled run' },
+                leaseMs: 60_000,
+                ttlSeconds: 60
+            };
+
+            try {
+                await admin.query(`CREATE SCHEMA ${schema}`);
+                await store.init();
+                const begin = await store.beginRequest(input);
+                assert.equal(begin.type, 'acquired');
+                if (begin.type !== 'acquired') return;
+
+                await store.releaseRequest({ requestId: begin.record.requestId });
+
+                const retry = await store.beginRequest(input);
+                assert.equal(retry.type, 'acquired', '释放后同一个 key 应该能重新发起，而不是回放失败');
+            } finally {
+                await store.close();
+                await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+                admin.release();
+                await pool.end();
+            }
+        });
+
+        it('keeps a succeeded request when release is attempted', async () => {
+            assert.ok(livePostgresUrl);
+            const schemaName = `agent_pg_${crypto.randomUUID().replaceAll('-', '')}`;
+            const schema = quoteIdent(schemaName);
+            const pool = new Pool({ connectionString: livePostgresUrl, max: 1 });
+            const admin = await pool.connect();
+            const connectionString = `${livePostgresUrl}${livePostgresUrl.includes('?') ? '&' : '?'}options=-c%20search_path%3D${schemaName}`;
+            const store = new PostgresAgentStateStore(connectionString);
+            const input = {
+                idempotencyKey: 'succeeded-key',
+                requestHash: 'succeeded-hash',
+                mode: 'generate' as const,
+                requestJson: { prompt: 'succeeded run' },
+                leaseMs: 60_000,
+                ttlSeconds: 60
+            };
+
+            try {
+                await admin.query(`CREATE SCHEMA ${schema}`);
+                await store.init();
+                const begin = await store.beginRequest(input);
+                assert.equal(begin.type, 'acquired');
+                if (begin.type !== 'acquired') return;
+                await store.completeRequest({
+                    requestId: begin.record.requestId,
+                    artifacts: [],
+                    response: {
+                        request_id: begin.record.requestId,
+                        status: 'succeeded',
+                        images: []
+                    } as unknown as Parameters<typeof store.completeRequest>[0]['response']
+                });
+
+                await store.releaseRequest({ requestId: begin.record.requestId });
+
+                const replay = await store.beginRequest(input);
+                assert.equal(replay.type, 'replay', '成功的结果不能被释放抹掉');
+            } finally {
+                await store.close();
+                await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+                admin.release();
+                await pool.end();
+            }
+        });
+
         it('allows only one winner for concurrent identical idempotency acquisition', async () => {
             assert.ok(livePostgresUrl);
             const schemaName = `agent_pg_${crypto.randomUUID().replaceAll('-', '')}`;
