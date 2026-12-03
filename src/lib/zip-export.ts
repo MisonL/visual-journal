@@ -6,7 +6,6 @@ export type ZipFileInput = {
 
 type PreparedZipFile = {
     name: string;
-    data: Uint8Array;
     crc32: number;
     compressedSize: number;
     uncompressedSize: number;
@@ -31,24 +30,24 @@ export async function createZipBlob(files: ZipFileInput[]): Promise<Blob> {
         throw new Error('zip export requires at least one file.');
     }
 
+    // 第一遍只按 blob.size 排布局，不读内容：这样最终缓冲区只分配一次。
+    // 原来是「每张图先读成一份 Uint8Array」+「再复制进总缓冲」，
+    // 一批 4K 图在手机上峰值内存能到三倍。
     const prepared: PreparedZipFile[] = [];
     const usedNames = new Set<string>();
     let offset = 0;
     for (const file of files) {
-        const data = new Uint8Array(await file.blob.arrayBuffer());
         const name = uniqueZipFilename(sanitizeZipFilename(file.name), usedNames);
         const timestamp = toDosTimestamp(file.modifiedAt || new Date());
         const localHeaderOffset = offset;
-        const compressedSize = data.byteLength;
-        const uncompressedSize = data.byteLength;
+        const size = file.blob.size;
         const nameBytes = TEXT_ENCODER.encode(name);
-        offset += 30 + nameBytes.byteLength + compressedSize;
+        offset += 30 + nameBytes.byteLength + size;
         prepared.push({
             name,
-            data,
-            crc32: crc32(data),
-            compressedSize,
-            uncompressedSize,
+            crc32: 0,
+            compressedSize: size,
+            uncompressedSize: size,
             dosTime: timestamp.time,
             dosDate: timestamp.date,
             localHeaderOffset
@@ -64,11 +63,17 @@ export async function createZipBlob(files: ZipFileInput[]): Promise<Blob> {
     const buffer = new Uint8Array(totalSize);
     let cursor = 0;
 
-    prepared.forEach((file) => {
+    const view = new DataView(buffer.buffer);
+    for (const [index, file] of prepared.entries()) {
+        const crcOffset = cursor + 14;
         cursor = writeLocalFile(buffer, cursor, file);
-        buffer.set(file.data, cursor);
-        cursor += file.data.byteLength;
-    });
+        const bytes = new Uint8Array(await files[index].blob.arrayBuffer());
+        buffer.set(bytes, cursor);
+        // CRC 要覆盖数据本身，而头写在数据前面，所以先占位再回填。
+        file.crc32 = crc32(buffer.subarray(cursor, cursor + bytes.byteLength));
+        view.setUint32(crcOffset, file.crc32, true);
+        cursor += bytes.byteLength;
+    }
 
     prepared.forEach((file) => {
         cursor = writeCentralDirectory(buffer, cursor, file);

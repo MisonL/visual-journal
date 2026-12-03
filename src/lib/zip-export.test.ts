@@ -46,6 +46,17 @@ describe('zip export', () => {
         assert.ok(text.includes('a_b_3.png'));
     });
 
+    it('writes the standard CRC-32 into the local header', async () => {
+        // CRC32("123456789") 是标准校验值 0xCBF43926；用它验证回填的头字段，
+        // 而不是拿同一份实现算出来的结果自证。
+        const blob = await createZipBlob([
+            { name: 'probe.bin', blob: new Blob([Buffer.from('123456789')]), modifiedAt: new Date() }
+        ]);
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const view = new DataView(bytes.buffer);
+        assert.equal(view.getUint32(14, true), 0xcbf43926);
+    });
+
     it('rejects empty exports explicitly', async () => {
         await assert.rejects(() => createZipBlob([]), /at least one file/);
     });
