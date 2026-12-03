@@ -372,6 +372,36 @@ async function pruneOrphanedIndexedDbImages(historyPayload: string, blobUrlCache
     }
 }
 
+/**
+ * 跨标签页的「正在生成」标记。别的标签页可能刚把图写进 IndexedDB、
+ * 还没来得及写历史，此时的孤儿回收会把这张已付费的图删掉。
+ */
+const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';
+const GENERATION_ACTIVITY_TTL_MS = 10 * 60 * 1000;
+
+function markGenerationActivity(active: boolean): void {
+    try {
+        if (active) {
+            localStorage.setItem(GENERATION_ACTIVITY_KEY, String(Date.now() + GENERATION_ACTIVITY_TTL_MS));
+        } else {
+            localStorage.removeItem(GENERATION_ACTIVITY_KEY);
+        }
+    } catch {
+        // localStorage 不可用时放弃这个保护，不影响生成本身。
+    }
+}
+
+function isOtherTabGenerating(): boolean {
+    try {
+        const raw = localStorage.getItem(GENERATION_ACTIVITY_KEY);
+        if (!raw) return false;
+        const activeUntil = Number(raw);
+        return Number.isFinite(activeUntil) && activeUntil > Date.now();
+    } catch {
+        return false;
+    }
+}
+
 function isIndexedDbQuotaError(error: unknown): boolean {
     if (typeof error !== 'object' || error === null) return false;
     const name = 'name' in error ? error.name : undefined;
@@ -636,6 +666,11 @@ export default function HomePage() {
     const [completedGenerationCount, setCompletedGenerationCount] = React.useState<number | null>(null);
     const [imageOutputView, setImageOutputView] = React.useState<'grid' | number>('grid');
     const [history, setHistory] = React.useState<HistoryMetadata[]>([]);
+    // storage 事件回调里要用到最新历史，闭包拿不到，这里留一份镜像。
+    const historyRef = React.useRef<HistoryMetadata[]>([]);
+    React.useEffect(() => {
+        historyRef.current = history;
+    }, [history]);
     const [inspirations, setInspirations] = React.useState<InspirationItem[]>([]);
     const hasLoadedStoredHistoryRef = React.useRef(false);
     const hasProcessedQueuedResultFeedbackDeletesRef = React.useRef(false);
@@ -1747,13 +1782,29 @@ export default function HomePage() {
         [clientPasswordHash, retentionScopeKey, t]
     );
 
+    // 多标签页：别的标签页写了历史就同步过来。否则这边下一次保存会拿旧快照
+    // 覆盖过去，把对方刚生成、刚删除的记录整个抹掉。
+    React.useEffect(() => {
+        const handleStorage = (event: StorageEvent) => {
+            if (event.key !== 'openaiImageHistory' || !hasLoadedStoredHistoryRef.current) return;
+            const currentPayload = buildHistoryStoragePayload(historyRef.current).payload;
+            if (event.newValue === currentPayload) return;
+            setHistory(readStoredHistory());
+        };
+        window.addEventListener('storage', handleStorage);
+        return () => window.removeEventListener('storage', handleStorage);
+    }, []);
+
     React.useEffect(() => {
         if (!hasLoadedStoredHistoryRef.current) return;
         // 按字节预算裁剪后再写：超限时原来只是静默失败，
         // 用户会以为历史还在，其实最新的记录一条都没存下。
         const { payload, droppedCount } = buildHistoryStoragePayload(history);
         try {
-            localStorage.setItem('openaiImageHistory', payload);
+            // 另一个标签页可能刚写过同样的内容；不比对就会两边来回触发 storage 事件。
+            if (localStorage.getItem('openaiImageHistory') !== payload) {
+                localStorage.setItem('openaiImageHistory', payload);
+            }
             if (droppedCount > 0) {
                 console.warn(`历史记录超出本地存储预算，只保留最近 ${history.length - droppedCount} 条。`);
             }
@@ -1763,7 +1814,7 @@ export default function HomePage() {
         // IndexedDB 里的图片不会跟着 localStorage 一起被裁剪：历史超出预算被丢掉后，
         // 那些图还占着配额，最后表现为「本地存储已满」。生成过程中不清理，
         // 避免把刚写入、还没进历史的图删掉。
-        if (effectiveStorageModeClient !== 'indexeddb' || isLoading) return;
+        if (effectiveStorageModeClient !== 'indexeddb' || isLoading || isOtherTabGenerating()) return;
         void pruneOrphanedIndexedDbImages(payload, blobUrlCacheRef.current);
     }, [history, isLoading]);
 
@@ -2332,6 +2383,7 @@ export default function HomePage() {
         let effectiveFormData: GenerationFormData | EditingFormData = formData;
 
         setIsLoading(true);
+        markGenerationActivity(true);
         setActiveRequestStreaming(requestStreamMode !== 'non_stream');
         setCancelNotice(null);
         setError(null);
@@ -2757,6 +2809,7 @@ export default function HomePage() {
             generationAbortRef.current = null;
             setActiveRequestStreaming(false);
             setIsLoading(false);
+            markGenerationActivity(false);
         }
     }
 

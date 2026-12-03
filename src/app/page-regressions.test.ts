@@ -530,9 +530,35 @@ describe('page state regressions', () => {
         // 最后会变成「本地存储已满」。裁剪后要顺手回收。
         assert.match(source, /async function pruneOrphanedIndexedDbImages\(/);
         assert.match(source, /await db\.images\.bulkDelete\(orphans\);/);
-        assert.match(source, /if \(effectiveStorageModeClient !== 'indexeddb' \|\| isLoading\) return;/);
+        assert.match(
+            source,
+            /if \(effectiveStorageModeClient !== 'indexeddb' \|\| isLoading \|\| isOtherTabGenerating\(\)\) return;/
+        );
         assert.match(source, /void pruneOrphanedIndexedDbImages\(payload, blobUrlCacheRef\.current\);/);
         // 生成过程中不能清理：刚写入的图还没进历史。
         assert.match(source, /\}, \[history, isLoading\]\);/);
+    });
+
+    it('syncs history across tabs instead of overwriting it with a stale copy', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 第二个标签页拿着旧快照保存会抹掉第一个标签页刚生成的记录。
+        assert.match(source, /window\.addEventListener\('storage', handleStorage\);/);
+        assert.match(
+            source,
+            /if \(event\.key !== 'openaiImageHistory' \|\| !hasLoadedStoredHistoryRef\.current\) return;/
+        );
+        assert.match(source, /if \(event\.newValue === currentPayload\) return;/);
+        // 回写要幂等，否则两个标签页会来回触发对方的 storage 事件。
+        assert.match(source, /if \(localStorage\.getItem\('openaiImageHistory'\) !== payload\) \{/);
+    });
+
+    it('does not reclaim images while any tab is still generating', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        assert.match(source, /const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';/);
+        assert.match(source, /markGenerationActivity\(true\);/);
+        assert.match(source, /markGenerationActivity\(false\);/);
+        assert.match(source, /isLoading \|\| isOtherTabGenerating\(\)\) return;/);
     });
 });
