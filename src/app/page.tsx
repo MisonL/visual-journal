@@ -734,6 +734,12 @@ export default function HomePage() {
     const mobileDrawerGestureHandledAtRef = React.useRef(0);
 
     const allDbImages = useLiveQuery<ImageRecord[] | undefined>(() => db.images.toArray(), []);
+    // 每次渲染都会按文件名查这张表；用数组 find 是 O(n)，库里几千张图时就是纯浪费。
+    const allDbImagesByFilename = React.useMemo(() => {
+        const map = new Map<string, ImageRecord>();
+        for (const record of allDbImages ?? []) map.set(record.filename, record);
+        return map;
+    }, [allDbImages]);
 
     const [editImageFiles, setEditImageFiles] = React.useState<File[]>([]);
     const [editSourceImagePreviewUrls, setEditSourceImagePreviewUrlsState] = React.useState<string[]>([]);
@@ -1410,7 +1416,7 @@ export default function HomePage() {
             const cached = blobUrlCacheRef.current.get(filename);
             if (cached) return cached;
 
-            const record = allDbImages?.find((img) => img.filename === filename);
+            const record = allDbImagesByFilename.get(filename);
             if (record?.blob) {
                 const url = URL.createObjectURL(record.blob);
                 blobUrlCacheRef.current.set(filename, url);
@@ -1419,7 +1425,7 @@ export default function HomePage() {
 
             return undefined;
         },
-        [allDbImages]
+        [allDbImagesByFilename]
     );
     const historyCompareImage = React.useMemo(
         () =>
@@ -3698,7 +3704,7 @@ export default function HomePage() {
     const resolveImageBlob = React.useCallback(
         async (filename: string, storageMode: ImageStorageMode = effectiveStorageModeClient): Promise<Blob> => {
             if (storageMode === 'indexeddb') {
-                const record = allDbImages?.find((img) => img.filename === filename);
+                const record = allDbImagesByFilename.get(filename);
                 if (!record?.blob) {
                     throw new ApiRequestError(t('error.imageNotFoundDb', { filename }));
                 }
@@ -3723,7 +3729,7 @@ export default function HomePage() {
                 throw new ApiRequestError(t('error.retrieveImage', { filename }));
             }
         },
-        [allDbImages, refreshImageAccessCookie, t]
+        [allDbImagesByFilename, refreshImageAccessCookie, t]
     );
 
     const handleDownloadImage = React.useCallback(
@@ -3855,7 +3861,7 @@ export default function HomePage() {
             let mimeType: string = 'image/png';
 
             if (sourceStorageMode === 'indexeddb') {
-                const record = allDbImages?.find((img) => img.filename === filename);
+                const record = allDbImagesByFilename.get(filename);
                 if (record?.blob) {
                     blob = record.blob;
                     mimeType = blob.type || mimeType;

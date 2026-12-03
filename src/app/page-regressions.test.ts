@@ -571,4 +571,13 @@ describe('page state regressions', () => {
             /return trimHistoryForStorage\(normalizeHistoryEntries\(parsedHistory as HistoryMetadata\[\]\)\);/
         );
     });
+
+    it('looks IndexedDB images up by filename instead of scanning the whole table', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 每次渲染都按文件名 find 一遍是 O(n)；库里几千张图时白烧时间。
+        assert.doesNotMatch(source, /allDbImages\?\.find\(/);
+        assert.match(source, /const allDbImagesByFilename = React\.useMemo\(\(\) => \{/);
+        assert.match(source, /allDbImagesByFilename\.get\(filename\)/);
+    });
 });
