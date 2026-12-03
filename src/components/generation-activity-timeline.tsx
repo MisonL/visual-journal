@@ -156,6 +156,7 @@ function ActivityHistoryRow({
                             ) : (
                                 <Image
                                     src={source}
+                                    loading='lazy'
                                     alt=''
                                     aria-hidden='true'
                                     width={28}

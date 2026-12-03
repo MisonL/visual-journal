@@ -876,6 +876,7 @@ function HistoryPanelImpl({
                                             ) : !isThumbnailUnavailable && thumbnailUrl && firstImage ? (
                                                 <Image
                                                     src={thumbnailUrl}
+                                                    loading='lazy'
                                                     alt={t('history.previewBatch', {
                                                         time: formatTimestamp(item.timestamp)
                                                     })}
@@ -1469,6 +1470,7 @@ function HistoryPanelImpl({
                                                                     {!unavailable ? (
                                                                         <Image
                                                                             src={imageSrc}
+                                                                            loading='lazy'
                                                                             alt={t('history.batchThumbnail', {
                                                                                 index: index + 1
                                                                             })}

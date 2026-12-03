@@ -191,6 +191,8 @@ describe('HistoryPanel recent history actions', () => {
         assert.match(html, /aria-label="标记本次结果可用"/);
         assert.match(html, /aria-label="标记本次结果需要修改"/);
         assert.doesNotMatch(html, /2xl:grid-cols-2/);
+        // 卡片缩略图必须懒加载：历史很长时全量解码原图会把标签页内存吃光。
+        assert.match(html, /loading="lazy"/);
 
         const fsHtml = renderHistoryPanel([fsHistoryItem]);
         assert.match(fsHtml, /服务器文件存储/);
