@@ -2565,6 +2565,7 @@ describe('Agent route integration', () => {
                 assert.equal(input.requestId, requestId);
                 failErrorCode = input.error.error.code;
             },
+            async releaseRequest() {},
             async getRequest(id: string) {
                 if (id !== requestId || !failErrorCode) return undefined;
                 return {
@@ -2697,6 +2698,7 @@ describe('Agent route integration', () => {
             async saveArtifacts() {},
             async completeRequest() {},
             async failRequest() {},
+            async releaseRequest() {},
             async getRequest() {
                 return {
                     requestId: 'expired-job',
@@ -2991,6 +2993,46 @@ describe('Agent route integration', () => {
             assert.match(upstreamBody, /name="stream"/);
             assert.match(upstreamBody, /name="partial_images"/);
         } finally {
+            await upstream.close();
+        }
+    });
+
+    it('frees the idempotency key when a cancelled Agent request aborts', async () => {
+        const { editImage } = await loadAgentRoutes();
+        const { getAgentStateStore } = await import('@/lib/agent-state-runtime');
+        const upstream = await startHangingImageEditUpstream();
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        process.env.OPENAI_UPSTREAM_REQUEST_MODES = 'images-sse';
+        const abortController = new AbortController();
+        const idempotencyKey = 'route-edit-cancel-release-key';
+
+        try {
+            const responsePromise = editImage(
+                agentEditRequest(
+                    idempotencyKey,
+                    'agent edit cancel release',
+                    {},
+                    { stream_mode: 'auto', streaming_strategy: 'openai-sse' },
+                    { signal: abortController.signal }
+                )
+            );
+            await waitFor(() => upstream.requests === 1);
+            abortController.abort();
+
+            const response = await Promise.race([
+                responsePromise,
+                new Promise<Response>((_, reject) =>
+                    setTimeout(() => reject(new Error('Agent edit upstream call did not abort')), 1500)
+                )
+            ]);
+            assert.notEqual(response.status, 200);
+
+            // 取消不是失败：记录要被释放，否则同一个 key 的重试只会拿回这个失败。
+            const record = await getAgentStateStore().getRequestByIdempotencyKey(idempotencyKey);
+            assert.equal(record, undefined, '取消后的请求记录应该被释放');
+        } finally {
+            abortController.abort();
             await upstream.close();
         }
     });
@@ -3458,6 +3500,7 @@ describe('Agent route integration', () => {
             async failRequest() {
                 failCalls += 1;
             },
+            async releaseRequest() {},
             async getRequest() {
                 return undefined;
             },
@@ -4153,6 +4196,7 @@ describe('Agent route integration', () => {
             async failRequest() {
                 failCalls += 1;
             },
+            async releaseRequest() {},
             async getRequest() {
                 return undefined;
             },
@@ -4237,6 +4281,7 @@ describe('Agent route integration', () => {
                 assert.equal(input.requestId, requestId);
                 assert.equal(input.error.error.retryable, true);
             },
+            async releaseRequest() {},
             async getRequest() {
                 return undefined;
             },

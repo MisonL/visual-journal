@@ -23,6 +23,71 @@ describe('SqliteAgentStateStore', () => {
         await rm(tempDir, { recursive: true, force: true });
     });
 
+    it('frees the idempotency key when a cancelled request is released', async () => {
+        const requestJson = { prompt: 'cancelled-run' };
+        const requestHash = hashAgentPayload(requestJson);
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-cancel',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        assert.equal(begin.type, 'acquired');
+        if (begin.type !== 'acquired') return;
+
+        // 调用方取消：上游没有结果，这里只释放，不写失败。
+        await store.releaseRequest({ requestId: begin.record.requestId });
+
+        const retry = await store.beginRequest({
+            idempotencyKey: 'idem-cancel',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        assert.equal(retry.type, 'acquired', '释放后同一个 key 应该能重新发起，而不是回放失败');
+    });
+
+    it('does not release a succeeded request', async () => {
+        const requestJson = { prompt: 'succeeded-run' };
+        const requestHash = hashAgentPayload(requestJson);
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-succeeded',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        assert.equal(begin.type, 'acquired');
+        if (begin.type !== 'acquired') return;
+        await store.completeRequest({
+            artifacts: [],
+            requestId: begin.record.requestId,
+            response: {
+                request_id: begin.record.requestId,
+                status: 'succeeded',
+                images: []
+            } as unknown as AgentImageResponse
+        });
+
+        await store.releaseRequest({ requestId: begin.record.requestId });
+
+        // 成功的结果不能被「释放」抹掉，否则客户端会重复付费。
+        const replay = await store.beginRequest({
+            idempotencyKey: 'idem-succeeded',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        assert.equal(replay.type, 'replay');
+    });
+
     it('acquires, completes, and replays idempotent requests', async () => {
         const requestJson = { prompt: 'test' };
         const requestHash = hashAgentPayload(requestJson);

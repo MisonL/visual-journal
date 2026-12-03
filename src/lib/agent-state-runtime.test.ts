@@ -459,6 +459,7 @@ function createFakeStore(options: { failFirstRecovery?: boolean; failInit?: () =
         async saveArtifacts() {},
         async completeRequest() {},
         async failRequest() {},
+        async releaseRequest() {},
         async getArtifact() {
             return undefined;
         },

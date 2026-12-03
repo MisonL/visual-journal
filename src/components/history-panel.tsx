@@ -348,6 +348,21 @@ function HistoryPanelImpl({
     // 手动重试计数：失败一次就永久钉死会让临时抖动看起来像文件丢失，
     // 用户可以主动重拉一次；计数用来绕过浏览器对上一次失败的缓存。
     const [thumbnailRetryCounts, setThumbnailRetryCounts] = React.useState<Record<string, number>>({});
+    // 计数按文件名累积；条目被删掉后这些键没人清，长会话里只增不减。
+    // 历史里已经不存在的文件名直接丢掉，保留仍然有效的计数。
+    const historyFilenames = React.useMemo(
+        () => new Set(history.flatMap((item) => (item.images ?? []).map((image) => image.filename))),
+        [history]
+    );
+    if (Object.keys(thumbnailRetryCounts).some((filename) => !historyFilenames.has(filename))) {
+        setThumbnailRetryCounts((current) => {
+            const next: Record<string, number> = {};
+            for (const [filename, count] of Object.entries(current)) {
+                if (historyFilenames.has(filename)) next[filename] = count;
+            }
+            return next;
+        });
+    }
     const [expandedBatchId, setExpandedBatchId] = React.useState<string | null>(null);
     const [isSelectingRetention, setIsSelectingRetention] = React.useState(false);
     const [selectedRetentionFilenames, setSelectedRetentionFilenames] = React.useState<Set<string>>(() => new Set());

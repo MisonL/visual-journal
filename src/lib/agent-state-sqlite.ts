@@ -20,7 +20,8 @@ import {
     type BeginAgentRequestInput,
     type BeginAgentRequestResult,
     type CompleteAgentRequestInput,
-    type FailAgentRequestInput
+    type FailAgentRequestInput,
+    type ReleaseAgentRequestInput
 } from './agent-state-store';
 import type { AgentErrorBody } from './api-error-response';
 import type {
@@ -357,6 +358,32 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         db.prepare(
             "UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ? WHERE request_id = ?"
         ).run(serializeJson(input.error), nowIso, input.requestId);
+    }
+
+    async releaseRequest(input: ReleaseAgentRequestInput): Promise<void> {
+        const db = this.requireDb();
+        const record = await this.getRequest(input.requestId);
+        if (!record) return;
+        // 已完成的结果不能释放：那会把一次真实成功抹掉。
+        if (record.status === 'succeeded') return;
+        const artifactIds = (
+            db.prepare('SELECT id FROM agent_artifacts WHERE request_id = ?').all(input.requestId) as Array<{
+                id: string;
+            }>
+        ).map((row) => row.id);
+        const transaction = db.transaction(() => {
+            for (const artifactId of artifactIds) {
+                db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id = ?").run(
+                    artifactId
+                );
+            }
+            db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = ?").run(
+                input.requestId
+            );
+            db.prepare('DELETE FROM agent_artifacts WHERE request_id = ?').run(input.requestId);
+            db.prepare('DELETE FROM agent_requests WHERE request_id = ?').run(input.requestId);
+        });
+        transaction();
     }
 
     async getRequest(requestId: string): Promise<AgentRequestRecord | undefined> {

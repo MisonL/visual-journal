@@ -60,6 +60,12 @@ export type CompleteAgentRequestInput = {
     now?: Date;
 };
 
+export type ReleaseAgentRequestInput = {
+    requestId: string;
+    /** 只有仍处于进行中的记录才会被释放，避免把已完成的结果抹掉。 */
+    now?: Date;
+};
+
 export type FailAgentRequestInput = {
     requestId: string;
     error: AgentErrorBody;
@@ -82,6 +88,13 @@ export type AgentStateStore = {
     saveArtifacts(artifacts: AgentArtifactRecord[]): Promise<void>;
     completeRequest(input: CompleteAgentRequestInput): Promise<void>;
     failRequest(input: FailAgentRequestInput): Promise<void>;
+    /**
+     * 放弃一条请求记录，让同一个 idempotency key 可以重新发起。
+     *
+     * 只用于「调用方取消、上游从没给出结果」这种情形：把失败写进记录会让
+     * 重试直接回放那个失败，客户端再也拿不到真实结果。
+     */
+    releaseRequest(input: ReleaseAgentRequestInput): Promise<void>;
     getRequest(requestId: string): Promise<AgentRequestRecord | undefined>;
     getRequestByIdempotencyKey(idempotencyKey: string): Promise<AgentRequestRecord | undefined>;
     getArtifact(id: string): Promise<AgentArtifactRecord | undefined>;

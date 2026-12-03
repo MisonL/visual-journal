@@ -293,6 +293,7 @@ function createReplayStore(artifacts: AgentArtifactRecord[]): AgentStateStore {
         async saveArtifacts() {},
         async completeRequest() {},
         async failRequest() {},
+        async releaseRequest() {},
         async getRequest() {
             return undefined;
         },

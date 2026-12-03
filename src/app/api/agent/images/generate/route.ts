@@ -15,6 +15,7 @@ import {
     resolveExistingAgentRequest,
     saveAgentExecutionArtifacts
 } from '@/lib/agent-image-service';
+import { isAgentRequestAborted } from '@/lib/agent-request-abort';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
 import { agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
@@ -61,6 +62,14 @@ export async function POST(request: NextRequest) {
             preparation,
             abortSignal: request.signal
         }).catch(async (error) => {
+            if (isAgentRequestAborted(error, request.signal)) {
+                // 调用方取消：上游从没给出结果，把它记成失败会让同一个
+                // idempotency key 的重试直接回放这个失败。释放掉让重试能真打上游。
+                await store.releaseRequest({ requestId }).catch((releaseError) => {
+                    appLogger.warn('释放已取消的 Agent 请求失败。', releaseError);
+                });
+                throw error;
+            }
             const errorBody = errorToAgentErrorBody(error, requestId);
             await store.failRequest({ requestId, error: errorBody });
             throw normalizeAgentError(error);

@@ -19,7 +19,8 @@ import {
     type BeginAgentRequestInput,
     type BeginAgentRequestResult,
     type CompleteAgentRequestInput,
-    type FailAgentRequestInput
+    type FailAgentRequestInput,
+    type ReleaseAgentRequestInput
 } from './agent-state-store';
 import type { AgentErrorBody } from './api-error-response';
 import type {
@@ -274,6 +275,32 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             "UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2 WHERE request_id = $3",
             [input.error, isoDate(input.now ?? new Date()), input.requestId]
         );
+    }
+
+    async releaseRequest(input: ReleaseAgentRequestInput): Promise<void> {
+        const record = await this.getRequest(input.requestId);
+        if (!record) return;
+        // 已完成的结果不能释放：那会把一次真实成功抹掉。
+        if (record.status === 'succeeded') return;
+        const client = await this.pool.connect();
+        try {
+            await client.query('BEGIN');
+            await client.query(
+                "DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id IN (SELECT id FROM agent_artifacts WHERE request_id = $1)",
+                [input.requestId]
+            );
+            await client.query("DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = $1", [
+                input.requestId
+            ]);
+            await client.query('DELETE FROM agent_artifacts WHERE request_id = $1', [input.requestId]);
+            await client.query('DELETE FROM agent_requests WHERE request_id = $1', [input.requestId]);
+            await client.query('COMMIT');
+        } catch (error) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw error;
+        } finally {
+            client.release();
+        }
     }
 
     async getRequest(requestId: string): Promise<AgentRequestRecord | undefined> {

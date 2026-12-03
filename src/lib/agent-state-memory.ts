@@ -17,7 +17,8 @@ import {
     type BeginAgentRequestInput,
     type BeginAgentRequestResult,
     type CompleteAgentRequestInput,
-    type FailAgentRequestInput
+    type FailAgentRequestInput,
+    type ReleaseAgentRequestInput
 } from './agent-state-store';
 import type {
     FeedbackDeleteOptions,
@@ -220,6 +221,19 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
             lockedUntil: undefined,
             updatedAt: nowIso
         }));
+    }
+
+    async releaseRequest(input: ReleaseAgentRequestInput): Promise<void> {
+        const record = await this.getRequest(input.requestId);
+        if (!record) return;
+        // 已完成的结果不能释放：那会把一次真实成功抹掉。
+        if (record.status === 'succeeded') return;
+        for (const artifact of this.listArtifactsForRequestSync(record.requestId)) {
+            this.artifactsById.delete(artifact.id);
+            this.feedbackByTarget.delete(feedbackKey('agent_artifact', artifact.id));
+        }
+        this.requestsByIdempotencyKey.delete(record.idempotencyKey);
+        this.feedbackByTarget.delete(feedbackKey('agent_request', record.requestId));
     }
 
     async getRequest(requestId: string): Promise<AgentRequestRecord | undefined> {
