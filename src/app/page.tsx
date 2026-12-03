@@ -337,6 +337,49 @@ function readStoredDeletePreference(): boolean {
     return readLocalStorageValue('imageGenSkipDeleteConfirm') === 'true';
 }
 
+/**
+ * IndexedDB 配额写满时浏览器抛的错。Safari 老版本只给 code 22，不好按名字判断。
+ */
+/**
+ * 删掉 IndexedDB 里没有任何历史记录引用的图片，释放配额。
+ * 历史记录被字节预算裁剪后，这些图片不会被自动回收。
+ */
+async function pruneOrphanedIndexedDbImages(historyPayload: string, blobUrlCache: Map<string, string>): Promise<void> {
+    const referenced = new Set<string>();
+    try {
+        const entries = JSON.parse(historyPayload) as Array<{ images?: Array<{ filename?: unknown }> }>;
+        for (const entry of entries) {
+            for (const image of entry.images ?? []) {
+                if (typeof image.filename === 'string') referenced.add(image.filename);
+            }
+        }
+    } catch {
+        // 结构不认识就不动，宁可留着也不误删。
+        return;
+    }
+    try {
+        const filenames = (await db.images.toCollection().primaryKeys()) as string[];
+        const orphans = filenames.filter((filename) => !referenced.has(filename));
+        if (orphans.length === 0) return;
+        await db.images.bulkDelete(orphans);
+        for (const filename of orphans) {
+            const url = blobUrlCache.get(filename);
+            if (url) URL.revokeObjectURL(url);
+            blobUrlCache.delete(filename);
+        }
+    } catch (error) {
+        console.error('清理 IndexedDB 中的孤儿图片失败：', error);
+    }
+}
+
+function isIndexedDbQuotaError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false;
+    const name = 'name' in error ? error.name : undefined;
+    if (name === 'QuotaExceededError') return true;
+    const code = 'code' in error ? error.code : undefined;
+    return code === 22;
+}
+
 function getMimeTypeFromFormat(format: string): string {
     if (format === 'jpeg') return 'image/jpeg';
     if (format === 'webp') return 'image/webp';
@@ -1717,7 +1760,12 @@ export default function HomePage() {
         } catch (e) {
             console.error('保存历史记录到 localStorage 失败：', e);
         }
-    }, [history]);
+        // IndexedDB 里的图片不会跟着 localStorage 一起被裁剪：历史超出预算被丢掉后，
+        // 那些图还占着配额，最后表现为「本地存储已满」。生成过程中不清理，
+        // 避免把刚写入、还没进历史的图删掉。
+        if (effectiveStorageModeClient !== 'indexeddb' || isLoading) return;
+        void pruneOrphanedIndexedDbImages(payload, blobUrlCacheRef.current);
+    }, [history, isLoading]);
 
     React.useEffect(() => {
         if (!hasLoadedStoredHistoryRef.current) return;
@@ -1872,15 +1920,25 @@ export default function HomePage() {
                         if (!img.b64_json) {
                             throw new ApiRequestError(t('error.imageMissingBase64', { filename: img.filename }));
                         }
-                        const byteCharacters = atob(img.b64_json);
-                        const byteNumbers = new Array(byteCharacters.length);
-                        for (let i = 0; i < byteCharacters.length; i++) {
-                            byteNumbers[i] = byteCharacters.charCodeAt(i);
+                        // atob 的返回值按 latin1 存 byte，直接写进 Uint8Array 一次到位；
+                        // 原来先建一个等长的 Number 数组再装成 Uint8Array，
+                        // 一张 4K 图要多占十几 MB。
+                        const decoded = atob(img.b64_json);
+                        const byteArray = new Uint8Array(decoded.length);
+                        for (let i = 0; i < decoded.length; i++) {
+                            byteArray[i] = decoded.charCodeAt(i);
                         }
-                        const byteArray = new Uint8Array(byteNumbers);
                         const blob = new Blob([byteArray], { type: getMimeTypeFromFormat(img.output_format) });
 
-                        await db.images.put({ filename: img.filename, blob });
+                        // 本地存储满了不该让整批生成看起来像失败：图是服务端刚生成、
+                        // 用户已经付过费的，先保证这一次看得见，再明确告诉用户
+                        // 「刷新就没了」。别的写库错误照旧抛出。
+                        try {
+                            await db.images.put({ filename: img.filename, blob });
+                        } catch (storageError) {
+                            if (!isIndexedDbQuotaError(storageError)) throw storageError;
+                            setError(createErrorNotice(t('error.storageFull')));
+                        }
 
                         const existingUrl = blobUrlCacheRef.current.get(img.filename);
                         if (existingUrl) {
@@ -1910,7 +1968,7 @@ export default function HomePage() {
             }
             return fsImages;
         },
-        [t]
+        [createErrorNotice, t]
     );
 
     const commitCompletedImages = React.useCallback(

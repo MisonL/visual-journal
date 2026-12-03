@@ -510,4 +510,29 @@ describe('page state regressions', () => {
         assert.doesNotMatch(source, /shouldExpandOutputStage \? 'min-h-0 flex-1' : 'min-h-0 shrink-0'/);
         assert.doesNotMatch(source, /xl:min-h-\[34rem\]/);
     });
+
+    it('keeps a generated image visible when IndexedDB is full', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 存储满了不该让整批生成看起来像失败：图已经生成且计费过，
+        // 至少要留在当前页面，并明确提示刷新会丢。
+        assert.match(source, /try \{\s*await db\.images\.put\(\{ filename: img\.filename, blob \}\);/);
+        assert.match(source, /if \(!isIndexedDbQuotaError\(storageError\)\) throw storageError;/);
+        assert.match(source, /setError\(createErrorNotice\(t\('error\.storageFull'\)\)\)/);
+        assert.match(source, /function isIndexedDbQuotaError\(error: unknown\): boolean/);
+        assert.match(source, /code === 22/);
+    });
+
+    it('reclaims IndexedDB images that history no longer references', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 历史被字节预算裁剪后，图片还留在 IndexedDB 里占配额，
+        // 最后会变成「本地存储已满」。裁剪后要顺手回收。
+        assert.match(source, /async function pruneOrphanedIndexedDbImages\(/);
+        assert.match(source, /await db\.images\.bulkDelete\(orphans\);/);
+        assert.match(source, /if \(effectiveStorageModeClient !== 'indexeddb' \|\| isLoading\) return;/);
+        assert.match(source, /void pruneOrphanedIndexedDbImages\(payload, blobUrlCacheRef\.current\);/);
+        // 生成过程中不能清理：刚写入的图还没进历史。
+        assert.match(source, /\}, \[history, isLoading\]\);/);
+    });
 });

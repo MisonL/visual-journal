@@ -598,6 +598,8 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.apiFailed': 'API 请求失败，状态码 {status}',
         'error.imageMissingBase64': '图片 {filename} 在 IndexedDB 模式下缺少 base64 数据。',
         'error.apiOmittedPaths': 'API 响应缺少一个或多个图片路径。',
+        'error.storageFull':
+            '本地存储空间已满，本次生成的图片只在当前页面可用。请清理历史记录后再生成，否则刷新页面后图片会丢失。',
         'error.noImages': 'API 响应中没有有效图片数据或文件名。',
         'error.historyImageLoad': '图片 {filename} 无法加载。',
         'error.historySomeMissing': '这条历史记录中的部分图片无法加载，可能已被清理或丢失。',
@@ -1271,6 +1273,8 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.apiFailed': 'API request failed with status {status}',
         'error.imageMissingBase64': 'Image {filename} missing base64 data in IndexedDB mode.',
         'error.apiOmittedPaths': 'API response omitted one or more image paths.',
+        'error.storageFull':
+            'Local storage is full, so this batch only exists on this page. Clear some history before generating again, or the images disappear on refresh.',
         'error.noImages': 'API response did not contain valid image data or filenames.',
         'error.historyImageLoad': 'Image {filename} could not be loaded.',
         'error.historySomeMissing':
