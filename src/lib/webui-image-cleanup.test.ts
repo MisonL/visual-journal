@@ -98,6 +98,27 @@ describe('readWebuiImageCleanupConfig', () => {
 });
 
 describe('cleanupExpiredWebuiImages', () => {
+    it('removes the cached server thumbnail together with the image it belongs to', async () => {
+        const outputDir = await createTempDirectory();
+        const imagePath = await createFile(outputDir, OLD_WEBUI_FILENAME, OLD_TIME);
+        const thumbnailDir = path.join(outputDir, '.thumbnails');
+        await mkdir(thumbnailDir, { recursive: true });
+        const thumbnailPath = await createFile(thumbnailDir, `${OLD_WEBUI_FILENAME}.webp`, OLD_TIME);
+        // 别的图还在，缩略图不能顺手带走。
+        const keptThumbnailPath = await createFile(thumbnailDir, `${NEW_WEBUI_FILENAME}.webp`, NEW_TIME);
+
+        await cleanupExpiredWebuiImages({
+            outputDir,
+            retentionDays: 30,
+            protectedArtifactFilepaths: [],
+            now: NOW
+        });
+
+        await assert.rejects(access(imagePath), '过期图片应被删除');
+        await assert.rejects(access(thumbnailPath), '缩略图必须跟着图片一起删，否则缓存只涨不清');
+        await access(keptThumbnailPath);
+    });
+
     it('deletes only expired unprotected top-level image files', async () => {
         const outputDir = await createTempDirectory();
         const outsideDir = await createTempDirectory();

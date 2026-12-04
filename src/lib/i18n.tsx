@@ -97,6 +97,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'common.save': '保存',
         'common.clear': '清空',
         'common.close': '关闭',
+        'common.dismiss': '知道了',
         'common.cancel': '取消',
         'common.delete': '删除',
         'common.copy': '复制',
@@ -600,6 +601,9 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.apiOmittedPaths': 'API 响应缺少一个或多个图片路径。',
         'error.storageFull':
             '本地存储空间已满，本次生成的图片只在当前页面可用。请清理历史记录后再生成，否则刷新页面后图片会丢失。',
+        'history.overflowTitle': '历史记录超出本地容量',
+        'history.overflowNotice':
+            '本地历史存储已满，最早的 {count} 条记录已移除；对应的图片随后会被清理，请先下载需要保留的作品。',
         'error.noImages': 'API 响应中没有有效图片数据或文件名。',
         'error.historyImageLoad': '图片 {filename} 无法加载。',
         'error.historySomeMissing': '这条历史记录中的部分图片无法加载，可能已被清理或丢失。',
@@ -733,6 +737,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'common.save': 'Save',
         'common.clear': 'Clear',
         'common.close': 'Close',
+        'common.dismiss': 'Got it',
         'common.cancel': 'Cancel',
         'common.delete': 'Delete',
         'common.copy': 'Copy',
@@ -1275,6 +1280,9 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.apiOmittedPaths': 'API response omitted one or more image paths.',
         'error.storageFull':
             'Local storage is full, so this batch only exists on this page. Clear some history before generating again, or the images disappear on refresh.',
+        'history.overflowTitle': 'History exceeded local capacity',
+        'history.overflowNotice':
+            'Local history storage is full, so the oldest {count} entries were removed. Their images will be cleaned up shortly - download anything you want to keep.',
         'error.noImages': 'API response did not contain valid image data or filenames.',
         'error.historyImageLoad': 'Image {filename} could not be loaded.',
         'error.historySomeMissing':

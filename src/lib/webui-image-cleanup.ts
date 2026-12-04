@@ -148,6 +148,8 @@ export async function cleanupExpiredWebuiImages(input: CleanupInput): Promise<We
                 return 'protected';
             }
             await operations.unlink(filepath);
+            // 服务端缩略图是图片的派生物，不跟着删就会一直占盘。
+            await operations.unlink(path.join(canonicalOutputDir, '.thumbnails', `${entry.name}.webp`)).catch(() => {});
             return 'deleted';
         };
 

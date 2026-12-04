@@ -597,4 +597,15 @@ describe('page state regressions', () => {
         assert.match(source, /const THUMBNAIL_JOB_CONCURRENCY = 4;/);
         assert.match(source, /activeThumbnailJobsRef\.current < THUMBNAIL_JOB_CONCURRENCY/);
     });
+
+    it('tells the user when history trimming drops entries and their images', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 裁剪后对应的图片会被当孤儿清掉，不能悄悄发生。
+        assert.match(source, /const \{ kept, droppedCount \} = trimHistoryForStorageWithDrops\(/);
+        assert.match(source, /if \(droppedCount > 0\) setHistoryTrimNotice\(droppedCount\);/);
+        assert.match(source, /historyTrimNotice !== null \?/);
+        assert.match(source, /t\('history\.overflowNotice', \{ count: historyTrimNotice \}\)/);
+        assert.match(source, /onClick=\{\(\) => setHistoryTrimNotice\(null\)\}/);
+    });
 });

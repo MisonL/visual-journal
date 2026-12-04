@@ -4,6 +4,7 @@ import {
     buildHistoryGenerationFormData,
     readHistorySizeSelection,
     resolveHistoryImageClientRequestId,
+    trimHistoryForStorageWithDrops,
     updateHistoryResultFeedback,
     type HistoryMetadata
 } from './history-metadata';
@@ -445,5 +446,53 @@ describe('history metadata helpers', () => {
             ),
             'image-b'
         );
+    });
+
+    it('reports how many history entries were dropped to fit the storage budget', () => {
+        const entry = (index: number): HistoryMetadata => ({
+            id: `overflow-${index}`,
+            timestamp: Date.UTC(2026, 4, 1) + index,
+            images: [{ filename: `overflow-${index}.png` }],
+            durationMs: 1000,
+            quality: 'auto',
+            background: 'auto',
+            moderation: 'auto',
+            prompt: 'x'.repeat(2000),
+            mode: 'generate',
+            costDetails: null
+        });
+        const history = Array.from({ length: 10 }, (_, index) => entry(index));
+
+        // 预算只够放 3 条：丢掉的必须能被调用方看到，否则用户以为图凭空消失。
+        const trimmed = trimHistoryForStorageWithDrops(history, 7000);
+
+        assert.equal(trimmed.kept.length, 3);
+        assert.equal(trimmed.droppedCount, 7);
+        assert.deepEqual(
+            trimmed.kept.map((item) => item.id),
+            ['overflow-0', 'overflow-1', 'overflow-2']
+        );
+    });
+
+    it('drops nothing when the history already fits', () => {
+        const history: HistoryMetadata[] = [
+            {
+                id: 'fits',
+                timestamp: Date.UTC(2026, 4, 1),
+                images: [{ filename: 'fits.png' }],
+                durationMs: 1000,
+                quality: 'auto',
+                background: 'auto',
+                moderation: 'auto',
+                prompt: 'short',
+                mode: 'generate',
+                costDetails: null
+            }
+        ];
+
+        const trimmed = trimHistoryForStorageWithDrops(history, 100000);
+
+        assert.equal(trimmed.kept.length, 1);
+        assert.equal(trimmed.droppedCount, 0);
     });
 });

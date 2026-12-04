@@ -129,6 +129,18 @@ export function trimHistoryForStorage(
     return buildHistoryStoragePayload(history, maxBytes).kept;
 }
 
+/**
+ * 和 trimHistoryForStorage 一样裁剪，但把「丢了几条」也带出来。
+ * 被丢掉的历史对应的图片随后会被当作孤儿清理，所以这件事必须让用户看得见。
+ */
+export function trimHistoryForStorageWithDrops(
+    history: HistoryMetadata[],
+    maxBytes = HISTORY_STORAGE_MAX_BYTES
+): { kept: HistoryMetadata[]; droppedCount: number } {
+    const { kept, droppedCount } = buildHistoryStoragePayload(history, maxBytes);
+    return { kept, droppedCount };
+}
+
 export function normalizeHistoryEntries(history: HistoryMetadata[]): HistoryMetadata[] {
     const usedIds = new Set<string>();
     return history.map((item) => {

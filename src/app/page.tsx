@@ -69,6 +69,7 @@ import {
     isSameHistoryEntry,
     buildHistoryStoragePayload,
     trimHistoryForStorage,
+    trimHistoryForStorageWithDrops,
     normalizeHistoryEntries,
     readHistoryImageCountSelection,
     readHistorySizeSelection,
@@ -140,7 +141,7 @@ import {
     type WebuiImageRetentionAction
 } from '@/lib/webui-image-retention-client';
 import { createZipBlob } from '@/lib/zip-export';
-import { Activity, ArrowUp, Loader2, Lock, Pause, PenLine, Settings2, X } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowUp, Loader2, Lock, Pause, PenLine, Settings2, X } from 'lucide-react';
 import * as React from 'react';
 
 type DrawnPoint = {
@@ -680,6 +681,8 @@ export default function HomePage() {
     const generationAbortRef = React.useRef<AbortController | null>(null);
     const [isSendingToEdit, setIsSendingToEdit] = React.useState(false);
     const [error, setError] = React.useState<ApiErrorNotice | null>(null);
+    // 历史超出本地容量时被裁掉的条数；不为空就提示用户，别让它悄悄消失。
+    const [historyTrimNotice, setHistoryTrimNotice] = React.useState<number | null>(null);
     const [generationFailureMessage, setGenerationFailureMessage] = React.useState<string | null>(null);
     const [failedBatchPrompts, setFailedBatchPrompts] = React.useState<string[]>([]);
     const [latestImageBatch, setLatestImageBatch] = React.useState<ApiImageResult[] | null>(null);
@@ -2155,7 +2158,13 @@ export default function HomePage() {
                 promptOverride
             });
             setActiveResultSource(historyEntry);
-            setHistory((prevHistory) => trimHistoryForStorage([historyEntry, ...prevHistory]));
+            setHistory((prevHistory) => {
+                // 超出本地容量会被裁掉最旧的记录，那些图片随后按孤儿清理。
+                // 这件事必须让用户看见，否则翻不到旧记录时会以为丢了图。
+                const { kept, droppedCount } = trimHistoryForStorageWithDrops([historyEntry, ...prevHistory]);
+                if (droppedCount > 0) setHistoryTrimNotice(droppedCount);
+                return kept;
+            });
         },
         [materializeImages, t]
     );
@@ -2884,8 +2893,8 @@ export default function HomePage() {
             setError(createErrorNotice(message));
             setGenerationFailureMessage(message);
             setLatestImageBatch(null);
-            setHistory((prevHistory) =>
-                trimHistoryForStorage([
+            setHistory((prevHistory) => {
+                const { kept, droppedCount } = trimHistoryForStorageWithDrops([
                     buildFailedHistoryEntry({
                         message,
                         durationMs,
@@ -2894,8 +2903,10 @@ export default function HomePage() {
                         storageMode: effectiveStorageModeClient
                     }),
                     ...prevHistory
-                ])
-            );
+                ]);
+                if (droppedCount > 0) setHistoryTrimNotice(droppedCount);
+                return kept;
+            });
             setStreamingPreviewImages(new Map());
             await refreshRuntimeCapabilities();
         } finally {
@@ -4425,6 +4436,25 @@ export default function HomePage() {
                                 </div>
                             </div>
                         </header>
+                        {historyTrimNotice !== null ? (
+                            <Alert className='mb-3 flex items-start gap-3'>
+                                <AlertTriangle className='mt-0.5 h-4 w-4 shrink-0' aria-hidden='true' />
+                                <div className='min-w-0 flex-1'>
+                                    <AlertTitle>{t('history.overflowTitle')}</AlertTitle>
+                                    <AlertDescription>
+                                        {t('history.overflowNotice', { count: historyTrimNotice })}
+                                    </AlertDescription>
+                                </div>
+                                <Button
+                                    type='button'
+                                    variant='ghost'
+                                    size='sm'
+                                    onClick={() => setHistoryTrimNotice(null)}
+                                    className='shrink-0'>
+                                    {t('common.dismiss')}
+                                </Button>
+                            </Alert>
+                        ) : null}
                         <div
                             id='workbench-content'
                             tabIndex={-1}
