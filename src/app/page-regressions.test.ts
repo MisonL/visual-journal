@@ -534,9 +534,10 @@ describe('page state regressions', () => {
             source,
             /if \(effectiveStorageModeClient !== 'indexeddb' \|\| isLoading \|\| isOtherTabGenerating\(\)\) return;/
         );
+        // 历史已经在内存里了，直接按条目算引用，不用再序列化一遍大 JSON。
         assert.match(
             source,
-            /void pruneOrphanedIndexedDbImages\(payload, blobUrlCacheRef\.current, thumbnailUrlCacheRef\.current\);/
+            /void pruneOrphanedIndexedDbImages\(history, blobUrlCacheRef\.current, thumbnailUrlCacheRef\.current\);/
         );
         // 生成过程中不能清理：刚写入的图还没进历史。
         assert.match(source, /\}, \[history, isLoading\]\);/);
@@ -546,14 +547,19 @@ describe('page state regressions', () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
         // 第二个标签页拿着旧快照保存会抹掉第一个标签页刚生成的记录。
-        assert.match(source, /window\.addEventListener\('storage', handleStorage\);/);
-        assert.match(
-            source,
-            /if \(event\.key !== 'openaiImageHistory' \|\| !hasLoadedStoredHistoryRef\.current\) return;/
+        // IndexedDB 不会触发 storage 事件，跨标签页改用 BroadcastChannel 通知。
+        assert.match(source, /new BroadcastChannel\(HISTORY_SYNC_CHANNEL\)/);
+        assert.match(source, /channel\.onmessage = \(\) => \{/);
+        // 保存和「清空历史」都要通知别的标签页，少一处就会留旧数据。
+        assert.equal(
+            (source.match(/channel\.postMessage\(\{ type: 'history-changed' \}\)/g) || []).length,
+            2,
+            '保存和清空各广播一次'
         );
-        assert.match(source, /if \(event\.newValue === currentPayload\) return;/);
-        // 回写要幂等，否则两个标签页会来回触发对方的 storage 事件。
-        assert.match(source, /if \(localStorage\.getItem\('openaiImageHistory'\) !== payload\) \{/);
+        // 收到对方的消息要重新读一遍库，而不是拿本地的旧快照去覆盖。
+        assert.match(source, /const nextHistory = await readStoredHistory\(\);/);
+        // 回写要幂等：内容没变就不落盘也不广播，否则两个标签页会互相打成死循环。
+        assert.match(source, /if \(historySyncRef\.current\?\.payload === payload\) return;/);
     });
 
     it('does not reclaim images while any tab is still generating', async () => {
@@ -565,14 +571,19 @@ describe('page state regressions', () => {
         assert.match(source, /isLoading \|\| isOtherTabGenerating\(\)\) return;/);
     });
 
-    it('applies the storage budget when loading history, not only when saving', async () => {
+    it('keeps history in IndexedDB and only uses localStorage to migrate old data', async () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
-        // 只在写入时裁剪会让内存里留着已经被丢掉的条目，它们的图随后被孤儿回收删掉。
-        assert.match(
-            source,
-            /return trimHistoryForStorage\(normalizeHistoryEntries\(parsedHistory as HistoryMetadata\[\]\)\);/
-        );
+        // localStorage 的 2MB 预算会把旧记录连同图片一起丢掉，历史改放 IndexedDB。
+        assert.match(source, /createDexieHistoryBackend\(db\.history\)/);
+        assert.match(source, /await saveStoredHistory\(historyBackend, history\);/);
+        assert.match(source, /await clearStoredHistory\(historyBackend\);/);
+        assert.doesNotMatch(source, /localStorage\.setItem\('openaiImageHistory'/, '不该再往 localStorage 写历史');
+        // 旧数据还要能搬过来，搬完把 key 删掉，免得下次启动又被旧快照覆盖。
+        assert.match(source, /migrateLegacyHistory\(historyBackend, readLegacyLocalStorageHistory\(\)\)/);
+        assert.match(source, /window\.localStorage\.removeItem\('openaiImageHistory'\);/);
+        // 预算放到 16MB 兜底，正常使用不会裁剪。
+        assert.match(source, /HISTORY_INDEXEDDB_MAX_BYTES/);
     });
 
     it('reads IndexedDB images one key at a time instead of loading the whole table', async () => {

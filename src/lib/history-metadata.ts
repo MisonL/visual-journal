@@ -88,6 +88,12 @@ export function isSameHistoryEntry(left: HistoryMetadata, right: HistoryMetadata
  */
 export const HISTORY_STORAGE_MAX_BYTES = 2 * 1024 * 1024;
 
+/**
+ * IndexedDB 里的历史预算。比 localStorage 时代的 2MB 宽得多，
+ * 只作为配额兜底，正常使用不会触发裁剪。
+ */
+export const HISTORY_INDEXEDDB_MAX_BYTES = 16 * 1024 * 1024;
+
 export function buildHistoryStoragePayload(
     history: HistoryMetadata[],
     maxBytes = HISTORY_STORAGE_MAX_BYTES

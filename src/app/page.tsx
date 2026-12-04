@@ -67,8 +67,7 @@ import {
     buildFailedHistoryEntry,
     buildHistoryGenerationFormData,
     isSameHistoryEntry,
-    buildHistoryStoragePayload,
-    trimHistoryForStorage,
+    HISTORY_INDEXEDDB_MAX_BYTES,
     trimHistoryForStorageWithDrops,
     normalizeHistoryEntries,
     readHistoryImageCountSelection,
@@ -80,6 +79,13 @@ import {
     type ResultFeedbackValue,
     updateHistoryResultFeedback
 } from '@/lib/history-metadata';
+import {
+    clearStoredHistory,
+    createDexieHistoryBackend,
+    loadStoredHistory,
+    migrateLegacyHistory,
+    saveStoredHistory
+} from '@/lib/history-store';
 import { useI18n } from '@/lib/i18n';
 import { MAX_PROMPT_LENGTH } from '@/lib/image-request-limits';
 import { getImageThumbnail, putImageThumbnail } from '@/lib/image-thumbnail-cache';
@@ -252,15 +258,13 @@ function readLocalStorageValue(key: string): string | null {
     return window.localStorage.getItem(key);
 }
 
-function readStoredHistory(): HistoryMetadata[] {
+function readLegacyLocalStorageHistory(): HistoryMetadata[] | null {
     const storedHistory = readLocalStorageValue('openaiImageHistory');
-    if (!storedHistory) return [];
+    if (!storedHistory) return null;
     try {
         const parsedHistory: unknown = JSON.parse(storedHistory);
         if (Array.isArray(parsedHistory)) {
-            // 读到超预算的历史也要按同一套规则裁剪：否则界面显示的条目比存下来的多，
-            // 那些只存在于内存里的条目，图片会被孤儿回收删掉，留下一排打不开的缩略图。
-            return trimHistoryForStorage(normalizeHistoryEntries(parsedHistory as HistoryMetadata[]));
+            return normalizeHistoryEntries(parsedHistory as HistoryMetadata[]);
         }
         console.warn('localStorage 中发现无效历史记录数据。');
         window.localStorage.removeItem('openaiImageHistory');
@@ -268,7 +272,30 @@ function readStoredHistory(): HistoryMetadata[] {
         console.error('加载或解析 localStorage 历史记录失败：', e);
         window.localStorage.removeItem('openaiImageHistory');
     }
-    return [];
+    return null;
+}
+
+const HISTORY_SYNC_CHANNEL = 'visual-journal-history';
+const historyBackend = createDexieHistoryBackend(db.history);
+
+/**
+ * 历史以 IndexedDB 为准。localStorage 只作为旧版本的迁移来源，
+ * 迁移成功后立刻删掉旧 key，避免下次启动又拿旧快照覆盖新数据。
+ */
+async function readStoredHistory(): Promise<HistoryMetadata[]> {
+    if (typeof window === 'undefined') return [];
+    try {
+        const stored = await loadStoredHistory(historyBackend);
+        const migrated = await migrateLegacyHistory(historyBackend, readLegacyLocalStorageHistory());
+        if (migrated) {
+            window.localStorage.removeItem('openaiImageHistory');
+            return migrated;
+        }
+        return stored;
+    } catch (e) {
+        console.error('从 IndexedDB 加载历史记录失败：', e);
+        return [];
+    }
 }
 
 function normalizeStoredApiSettings(settings: Partial<ApiSettings>): StoredApiSettingsReadResult {
@@ -351,21 +378,15 @@ function readStoredDeletePreference(): boolean {
  * 历史记录被字节预算裁剪后，这些图片不会被自动回收。
  */
 async function pruneOrphanedIndexedDbImages(
-    historyPayload: string,
+    history: Array<{ images?: Array<{ filename?: unknown }> }>,
     blobUrlCache: Map<string, string>,
     thumbnailUrlCache: Map<string, string> = new Map()
 ): Promise<void> {
     const referenced = new Set<string>();
-    try {
-        const entries = JSON.parse(historyPayload) as Array<{ images?: Array<{ filename?: unknown }> }>;
-        for (const entry of entries) {
-            for (const image of entry.images ?? []) {
-                if (typeof image.filename === 'string') referenced.add(image.filename);
-            }
+    for (const entry of history) {
+        for (const image of entry.images ?? []) {
+            if (typeof image.filename === 'string') referenced.add(image.filename);
         }
-    } catch {
-        // 结构不认识就不动，宁可留着也不误删。
-        return;
     }
     try {
         const filenames = (await db.images.toCollection().primaryKeys()) as string[];
@@ -697,6 +718,9 @@ export default function HomePage() {
     }, [history]);
     const [inspirations, setInspirations] = React.useState<InspirationItem[]>([]);
     const hasLoadedStoredHistoryRef = React.useRef(false);
+    // 记录最后一次落盘/接收到的历史，用来判断这次变化是不是别的标签页写的，
+    // 否则两个标签页会互相广播、互相覆盖，来回打成死循环。
+    const historySyncRef = React.useRef<{ payload: string; source: 'local' | 'remote' } | null>(null);
     const hasProcessedQueuedResultFeedbackDeletesRef = React.useRef(false);
     const hasProcessedQueuedResultFeedbackSyncsRef = React.useRef(false);
     const scheduledResultFeedbackSyncKeysRef = React.useRef<Set<string>>(new Set());
@@ -1529,8 +1553,10 @@ export default function HomePage() {
     }, []);
 
     React.useEffect(() => {
-        queueMicrotask(() => {
-            setHistory(readStoredHistory());
+        void (async () => {
+            const initialHistory = await readStoredHistory();
+            setHistory(initialHistory);
+            historySyncRef.current = { payload: JSON.stringify(initialHistory), source: 'remote' };
             const storedInspirations = readStoredInspirations();
             setInspirations(storedInspirations.items);
             if (storedInspirations.shouldRemove) {
@@ -1539,7 +1565,7 @@ export default function HomePage() {
                 window.localStorage.setItem(inspirationsLocalStorageKey, JSON.stringify(storedInspirations.items));
             }
             hasLoadedStoredHistoryRef.current = true;
-        });
+        })();
     }, []);
 
     React.useEffect(() => {
@@ -1884,37 +1910,41 @@ export default function HomePage() {
     // 多标签页：别的标签页写了历史就同步过来。否则这边下一次保存会拿旧快照
     // 覆盖过去，把对方刚生成、刚删除的记录整个抹掉。
     React.useEffect(() => {
-        const handleStorage = (event: StorageEvent) => {
-            if (event.key !== 'openaiImageHistory' || !hasLoadedStoredHistoryRef.current) return;
-            const currentPayload = buildHistoryStoragePayload(historyRef.current).payload;
-            if (event.newValue === currentPayload) return;
-            setHistory(readStoredHistory());
+        if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+        const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
+        channel.onmessage = () => {
+            if (!hasLoadedStoredHistoryRef.current) return;
+            void (async () => {
+                const nextHistory = await readStoredHistory();
+                historySyncRef.current = { payload: JSON.stringify(nextHistory), source: 'remote' };
+                setHistory(nextHistory);
+            })();
         };
-        window.addEventListener('storage', handleStorage);
-        return () => window.removeEventListener('storage', handleStorage);
+        return () => channel.close();
     }, []);
 
     React.useEffect(() => {
         if (!hasLoadedStoredHistoryRef.current) return;
-        // 按字节预算裁剪后再写：超限时原来只是静默失败，
-        // 用户会以为历史还在，其实最新的记录一条都没存下。
-        const { payload, kept, droppedCount } = buildHistoryStoragePayload(history);
-        try {
-            // 另一个标签页可能刚写过同样的内容；不比对就会两边来回触发 storage 事件。
-            if (localStorage.getItem('openaiImageHistory') !== payload) {
-                localStorage.setItem('openaiImageHistory', payload);
+        const payload = JSON.stringify(history);
+        // 别的标签页刚同步过来的一模一样的内容不必再写一遍，也不能再广播一次。
+        if (historySyncRef.current?.payload === payload) return;
+        historySyncRef.current = { payload, source: 'local' };
+        void (async () => {
+            try {
+                await saveStoredHistory(historyBackend, history);
+                if (typeof BroadcastChannel !== 'undefined') {
+                    const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
+                    channel.postMessage({ type: 'history-changed' });
+                    channel.close();
+                }
+            } catch (e) {
+                console.error('保存历史记录到 IndexedDB 失败：', e);
             }
-            if (droppedCount > 0) {
-                console.warn(`历史记录超出本地存储预算，只保留最近 ${kept.length} 条。`);
-            }
-        } catch (e) {
-            console.error('保存历史记录到 localStorage 失败：', e);
-        }
-        // IndexedDB 里的图片不会跟着 localStorage 一起被裁剪：历史超出预算被丢掉后，
-        // 那些图还占着配额，最后表现为「本地存储已满」。生成过程中不清理，
-        // 避免把刚写入、还没进历史的图删掉。
+        })();
+        // 图片不会跟着历史一起被裁剪：历史条目没了的图还占着配额。
+        // 生成过程中不清理，避免把刚写入、还没进历史的图删掉。
         if (effectiveStorageModeClient !== 'indexeddb' || isLoading || isOtherTabGenerating()) return;
-        void pruneOrphanedIndexedDbImages(payload, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
+        void pruneOrphanedIndexedDbImages(history, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
     }, [history, isLoading]);
 
     React.useEffect(() => {
@@ -2161,7 +2191,10 @@ export default function HomePage() {
             setHistory((prevHistory) => {
                 // 超出本地容量会被裁掉最旧的记录，那些图片随后按孤儿清理。
                 // 这件事必须让用户看见，否则翻不到旧记录时会以为丢了图。
-                const { kept, droppedCount } = trimHistoryForStorageWithDrops([historyEntry, ...prevHistory]);
+                const { kept, droppedCount } = trimHistoryForStorageWithDrops(
+                    [historyEntry, ...prevHistory],
+                    HISTORY_INDEXEDDB_MAX_BYTES
+                );
                 if (droppedCount > 0) setHistoryTrimNotice(droppedCount);
                 return kept;
             });
@@ -2894,16 +2927,19 @@ export default function HomePage() {
             setGenerationFailureMessage(message);
             setLatestImageBatch(null);
             setHistory((prevHistory) => {
-                const { kept, droppedCount } = trimHistoryForStorageWithDrops([
-                    buildFailedHistoryEntry({
-                        message,
-                        durationMs,
-                        formData: effectiveFormData,
-                        requestMode,
-                        storageMode: effectiveStorageModeClient
-                    }),
-                    ...prevHistory
-                ]);
+                const { kept, droppedCount } = trimHistoryForStorageWithDrops(
+                    [
+                        buildFailedHistoryEntry({
+                            message,
+                            durationMs,
+                            formData: effectiveFormData,
+                            requestMode,
+                            storageMode: effectiveStorageModeClient
+                        }),
+                        ...prevHistory
+                    ],
+                    HISTORY_INDEXEDDB_MAX_BYTES
+                );
                 if (droppedCount > 0) setHistoryTrimNotice(droppedCount);
                 return kept;
             });
@@ -3781,6 +3817,14 @@ export default function HomePage() {
                     thumbnailUrlCacheRef.current.clear();
                 }
                 localStorage.removeItem('openaiImageHistory');
+                await clearStoredHistory(historyBackend);
+                historySyncRef.current = { payload: '[]', source: 'local' };
+                // 别的标签页也要跟着清空，否则它下次保存会把刚清掉的历史写回来。
+                if (typeof BroadcastChannel !== 'undefined') {
+                    const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
+                    channel.postMessage({ type: 'history-changed' });
+                    channel.close();
+                }
                 scheduleResultFeedbackDeleteTargets(feedbackDeleteTargets);
                 setHistory([]);
                 setLatestImageBatch(null);
