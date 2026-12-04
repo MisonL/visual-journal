@@ -331,7 +331,8 @@ describe('HistoryPanel recent history actions', () => {
             const reloaded = view.container.querySelector<HTMLImageElement>('img');
             assert.ok(reloaded, 'thumbnail should come back after a reload request');
             // 计数参数绕过浏览器对上一次失败的缓存，否则重试只会拿到同一个错误结果。
-            assert.match(reloaded.getAttribute('src') || '', /1781567999000-[a-f0-9]+-0\.png\?retry=1$/);
+            // fs 模式的卡片走服务端缩略图接口，重试参数照样加在它后面。
+            assert.match(reloaded.getAttribute('src') || '', /1781567999000-[a-f0-9]+-0\.png\/thumbnail\?retry=1$/);
         } finally {
             await view.cleanup();
         }

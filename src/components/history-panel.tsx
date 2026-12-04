@@ -822,7 +822,8 @@ function HistoryPanelImpl({
                                     thumbnailUrl = getImageSrc(firstImage.filename);
                                 } else {
                                     const retryCount = thumbnailRetryCounts[firstImage.filename] || 0;
-                                    thumbnailUrl = `/api/image/${firstImage.filename}${
+                                    // fs 模式走服务端缩略图，别让浏览器为 150px 卡片解码整张原图。
+                                    thumbnailUrl = `/api/image/${firstImage.filename}/thumbnail${
                                         retryCount > 0 ? `?retry=${retryCount}` : ''
                                     }`;
                                 }
@@ -1440,10 +1441,11 @@ function HistoryPanelImpl({
                                                         className='batch-thumbnail-strip grid grid-cols-3 gap-1.5'
                                                         aria-label={t('history.batchThumbnails')}>
                                                         {item.images.map((image, index) => {
+                                                            // fs 模式用服务端缩略图：原图 1536x1024 塞进 88px 要解码 6MB。
                                                             const imageSrc =
                                                                 originalStorageMode === 'indexeddb'
                                                                     ? getImageSrc(image.filename)
-                                                                    : `/api/image/${image.filename}`;
+                                                                    : `/api/image/${image.filename}/thumbnail`;
                                                             const unavailable =
                                                                 !imageSrc || failedThumbnails[image.filename];
 
