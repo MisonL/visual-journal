@@ -534,7 +534,10 @@ describe('page state regressions', () => {
             source,
             /if \(effectiveStorageModeClient !== 'indexeddb' \|\| isLoading \|\| isOtherTabGenerating\(\)\) return;/
         );
-        assert.match(source, /void pruneOrphanedIndexedDbImages\(payload, blobUrlCacheRef\.current\);/);
+        assert.match(
+            source,
+            /void pruneOrphanedIndexedDbImages\(payload, blobUrlCacheRef\.current, thumbnailUrlCacheRef\.current\);/
+        );
         // 生成过程中不能清理：刚写入的图还没进历史。
         assert.match(source, /\}, \[history, isLoading\]\);/);
     });
@@ -581,5 +584,17 @@ describe('page state regressions', () => {
         assert.doesNotMatch(source, /\.find\(\(img\) => img\.filename === filename\)/);
         assert.match(source, /await db\.images\.get\(filename\)/);
         assert.match(source, /db\.images\s*\n?\s*\.get\(filename\)/);
+    });
+
+    it('keeps the thumbnail cache in step with the images it belongs to', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 缩略图是派生物：图删了、历史清了，缩略图必须跟着走，否则缓存只涨不清。
+        assert.match(source, /await db\.thumbnails\.bulkDelete\(orphans\)/);
+        assert.match(source, /await db\.thumbnails\.clear\(\)/);
+        assert.match(source, /db\.thumbnails[\s\S]{0,80}anyOf\(filenamesToDelete\)[\s\S]{0,40}delete\(\)/);
+        // 生成缩略图要解码原图，必须限并发，否则长历史会同时解码一大批。
+        assert.match(source, /const THUMBNAIL_JOB_CONCURRENCY = 4;/);
+        assert.match(source, /activeThumbnailJobsRef\.current < THUMBNAIL_JOB_CONCURRENCY/);
     });
 });

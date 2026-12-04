@@ -81,6 +81,7 @@ import {
 } from '@/lib/history-metadata';
 import { useI18n } from '@/lib/i18n';
 import { MAX_PROMPT_LENGTH } from '@/lib/image-request-limits';
+import { getImageThumbnail, putImageThumbnail } from '@/lib/image-thumbnail-cache';
 import {
     IMAGE_UPSTREAM_FORM_SERVER_DEFAULT,
     appendImageUpstreamOverrideFields,
@@ -348,7 +349,11 @@ function readStoredDeletePreference(): boolean {
  * 删掉 IndexedDB 里没有任何历史记录引用的图片，释放配额。
  * 历史记录被字节预算裁剪后，这些图片不会被自动回收。
  */
-async function pruneOrphanedIndexedDbImages(historyPayload: string, blobUrlCache: Map<string, string>): Promise<void> {
+async function pruneOrphanedIndexedDbImages(
+    historyPayload: string,
+    blobUrlCache: Map<string, string>,
+    thumbnailUrlCache: Map<string, string> = new Map()
+): Promise<void> {
     const referenced = new Set<string>();
     try {
         const entries = JSON.parse(historyPayload) as Array<{ images?: Array<{ filename?: unknown }> }>;
@@ -366,10 +371,15 @@ async function pruneOrphanedIndexedDbImages(historyPayload: string, blobUrlCache
         const orphans = filenames.filter((filename) => !referenced.has(filename));
         if (orphans.length === 0) return;
         await db.images.bulkDelete(orphans);
+        // 缩略图是图片的派生物，图没了缩略图也不能留，否则缓存只涨不清。
+        await db.thumbnails.bulkDelete(orphans).catch(() => {});
         for (const filename of orphans) {
             const url = blobUrlCache.get(filename);
             if (url) URL.revokeObjectURL(url);
             blobUrlCache.delete(filename);
+            const thumbnailUrl = thumbnailUrlCache.get(filename);
+            if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
+            thumbnailUrlCache.delete(filename);
         }
     } catch (error) {
         console.error('清理 IndexedDB 中的孤儿图片失败：', error);
@@ -380,6 +390,8 @@ async function pruneOrphanedIndexedDbImages(historyPayload: string, blobUrlCache
  * 跨标签页的「正在生成」标记。别的标签页可能刚把图写进 IndexedDB、
  * 还没来得及写历史，此时的孤儿回收会把这张已付费的图删掉。
  */
+const THUMBNAIL_JOB_CONCURRENCY = 4;
+
 const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';
 const GENERATION_ACTIVITY_TTL_MS = 10 * 60 * 1000;
 
@@ -1434,6 +1446,64 @@ export default function HomePage() {
 
         return undefined;
     }, []);
+    // 历史卡片只有 150px，用原图（1536x1024）要解码 6MB 一张。
+    // 这里按需生成并缓存 320px 缩略图，之后一直复用。
+    const thumbnailUrlCacheRef = React.useRef<Map<string, string>>(new Map());
+    const pendingThumbnailLoadsRef = React.useRef(new Set<string>());
+    const missingThumbnailRef = React.useRef(new Set<string>());
+    // 生成缩略图要先解码原图。历史一长，几十上百张同时解码反而把内存打爆，
+    // 所以排进队列，最多同时跑 THUMBNAIL_JOB_CONCURRENCY 个。
+    const thumbnailJobsRef = React.useRef<Array<() => Promise<void>>>([]);
+    const activeThumbnailJobsRef = React.useRef(0);
+    const runThumbnailJobs = React.useCallback(() => {
+        while (activeThumbnailJobsRef.current < THUMBNAIL_JOB_CONCURRENCY && thumbnailJobsRef.current.length > 0) {
+            const job = thumbnailJobsRef.current.shift();
+            if (!job) return;
+            activeThumbnailJobsRef.current += 1;
+            void job().finally(() => {
+                activeThumbnailJobsRef.current -= 1;
+                runThumbnailJobs();
+            });
+        }
+    }, []);
+
+    const getImageThumbnailSrc = React.useCallback(
+        (filename: string): string | undefined => {
+            const cached = thumbnailUrlCacheRef.current.get(filename);
+            if (cached) return cached;
+            if (pendingThumbnailLoadsRef.current.has(filename) || missingThumbnailRef.current.has(filename)) {
+                return undefined;
+            }
+            pendingThumbnailLoadsRef.current.add(filename);
+            thumbnailJobsRef.current.push(async () => {
+                let thumbnail: Blob | undefined;
+                try {
+                    const stored = await getImageThumbnail(filename);
+                    thumbnail = stored?.blob;
+                    if (!thumbnail) {
+                        const record = await db.images.get(filename);
+                        if (!record?.blob) {
+                            missingThumbnailRef.current.add(filename);
+                            return;
+                        }
+                        thumbnail = (await putImageThumbnail({ filename, blob: record.blob })).blob;
+                    }
+                } catch {
+                    // 生成失败（解码不了等）就退回原图，别让卡片变空。
+                    missingThumbnailRef.current.add(filename);
+                    return;
+                } finally {
+                    pendingThumbnailLoadsRef.current.delete(filename);
+                }
+                thumbnailUrlCacheRef.current.set(filename, URL.createObjectURL(thumbnail));
+                bumpBlobUrlVersion((current) => current + 1);
+            });
+            runThumbnailJobs();
+            return undefined;
+        },
+        [runThumbnailJobs]
+    );
+
     const historyCompareImage = React.useMemo(
         () =>
             resolveHistoryCompareImage({
@@ -1446,9 +1516,12 @@ export default function HomePage() {
 
     React.useEffect(() => {
         const cache = blobUrlCacheRef.current;
+        const thumbnailCache = thumbnailUrlCacheRef.current;
         return () => {
             cache.forEach((url) => URL.revokeObjectURL(url));
             cache.clear();
+            thumbnailCache.forEach((url) => URL.revokeObjectURL(url));
+            thumbnailCache.clear();
         };
     }, []);
 
@@ -1838,7 +1911,7 @@ export default function HomePage() {
         // 那些图还占着配额，最后表现为「本地存储已满」。生成过程中不清理，
         // 避免把刚写入、还没进历史的图删掉。
         if (effectiveStorageModeClient !== 'indexeddb' || isLoading || isOtherTabGenerating()) return;
-        void pruneOrphanedIndexedDbImages(payload, blobUrlCacheRef.current);
+        void pruneOrphanedIndexedDbImages(payload, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
     }, [history, isLoading]);
 
     React.useEffect(() => {
@@ -3690,8 +3763,11 @@ export default function HomePage() {
             try {
                 if (effectiveStorageModeClient === 'indexeddb') {
                     await db.images.clear();
+                    await db.thumbnails.clear().catch(() => {});
                     blobUrlCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
                     blobUrlCacheRef.current.clear();
+                    thumbnailUrlCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
+                    thumbnailUrlCacheRef.current.clear();
                 }
                 localStorage.removeItem('openaiImageHistory');
                 scheduleResultFeedbackDeleteTargets(feedbackDeleteTargets);
@@ -4028,10 +4104,18 @@ export default function HomePage() {
             try {
                 if (storageModeUsed === 'indexeddb') {
                     await db.images.where('filename').anyOf(filenamesToDelete).delete();
+                    await db.thumbnails
+                        .where('filename')
+                        .anyOf(filenamesToDelete)
+                        .delete()
+                        .catch(() => {});
                     filenamesToDelete.forEach((fn) => {
                         const url = blobUrlCacheRef.current.get(fn);
                         if (url) URL.revokeObjectURL(url);
                         blobUrlCacheRef.current.delete(fn);
+                        const thumbnailUrl = thumbnailUrlCacheRef.current.get(fn);
+                        if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
+                        thumbnailUrlCacheRef.current.delete(fn);
                     });
                 } else if (storageModeUsed === 'fs') {
                     const apiPayload: { filenames: string[]; passwordHash?: string } = {
@@ -4685,7 +4769,7 @@ export default function HomePage() {
                                     onDeleteInspiration={handleDeleteInspiration}
                                     onDownloadHistoryItem={handleDownloadHistoryItem}
                                     onClearHistory={handleClearHistory}
-                                    getImageSrc={getImageSrc}
+                                    getImageSrc={getImageThumbnailSrc}
                                     onDeleteItemRequest={handleRequestDeleteItem}
                                     itemPendingDeleteConfirmation={itemToDeleteConfirm}
                                     onConfirmDeletion={handleConfirmDeletion}
