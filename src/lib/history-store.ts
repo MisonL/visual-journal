@@ -53,18 +53,25 @@ export async function migrateLegacyHistory(
     return migrated;
 }
 
-/** Dexie 实现：整个数组替换，条目量级在几百条，够快也不会有中间态。 */
-export function createDexieHistoryBackend(table: {
-    toArray(): Promise<HistoryMetadata[]>;
-    clear(): Promise<void>;
-    bulkPut(items: HistoryMetadata[]): Promise<unknown>;
-}): HistoryStorageBackend {
+/**
+ * Dexie 实现。替换必须跑在事务里：clear 和 bulkPut 分两次提交的话，
+ * 中间配额失败过一次，历史就被清空却写不回去。
+ */
+export function createDexieHistoryBackend(
+    table: {
+        toArray(): Promise<HistoryMetadata[]>;
+        clear(): Promise<void>;
+        bulkPut(items: HistoryMetadata[]): Promise<unknown>;
+    },
+    runInTransaction: <T>(body: () => Promise<T>) => Promise<T>
+): HistoryStorageBackend {
     return {
         readAll: () => table.toArray(),
-        replaceAll: async (entries) => {
-            await table.clear();
-            if (entries.length > 0) await table.bulkPut(entries);
-        },
-        clear: () => table.clear()
+        replaceAll: (entries) =>
+            runInTransaction(async () => {
+                await table.clear();
+                if (entries.length > 0) await table.bulkPut(entries);
+            }),
+        clear: () => runInTransaction(() => table.clear())
     };
 }

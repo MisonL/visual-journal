@@ -575,7 +575,10 @@ describe('page state regressions', () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
         // localStorage 的 2MB 预算会把旧记录连同图片一起丢掉，历史改放 IndexedDB。
-        assert.match(source, /createDexieHistoryBackend\(db\.history\)/);
+        assert.match(
+            source,
+            /createDexieHistoryBackend\(\s*db\.history,\s*\(body\) => db\.transaction\('rw', db\.history, body\)\s*\)/
+        );
         assert.match(source, /await saveStoredHistory\(historyBackend, history\);/);
         assert.match(source, /await clearStoredHistory\(historyBackend\);/);
         assert.doesNotMatch(source, /localStorage\.setItem\('openaiImageHistory'/, '不该再往 localStorage 写历史');
@@ -618,5 +621,29 @@ describe('page state regressions', () => {
         assert.match(source, /historyTrimNotice !== null \?/);
         assert.match(source, /t\('history\.overflowNotice', \{ count: historyTrimNotice \}\)/);
         assert.match(source, /onClick=\{\(\) => setHistoryTrimNotice\(null\)\}/);
+    });
+
+    it('pauses persistence and cleanup when history cannot be read', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 读历史失败绝不能被当成「历史是空的」：那样孤儿回收会删光 IndexedDB 里的图。
+        assert.doesNotMatch(
+            source,
+            /console\.error\('从 IndexedDB 加载历史记录失败[\s\S]{0,60}return \[\];/,
+            'readStoredHistory 不能吞掉异常返回空数组'
+        );
+        assert.match(source, /setError\(createErrorNotice\(t\('error\.historyLoadFailed'\)\)\);\s*return;/);
+        // 首次加载失败时不许把「已加载」置真，否则后续的落盘和清理会拿空历史开工。
+        assert.match(source, /setError\(createErrorNotice\(t\('error\.historyLoadFailed'\)\)\);/);
+        assert.ok(
+            source.indexOf('setHistory(initialHistory);') < source.indexOf('hasLoadedStoredHistoryRef.current = true;'),
+            '只有读成功之后才能把 hasLoadedStoredHistoryRef 置真'
+        );
+        assert.ok(
+            source.indexOf('return;') < source.indexOf('setHistory(initialHistory);'),
+            '读失败要在这段 effect 里提前 return'
+        );
+        // 跨标签页同步失败要保留内存里的历史，别用一次失败的读覆盖掉它。
+        assert.match(source, /console\.error\('同步其他标签页的历史记录失败：', e\);/);
     });
 });

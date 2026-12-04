@@ -276,26 +276,24 @@ function readLegacyLocalStorageHistory(): HistoryMetadata[] | null {
 }
 
 const HISTORY_SYNC_CHANNEL = 'visual-journal-history';
-const historyBackend = createDexieHistoryBackend(db.history);
+const historyBackend = createDexieHistoryBackend(db.history, (body) => db.transaction('rw', db.history, body));
 
 /**
  * 历史以 IndexedDB 为准。localStorage 只作为旧版本的迁移来源，
  * 迁移成功后立刻删掉旧 key，避免下次启动又拿旧快照覆盖新数据。
+ *
+ * 读失败一定要抛出去：调用方把「读失败」当成「历史是空的」，
+ * 后续孤儿回收就会把 IndexedDB 里所有的图全删掉。
  */
 async function readStoredHistory(): Promise<HistoryMetadata[]> {
     if (typeof window === 'undefined') return [];
-    try {
-        const stored = await loadStoredHistory(historyBackend);
-        const migrated = await migrateLegacyHistory(historyBackend, readLegacyLocalStorageHistory());
-        if (migrated) {
-            window.localStorage.removeItem('openaiImageHistory');
-            return migrated;
-        }
-        return stored;
-    } catch (e) {
-        console.error('从 IndexedDB 加载历史记录失败：', e);
-        return [];
+    const stored = await loadStoredHistory(historyBackend);
+    const migrated = await migrateLegacyHistory(historyBackend, readLegacyLocalStorageHistory());
+    if (migrated) {
+        window.localStorage.removeItem('openaiImageHistory');
+        return migrated;
     }
+    return stored;
 }
 
 function normalizeStoredApiSettings(settings: Partial<ApiSettings>): StoredApiSettingsReadResult {
@@ -1554,7 +1552,15 @@ export default function HomePage() {
 
     React.useEffect(() => {
         void (async () => {
-            const initialHistory = await readStoredHistory();
+            let initialHistory: HistoryMetadata[];
+            try {
+                initialHistory = await readStoredHistory();
+            } catch (e) {
+                // 读不出历史就停在这里：不落盘、不广播、不做孤儿回收。
+                console.error('加载历史记录失败：', e);
+                setError(createErrorNotice(t('error.historyLoadFailed')));
+                return;
+            }
             setHistory(initialHistory);
             historySyncRef.current = { payload: JSON.stringify(initialHistory), source: 'remote' };
             const storedInspirations = readStoredInspirations();
@@ -1566,7 +1572,7 @@ export default function HomePage() {
             }
             hasLoadedStoredHistoryRef.current = true;
         })();
-    }, []);
+    }, [createErrorNotice, t]);
 
     React.useEffect(() => {
         editSourceImagePreviewUrlsRef.current = editSourceImagePreviewUrls;
@@ -1915,9 +1921,14 @@ export default function HomePage() {
         channel.onmessage = () => {
             if (!hasLoadedStoredHistoryRef.current) return;
             void (async () => {
-                const nextHistory = await readStoredHistory();
-                historySyncRef.current = { payload: JSON.stringify(nextHistory), source: 'remote' };
-                setHistory(nextHistory);
+                try {
+                    const nextHistory = await readStoredHistory();
+                    historySyncRef.current = { payload: JSON.stringify(nextHistory), source: 'remote' };
+                    setHistory(nextHistory);
+                } catch (e) {
+                    // 同步失败就保留当前内存里的历史，别用一次失败的读覆盖掉它。
+                    console.error('同步其他标签页的历史记录失败：', e);
+                }
             })();
         };
         return () => channel.close();

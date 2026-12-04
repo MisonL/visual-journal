@@ -599,6 +599,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.apiFailed': 'API 请求失败，状态码 {status}',
         'error.imageMissingBase64': '图片 {filename} 在 IndexedDB 模式下缺少 base64 数据。',
         'error.apiOmittedPaths': 'API 响应缺少一个或多个图片路径。',
+        'error.historyLoadFailed': '历史记录读取失败，已停止保存与清理，请刷新页面重试；你的图片和记录都还在。',
         'error.storageFull':
             '本地存储空间已满，本次生成的图片只在当前页面可用。请清理历史记录后再生成，否则刷新页面后图片会丢失。',
         'history.overflowTitle': '历史记录超出本地容量',
@@ -1278,6 +1279,8 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.apiFailed': 'API request failed with status {status}',
         'error.imageMissingBase64': 'Image {filename} missing base64 data in IndexedDB mode.',
         'error.apiOmittedPaths': 'API response omitted one or more image paths.',
+        'error.historyLoadFailed':
+            'History could not be read, so saving and cleanup are paused. Reload the page to try again - nothing was deleted.',
         'error.storageFull':
             'Local storage is full, so this batch only exists on this page. Clear some history before generating again, or the images disappear on refresh.',
         'history.overflowTitle': 'History exceeded local capacity',

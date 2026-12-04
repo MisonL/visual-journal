@@ -1,6 +1,7 @@
 import type { HistoryMetadata } from './history-metadata';
 import {
     clearStoredHistory,
+    createDexieHistoryBackend,
     loadStoredHistory,
     migrateLegacyHistory,
     saveStoredHistory,
@@ -154,5 +155,60 @@ describe('history store', () => {
         // 40 x 60KB 已经超过原来 localStorage 的 2MB 预算，迁移后必须一条不少。
         assert.equal(loaded.length, 40);
         assert.ok(JSON.stringify(loaded).length > 2_000_000);
+    });
+
+    it('lets read failures surface instead of pretending the history is empty', async () => {
+        const failing = createBackend([createEntry('keep-me', 1000)]);
+        failing.readAll = async () => {
+            throw new Error('indexeddb unavailable');
+        };
+
+        // 把读失败当成「没有历史」，孤儿回收就会把用户所有的图删掉。
+        await assert.rejects(() => loadStoredHistory(failing), /indexeddb unavailable/);
+        await assert.rejects(
+            () => migrateLegacyHistory(failing, [createEntry('legacy', 1000)]),
+            /indexeddb unavailable/
+        );
+    });
+
+    it('writes every row inside one transaction so a half-done save cannot empty the table', async () => {
+        const calls: string[] = [];
+        let insideTransaction = false;
+        const table = {
+            toArray: async () => [],
+            clear: async () => {
+                calls.push(`clear:${insideTransaction}`);
+            },
+            bulkPut: async (items: HistoryMetadata[]) => {
+                calls.push(`put:${insideTransaction}:${items.length}`);
+            }
+        };
+        const backend = createDexieHistoryBackend(table, async (body) => {
+            insideTransaction = true;
+            try {
+                return await body();
+            } finally {
+                insideTransaction = false;
+            }
+        });
+
+        await backend.replaceAll([createEntry('a', 1), createEntry('b', 2)]);
+        await backend.clear();
+
+        // clear 和写回必须在同一个事务里，否则配额失败一次历史就全没了。
+        assert.deepEqual(calls, ['clear:true', 'put:true:2', 'clear:true']);
+    });
+
+    it('surfaces a failed transaction instead of reporting success', async () => {
+        const table = {
+            toArray: async () => [],
+            clear: async () => {},
+            bulkPut: async () => {
+                throw new Error('quota exceeded');
+            }
+        };
+        const backend = createDexieHistoryBackend(table, async (body) => body());
+
+        await assert.rejects(() => backend.replaceAll([createEntry('a', 1)]), /quota exceeded/);
     });
 });
