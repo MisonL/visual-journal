@@ -533,9 +533,10 @@ describe('page state regressions', () => {
         // 最后会变成「本地存储已满」。裁剪后要顺手回收。
         assert.match(source, /async function pruneOrphanedIndexedDbImages\(/);
         assert.match(source, /await db\.images\.bulkDelete\(orphans\);/);
+        // 回收只在写成功之后做，条件收在成功分支里。
         assert.match(
             source,
-            /if \(effectiveStorageModeClient !== 'indexeddb' \|\| isLoading \|\| isOtherTabGenerating\(\)\) return;/
+            /effectiveStorageModeClient === 'indexeddb' &&\s*!isLoading &&\s*!isOtherTabGenerating\(\)/
         );
         // 历史已经在内存里了，直接按条目算引用，不用再序列化一遍大 JSON。
         assert.match(
@@ -543,7 +544,7 @@ describe('page state regressions', () => {
             /void pruneOrphanedIndexedDbImages\(history, blobUrlCacheRef\.current, thumbnailUrlCacheRef\.current\);/
         );
         // 生成过程中不能清理：刚写入的图还没进历史。
-        assert.match(source, /\}, \[history, isLoading\]\);/);
+        assert.match(source, /\}, \[history, isLoading,/);
     });
 
     it('syncs history across tabs instead of overwriting it with a stale copy', async () => {
@@ -571,7 +572,7 @@ describe('page state regressions', () => {
         assert.match(source, /const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';/);
         assert.match(source, /markGenerationActivity\(true\);/);
         assert.match(source, /markGenerationActivity\(false\);/);
-        assert.match(source, /isLoading \|\| isOtherTabGenerating\(\)\) return;/);
+        assert.match(source, /!isLoading &&\s*!isOtherTabGenerating\(\)/);
     });
 
     it('keeps history in IndexedDB and only uses localStorage to migrate old data', async () => {
@@ -662,5 +663,19 @@ describe('page state regressions', () => {
         // 底部操作条和抽屉都要吃这个变量，否则改了也算白改。
         assert.match(source, /fixed right-0 bottom-\[var\(--keyboard-inset,0px\)\] left-0/);
         assert.match(source, /fixed inset-x-0 top-4 bottom-\[var\(--keyboard-inset,0px\)\]/);
+    });
+
+    it('tells the user when the history record never reached storage', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 写失败时这次生成不会留在历史里，刷新后条目消失、图片还会被当孤儿清掉。
+        assert.match(source, /historyPersistFailedRef\.current = true;/);
+        assert.match(source, /setError\(createErrorNotice\(t\('error\.historySaveFailed'\)\)\);/);
+        // 写失败就不能再按内存里的历史去回收图片。
+        const pruneIndex = source.indexOf('void pruneOrphanedIndexedDbImages(');
+        const catchIndex = source.indexOf("console.error('保存历史记录到 IndexedDB 失败：'");
+        assert.ok(pruneIndex > 0 && catchIndex > 0);
+        assert.ok(pruneIndex < catchIndex, '回收要写在成功分支里，失败分支只管报错');
+        assert.match(source, /if \(\s*!cancelled &&\s*effectiveStorageModeClient === 'indexeddb'/);
     });
 });

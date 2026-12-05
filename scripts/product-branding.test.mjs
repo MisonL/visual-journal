@@ -48,7 +48,7 @@ describe('product branding', () => {
 
         assert.match(translations, /'password\.entryDescription': '请输入访问码以使用图像手记服务。'/);
         assert.match(translations, /'password\.entryDescription': 'Enter the access code to use Visual Journal.'/);
-        assert.match(page, /link\.download = `visual-journal-history-\$\{item\.timestamp\}\.zip`;/);
+        assert.match(page, /saveBlob\(zipBlob, `visual-journal-history-\$\{item\.timestamp\}\.zip`\)/);
     });
 
     it('uses Visual Journal identifiers for automated Space maintenance', () => {

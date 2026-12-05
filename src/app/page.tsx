@@ -115,6 +115,7 @@ import { DEFAULT_MODEL_OPTIONS, resolveModelDirectoryOptions } from '@/lib/model
 import { hasPreservedDisplayedAuthError, isPagePasswordAuthErrorCode } from '@/lib/page-password-auth';
 import { resolveResultActionState } from '@/lib/result-action-state';
 import { resolveRuntimeHealthStatus, type RuntimeHealthStatus } from '@/lib/runtime-health-status';
+import { saveBlob } from '@/lib/save-blob';
 import { sha256Hex } from '@/lib/sha256';
 import { createImageShareFromBlob } from '@/lib/share-client';
 import {
@@ -720,6 +721,8 @@ export default function HomePage() {
     // 记录最后一次落盘/接收到的历史，用来判断这次变化是不是别的标签页写的，
     // 否则两个标签页会互相广播、互相覆盖，来回打成死循环。
     const historySyncRef = React.useRef<{ payload: string; source: 'local' | 'remote' } | null>(null);
+    // 历史没写进库里的时候要挡住孤儿回收，否则会删掉这次的图。
+    const historyPersistFailedRef = React.useRef(false);
     const hasProcessedQueuedResultFeedbackDeletesRef = React.useRef(false);
     const hasProcessedQueuedResultFeedbackSyncsRef = React.useRef(false);
     const scheduledResultFeedbackSyncKeysRef = React.useRef<Set<string>>(new Set());
@@ -1966,23 +1969,33 @@ export default function HomePage() {
         // 别的标签页刚同步过来的一模一样的内容不必再写一遍，也不能再广播一次。
         if (historySyncRef.current?.payload === payload) return;
         historySyncRef.current = { payload, source: 'local' };
+        let cancelled = false;
         void (async () => {
             try {
                 await saveStoredHistory(historyBackend, history);
+                historyPersistFailedRef.current = false;
                 if (typeof BroadcastChannel !== 'undefined') {
                     const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
                     channel.postMessage({ type: 'history-changed' });
                     channel.close();
                 }
+                // 写成功了才回收：写失败说明这次的记录没落盘，
+                // 依据它去删图片会连用户还没看到的作品一起删掉。
+                if (!cancelled && effectiveStorageModeClient === 'indexeddb' && !isLoading && !isOtherTabGenerating()) {
+                    void pruneOrphanedIndexedDbImages(history, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
+                }
             } catch (e) {
+                // 写失败等于这次生成不会被记住：刷新后条目消失，图片随后按孤儿清掉。
+                // 必须让用户看见，否则就是静默丢作品。
                 console.error('保存历史记录到 IndexedDB 失败：', e);
+                historyPersistFailedRef.current = true;
+                if (!cancelled) setError(createErrorNotice(t('error.historySaveFailed')));
             }
         })();
-        // 图片不会跟着历史一起被裁剪：历史条目没了的图还占着配额。
-        // 生成过程中不清理，避免把刚写入、还没进历史的图删掉。
-        if (effectiveStorageModeClient !== 'indexeddb' || isLoading || isOtherTabGenerating()) return;
-        void pruneOrphanedIndexedDbImages(history, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
-    }, [history, isLoading]);
+        return () => {
+            cancelled = true;
+        };
+    }, [history, isLoading, createErrorNotice, t]);
 
     React.useEffect(() => {
         if (!hasLoadedStoredHistoryRef.current) return;
@@ -3911,14 +3924,12 @@ export default function HomePage() {
         async (filename: string, storageMode?: HistoryMetadata['storageModeUsed']) => {
             try {
                 const blob = await resolveImageBlob(filename, storageMode);
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = filename;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                window.setTimeout(() => URL.revokeObjectURL(url), 150);
+                // 内置 WebView 不认 <a download>，先走分享面板，失败再退回下载。
+                const saved = await saveBlob(blob, filename);
+                if (saved === 'failed') {
+                    setError(createErrorNotice(t('error.downloadUnsupported')));
+                    return;
+                }
             } catch (error) {
                 setError(
                     createErrorNotice(
@@ -3942,14 +3953,11 @@ export default function HomePage() {
                     }))
                 );
                 const zipBlob = await createZipBlob(files);
-                const url = URL.createObjectURL(zipBlob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = `visual-journal-history-${item.timestamp}.zip`;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                window.setTimeout(() => URL.revokeObjectURL(url), 150);
+                const saved = await saveBlob(zipBlob, `visual-journal-history-${item.timestamp}.zip`);
+                if (saved === 'failed') {
+                    setError(createErrorNotice(t('error.downloadUnsupported')));
+                    return;
+                }
             } catch (error) {
                 setError(
                     createErrorNotice(error instanceof ApiRequestError ? error.message : t('error.downloadHistory'))
