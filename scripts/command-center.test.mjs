@@ -639,10 +639,12 @@ exit 1
                 PATH: `${fakeBinDirectory}${path.delimiter}${process.env.PATH || ''}`,
                 DEPLOY_LOCAL_DOCKER_CALL_LOG: dockerCallLog
             };
-            const blocked = await runNodeCommandAsync([deployLocalScriptPath, '--skip-probe'], {
-                cwd: temporaryDirectory,
-                env: baseEnv
-            });
+            const blocked =
+                await // 这条用例盯的是自动清理确认这道闸，部署前的依赖体检由 deploy-preflight 自己的用例覆盖。
+                runNodeCommandAsync([deployLocalScriptPath, '--skip-probe', '--skip-preflight'], {
+                    cwd: temporaryDirectory,
+                    env: baseEnv
+                });
 
             assert.equal(blocked.status, 1);
             assert.match(blocked.stdout, /--allow-image-auto-cleanup/);

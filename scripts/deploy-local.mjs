@@ -7,6 +7,7 @@ import {
     printJson,
     runCommand
 } from './command-center-utils.mjs';
+import { assertDeployPreflight } from './deploy-preflight.mjs';
 import { parseEnvContent } from './env-summary.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -139,9 +140,16 @@ export function assertDeploymentImageIdentity(identity, deployment) {
 function parseArgs(argv) {
     const unknown = argv.find(
         (arg) =>
-            !['--help', '-h', '--memory', '--postgres', '--tun', '--skip-probe', '--allow-image-auto-cleanup'].includes(
-                arg
-            )
+            ![
+                '--help',
+                '-h',
+                '--memory',
+                '--postgres',
+                '--tun',
+                '--skip-probe',
+                '--skip-preflight',
+                '--allow-image-auto-cleanup'
+            ].includes(arg)
     );
     if (unknown) throw new Error(`Unknown option: ${unknown}`);
     const options = {
@@ -150,6 +158,7 @@ function parseArgs(argv) {
         postgres: argv.includes('--postgres'),
         tun: argv.includes('--tun'),
         skipProbe: argv.includes('--skip-probe'),
+        skipPreflight: argv.includes('--skip-preflight'),
         allowImageAutoCleanup: argv.includes('--allow-image-auto-cleanup')
     };
     assertSingleDeploymentMode(options);
@@ -170,6 +179,9 @@ Options:
   --allow-image-auto-cleanup
                  Confirm that the configured WebUI automatic image cleanup may run after deployment.
   --skip-probe   Rebuild and start the container without HTTP endpoint probes.
+  --skip-preflight
+                 Skip the local dependency/install-script checks. Only for callers that
+                 already ran them, such as tests that drive this CLI with stubbed binaries.
   --help         Show this help.`);
 }
 
@@ -315,6 +327,8 @@ async function main() {
     }
 
     assertComposeImageAutoCleanupDeploymentAllowed(options);
+    // 依赖与安装脚本的约束在 Dockerfile 里要等构建镜像时才报，先在这里快速失败。
+    if (!options.skipPreflight) assertDeployPreflight();
     const deployment = readCleanGitRevision();
     const docker = runCommand('docker', buildDockerComposeArgs(options), {
         env: buildDockerComposeEnv(process.env, deployment),

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { fetchJsonWithTimeout, parseJsonPayload, runCommandStrict } from './command-center-utils.mjs';
+import { assertDeployPreflight } from './deploy-preflight.mjs';
 import { assertKnownOptions, HF_SPACE_ID, HF_SPACE_URL, isMainModule } from './hf-space-doctor-utils.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -417,6 +418,9 @@ async function verifyPublicEndpoints() {
 async function deploy() {
     assertCleanGitWorktree();
     runText('hf', ['auth', 'whoami']);
+    // 先把本地就能查的问题查掉：镜像里的同类检查要等 API 构建完才报，
+    // 那时 Space 已经指向新提交并卡在 BUILD_ERROR 上了。
+    assertDeployPreflight();
     const localSha = runText('git', ['rev-parse', 'HEAD']);
     const repoSlug = readRepositorySlug();
     const deployMarker = buildDeployMarker(localSha);
