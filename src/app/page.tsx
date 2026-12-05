@@ -140,6 +140,7 @@ import {
 import { getStreamingStatusLabel } from '@/lib/streaming-status-label';
 import type { ActualCostDetails } from '@/lib/upstream-cost/resolve';
 import { cn } from '@/lib/utils';
+import { applyKeyboardInset, computeKeyboardInset } from '@/lib/visual-viewport';
 import {
     mergeWebuiImageRetentionResults,
     readWebuiImageFileOperationResults,
@@ -1915,6 +1916,31 @@ export default function HomePage() {
 
     // 多标签页：别的标签页写了历史就同步过来。否则这边下一次保存会拿旧快照
     // 覆盖过去，把对方刚生成、刚删除的记录整个抹掉。
+    // 软键盘弹起时把底部操作条和移动端抽屉抬到键盘上方。
+    // 不这么做，iOS 上键盘会直接盖住输入框和「生成图像」按钮。
+    React.useEffect(() => {
+        const visualViewport = window.visualViewport;
+        if (!visualViewport) return;
+        const sync = () => {
+            applyKeyboardInset(
+                document.documentElement,
+                computeKeyboardInset({
+                    layoutHeight: window.innerHeight,
+                    viewportHeight: visualViewport.height,
+                    viewportOffsetTop: visualViewport.offsetTop
+                })
+            );
+        };
+        sync();
+        visualViewport.addEventListener('resize', sync);
+        visualViewport.addEventListener('scroll', sync);
+        return () => {
+            visualViewport.removeEventListener('resize', sync);
+            visualViewport.removeEventListener('scroll', sync);
+            applyKeyboardInset(document.documentElement, 0);
+        };
+    }, []);
+
     React.useEffect(() => {
         if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
         const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
@@ -4522,7 +4548,7 @@ export default function HomePage() {
                                 onKeyDown={handleMobileCreationDrawerKeyDown}
                                 className={`order-2 lg:static lg:order-1 lg:block lg:overflow-visible lg:p-0 lg:shadow-none xl:min-h-0 xl:overflow-hidden ${
                                     isMobileCreationDrawerOpen
-                                        ? 'border-border bg-card fixed inset-x-0 top-4 bottom-0 z-50 flex min-h-0 flex-col overflow-hidden rounded-t-lg border-t px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-16px_36px_rgba(15,23,42,0.16)] lg:max-h-none lg:rounded-none'
+                                        ? 'border-border bg-card fixed inset-x-0 top-4 bottom-[var(--keyboard-inset,0px)] z-50 flex min-h-0 flex-col overflow-hidden rounded-t-lg border-t px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-16px_36px_rgba(15,23,42,0.16)] lg:max-h-none lg:rounded-none'
                                         : 'hidden min-h-[620px]'
                                 }`}>
                                 {isMobileCreationDrawerOpen && (
@@ -4869,7 +4895,7 @@ export default function HomePage() {
                         </div>
                     </div>
                     {!isMobileCreationDrawerOpen && (
-                        <div className='bg-background border-border fixed right-0 bottom-0 left-0 z-40 min-h-[var(--mobile-action-dock-height)] border-t px-3 pt-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-12px_30px_rgba(15,23,42,0.1)] lg:hidden'>
+                        <div className='bg-background border-border fixed right-0 bottom-[var(--keyboard-inset,0px)] left-0 z-40 min-h-[var(--mobile-action-dock-height)] border-t px-3 pt-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-12px_30px_rgba(15,23,42,0.1)] lg:hidden'>
                             <div
                                 className='mx-auto mb-2 flex h-3 w-24 touch-none items-center justify-center rounded-full select-none'
                                 onPointerDown={beginMobileCreationDrawerGesture}

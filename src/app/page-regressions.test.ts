@@ -265,7 +265,10 @@ describe('page state regressions', () => {
         // 所以按内容收紧到 6rem(96px)。这是有意改的布局数值。
         assert.match(source, /\[--mobile-action-dock-height:6rem\]/);
         assert.match(source, /pb-\[calc\(var\(--mobile-action-dock-height\)\+env\(safe-area-inset-bottom\)\)\]/);
-        assert.match(source, /fixed inset-x-0 top-4 bottom-0 z-50 flex min-h-0 flex-col overflow-hidden/);
+        assert.match(
+            source,
+            /fixed inset-x-0 top-4 bottom-\[var\(--keyboard-inset,0px\)\] z-50 flex min-h-0 flex-col overflow-hidden/
+        );
         assert.match(source, /lg:overflow-visible/);
         assert.match(source, /pb-\[calc\(1rem\+env\(safe-area-inset-bottom\)\)\]/);
         assert.doesNotMatch(
@@ -277,7 +280,7 @@ describe('page state regressions', () => {
         assert.match(source, /min-h-\[var\(--mobile-action-dock-height\)\]/);
         assert.match(
             source,
-            /\{!isMobileCreationDrawerOpen && \(\s*<div className='bg-background border-border fixed right-0 bottom-0 left-0 z-40/
+            /\{!isMobileCreationDrawerOpen && \(\s*<div className='bg-background border-border fixed right-0 bottom-\[var\(--keyboard-inset,0px\)\] left-0 z-40/
         );
         assert.match(source, /mobile-drawer-form-slot flex min-h-0 w-full flex-1 flex-col lg:h-full/);
         assert.match(source, /mobile-drawer-form-slot/);
@@ -645,5 +648,19 @@ describe('page state regressions', () => {
         );
         // 跨标签页同步失败要保留内存里的历史，别用一次失败的读覆盖掉它。
         assert.match(source, /console\.error\('同步其他标签页的历史记录失败：', e\);/);
+    });
+
+    it('keeps the mobile dock above the on-screen keyboard', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // iOS 打开键盘时 window.innerHeight 不变，只有 visualViewport 缩小，
+        // 固定定位的底部操作条会被键盘盖住，输入框也跟着看不见。
+        assert.match(source, /const visualViewport = window\.visualViewport;/);
+        assert.match(source, /visualViewport\.addEventListener\('resize', sync\);/);
+        assert.match(source, /visualViewport\.addEventListener\('scroll', sync\);/);
+        assert.match(source, /applyKeyboardInset\(\s*document\.documentElement,/);
+        // 底部操作条和抽屉都要吃这个变量，否则改了也算白改。
+        assert.match(source, /fixed right-0 bottom-\[var\(--keyboard-inset,0px\)\] left-0/);
+        assert.match(source, /fixed inset-x-0 top-4 bottom-\[var\(--keyboard-inset,0px\)\]/);
     });
 });

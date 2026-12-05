@@ -12,6 +12,8 @@ export const metadata: Metadata = {
     }
 };
 
+export { viewport } from './viewport-config';
+
 export default async function RootLayout({
     children
 }: Readonly<{

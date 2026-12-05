@@ -157,6 +157,9 @@
     html {
         font-variant-numeric: tabular-nums;
         text-rendering: optimizeLegibility;
+        /* iOS 横屏会自动放大正文，钉住它免得字号忽大忽小。 */
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
     }
     h1,
     h2,
@@ -253,6 +256,13 @@
         .breathing-halo,
         .shimmer-sweep::after {
             animation: none;
+        }
+
+        /* 弹层用的是 tailwindcss-animate 的进入/退出动画，默认不看用户偏好。
+           缩放和淡出对前庭敏感的人不友好，这里统一关掉，只留即时显隐。 */
+        [class*='animate-in'],
+        [class*='animate-out'] {
+            animation: none !important;
         }
     }
 
