@@ -417,8 +417,10 @@ describe('assertMaskCompatibility', () => {
     });
 });
 
-function makePngFile(name: string, bytes: BlobPart = Buffer.from(PNG_BASE64, 'base64')): File {
-    return new File([bytes], name, { type: 'image/png' });
+function makePngFile(name: string, bytes: Buffer | Uint8Array | string = Buffer.from(PNG_BASE64, 'base64')): File {
+    // Buffer 在当前 @types/node 里是 Buffer<ArrayBufferLike>，不能直接当 BlobPart。
+    const part = typeof bytes === 'string' ? bytes : new Uint8Array(bytes);
+    return new File([part], name, { type: 'image/png' });
 }
 
 function makeRgbaPng(input: { width?: number; height?: number; alpha: number; corruptIdat?: boolean }): Buffer {

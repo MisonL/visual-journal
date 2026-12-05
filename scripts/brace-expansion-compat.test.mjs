@@ -23,13 +23,19 @@ test('brace expansion compatibility facade supports current ESM consumers', asyn
 });
 
 test('brace expansion compatibility facade supports installed minimatch consumer versions', () => {
-    const legacyMinimatch = require('minimatch');
     const sortImportsRequire = createRequire(require.resolve('@trivago/prettier-plugin-sort-imports/package.json'));
     const typeScriptEstreeRequire = createRequire(require.resolve('@typescript-eslint/typescript-estree/package.json'));
-    const sortImportsMinimatch = sortImportsRequire('minimatch');
-    const typeScriptEstreeMinimatch = typeScriptEstreeRequire('minimatch');
 
-    assert.equal(legacyMinimatch('src/image.ts', 'src/*.{ts,tsx}'), true);
-    assert.equal(sortImportsMinimatch.minimatch('src/image.ts', 'src/*.{ts,tsx}'), true);
-    assert.equal(typeScriptEstreeMinimatch.minimatch('src/image.ts', 'src/*.{ts,tsx}'), true);
+    // minimatch 3 直接把函数当默认导出，10 起改成 { minimatch } 对象。
+    // 这里两个形状都接受：断言的是花括号展开对已安装的消费者可用，
+    // 而不是锁死某个主版本的导出形状。
+    const matches = (moduleExport) => {
+        const matcher = typeof moduleExport === 'function' ? moduleExport : moduleExport.minimatch;
+        assert.equal(typeof matcher, 'function');
+        return matcher('src/image.ts', 'src/*.{ts,tsx}');
+    };
+
+    assert.equal(matches(require('minimatch')), true);
+    assert.equal(matches(sortImportsRequire('minimatch')), true);
+    assert.equal(matches(typeScriptEstreeRequire('minimatch')), true);
 });

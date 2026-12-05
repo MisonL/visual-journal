@@ -4536,9 +4536,12 @@ function agentEditRequest(
         }
         formData.append(key, value);
     }
-    formData.append('image_0', new File([imageBuffer], 'input.png', { type: 'image/png' }));
+    // Buffer 在当前 @types/node 里是 Buffer<ArrayBufferLike>，不能直接当 BlobPart；
+    // 复制成普通 Uint8Array 再交给 File。
+    const toBlobPart = (value: string | Buffer) => (typeof value === 'string' ? value : new Uint8Array(value));
+    formData.append('image_0', new File([toBlobPart(imageBuffer)], 'input.png', { type: 'image/png' }));
     if (fields.mask) {
-        formData.append('mask', new File([fields.mask], 'mask.png', { type: 'image/png' }));
+        formData.append('mask', new File([toBlobPart(fields.mask)], 'mask.png', { type: 'image/png' }));
     }
     return new Request('http://localhost/api/agent/images/edit', {
         method: 'POST',

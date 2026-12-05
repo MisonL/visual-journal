@@ -36,7 +36,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             }
             throw error;
         }
-        return new NextResponse(fileBuffer, {
+        // Buffer<ArrayBufferLike> 不能直接作为 BodyInit，复制成普通字节数组。
+        return new NextResponse(new Uint8Array(fileBuffer), {
             status: 200,
             headers: {
                 'Content-Type': artifact.mimeType,
