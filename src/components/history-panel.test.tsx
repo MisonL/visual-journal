@@ -1,4 +1,6 @@
 import {
+    HISTORY_INITIAL_VISIBLE_COUNT,
+    HISTORY_VISIBLE_STEP,
     HistoryPanel,
     resolveHistoryPanelTabSync,
     summarizeHistoryCosts,
@@ -995,5 +997,64 @@ describe('HistoryPanel recent history actions', () => {
 
         assert.match(html, /批量进度/);
         assert.match(html, /已完成 2\/3 条任务。/);
+    });
+});
+
+describe('HistoryPanel long history windowing', () => {
+    const retention = {
+        cleanupEnabled: false,
+        permanentlySavedFilenames: new Set<string>(),
+        onUpdatePermanentSave: async () => {}
+    };
+
+    function manyHistory(count: number): HistoryMetadata[] {
+        return Array.from({ length: count }, (_, index) => ({
+            ...historyItem,
+            id: `windowed-${index}`,
+            timestamp: Date.UTC(2026, 4, 31, 12, 0) + index * 1000,
+            images: [{ filename: `windowed-${index}.png` }]
+        }));
+    }
+
+    it('renders one window at a time instead of every stored entry', async () => {
+        const view = await renderInClientDom(historyPanelNode(manyHistory(100), retention));
+        try {
+            const cards = view.container.querySelectorAll('button[aria-label="下载批次"]');
+            // 整表渲染时 400 条会到 3.5 万 DOM 节点、首屏十几秒，所以先只给一屏。
+            assert.equal(cards.length, HISTORY_INITIAL_VISIBLE_COUNT);
+            const loadMore = [...view.container.querySelectorAll('button')].find((button) =>
+                (button.textContent || '').includes('显示更早的')
+            );
+            assert.ok(loadMore, 'missing load-earlier control');
+        } finally {
+            await view.cleanup();
+        }
+    });
+
+    it('reveals the next window when the user asks for earlier entries', async () => {
+        const view = await renderInClientDom(historyPanelNode(manyHistory(100), retention));
+        try {
+            const loadMore = [...view.container.querySelectorAll('button')].find((button) =>
+                (button.textContent || '').includes('显示更早的')
+            );
+            assert.ok(loadMore);
+            await view.click(loadMore);
+            const cards = view.container.querySelectorAll('button[aria-label="下载批次"]');
+            assert.equal(cards.length, HISTORY_INITIAL_VISIBLE_COUNT + HISTORY_VISIBLE_STEP);
+        } finally {
+            await view.cleanup();
+        }
+    });
+
+    it('hides the control once every entry is on screen', async () => {
+        const view = await renderInClientDom(historyPanelNode(manyHistory(3), retention));
+        try {
+            const loadMore = [...view.container.querySelectorAll('button')].find((button) =>
+                (button.textContent || '').includes('显示更早的')
+            );
+            assert.equal(loadMore, undefined);
+        } finally {
+            await view.cleanup();
+        }
     });
 });

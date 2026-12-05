@@ -508,6 +508,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'history.prompt': '提示词',
         'history.promptDescription': '本次生成所使用的完整提示词。',
         'history.noPrompt': '未记录提示词。',
+        'history.loadEarlier': '显示更早的 {count} 条（共 {total} 条）',
         'history.deleteItem': '删除历史项',
         'history.confirmDeletion': '确认删除',
         'history.confirmDeletionDescription': '确定要删除这条历史记录吗？这会移除 {count} 张图片。此操作无法撤销。',
@@ -1180,6 +1181,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'history.prompt': 'Prompt',
         'history.promptDescription': 'The full prompt used to generate this image batch.',
         'history.noPrompt': 'No prompt recorded.',
+        'history.loadEarlier': 'Show {count} earlier entries ({total} total)',
         'history.deleteItem': 'Delete history item',
         'history.confirmDeletion': 'Confirm Deletion',
         'history.confirmDeletionDescription':

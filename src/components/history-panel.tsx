@@ -143,6 +143,13 @@ export type PromptApplySource =
 
 const emptyPermanentFilenames: ReadonlySet<string> = new Set();
 
+/**
+ * 先渲染最近多少条。历史是整表 map 出来的，400 条实测 3.5 万 DOM 节点、
+ * 首屏十几秒；先给一屏，往下翻再逐批补。
+ */
+export const HISTORY_INITIAL_VISIBLE_COUNT = 30;
+export const HISTORY_VISIBLE_STEP = 30;
+
 const calculateCost = (value: number, rate: number): string | null => {
     if (!isNonNegativeFiniteNumber(value) || !isNonNegativeFiniteNumber(rate)) return null;
     const cost = value * rate;
@@ -323,6 +330,11 @@ function HistoryPanelImpl({
         history.length > 0 && inspirations.length === 0 ? 'history' : 'inspiration'
     );
     const [openPromptDialogId, setOpenPromptDialogId] = React.useState<string | null>(null);
+    // 历史是整表渲染的：400 条时 DOM 会涨到 3.5 万节点，首屏要十几秒。
+    // 先只渲染最近这一屏，往下翻再逐批放出来。
+    const [visibleHistoryCount, setVisibleHistoryCount] = React.useState(HISTORY_INITIAL_VISIBLE_COUNT);
+    const visibleHistory = React.useMemo(() => history.slice(0, visibleHistoryCount), [history, visibleHistoryCount]);
+    const hiddenHistoryCount = Math.max(0, history.length - visibleHistory.length);
     const [openCostDialogId, setOpenCostDialogId] = React.useState<string | null>(null);
     const [isTotalCostDialogOpen, setIsTotalCostDialogOpen] = React.useState(false);
     const [copiedHistoryId, setCopiedHistoryId] = React.useState<string | null>(null);
@@ -771,7 +783,7 @@ function HistoryPanelImpl({
                     </div>
                 ) : (
                     <div className='-mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 lg:mx-0 lg:grid lg:grid-cols-1 lg:overflow-visible lg:px-0 lg:pb-0'>
-                        {[...history].map((item) => {
+                        {visibleHistory.map((item) => {
                             const firstImage = item.images?.[0];
                             const imageCount = item.images?.length ?? 0;
                             const isFailedItem = item.status === 'failed';
@@ -1848,6 +1860,17 @@ function HistoryPanelImpl({
                                 </div>
                             );
                         })}
+                        {hiddenHistoryCount > 0 ? (
+                            <button
+                                type='button'
+                                onClick={() => setVisibleHistoryCount((current) => current + HISTORY_VISIBLE_STEP)}
+                                className='border-border text-muted-foreground hover:text-foreground focus-visible:ring-ring min-h-11 w-[min(76vw,280px)] shrink-0 snap-start rounded-md border px-3 text-sm transition-[color,border-color,box-shadow] focus-visible:ring-2 focus-visible:outline-none lg:min-h-10 lg:w-auto xl:min-h-9'>
+                                {t('history.loadEarlier', {
+                                    count: Math.min(HISTORY_VISIBLE_STEP, hiddenHistoryCount),
+                                    total: history.length
+                                })}
+                            </button>
+                        ) : null}
                     </div>
                 )}
                 {isRetentionSelectionActive ? (
