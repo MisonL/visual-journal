@@ -74,6 +74,7 @@ import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { getServerChannelState } from '@/lib/server-channel-router';
 import { buildAccessCookie, readAffinityKey, verifyPasswordHash } from '@/lib/server-runtime';
+import { isAbortLikeStreamError } from '@/lib/streaming-availability';
 import type { StreamingAvailabilityKey, StreamingOperation } from '@/lib/streaming-availability';
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
@@ -509,7 +510,10 @@ function markStreamingUnavailable(input: {
     error?: unknown;
     reason: string;
     status?: number;
+    abortSignal?: AbortSignal;
 }) {
+    // 用户取消 / 客户端断开不是渠道缺陷，不该把渠道的流式能力停掉。
+    if (isAbortLikeStreamError(input.error, input.abortSignal)) return;
     const status = input.status ?? readErrorStatus(input.error);
     getServerChannelState().streamingAvailability.markUnavailable({
         ...input.key,
@@ -895,7 +899,12 @@ export async function POST(request: NextRequest) {
                       abortSignal: request.signal,
                       streamFallbackEnabled: streamResolution.streamFallbackEnabled,
                       onStreamUnavailable: (error, reason) =>
-                          markStreamingUnavailable({ key: streamResolution.availabilityKey, error, reason }),
+                          markStreamingUnavailable({
+                              key: streamResolution.availabilityKey,
+                              error,
+                              reason,
+                              abortSignal: request.signal
+                          }),
                       onStreamingDegraded: (reason) =>
                           markStreamingUnavailable({
                               key: streamResolution.availabilityKey,
@@ -928,7 +937,12 @@ export async function POST(request: NextRequest) {
                       abortSignal: request.signal,
                       streamFallbackEnabled: streamResolution.streamFallbackEnabled,
                       onStreamUnavailable: (error, reason) =>
-                          markStreamingUnavailable({ key: streamResolution.availabilityKey, error, reason }),
+                          markStreamingUnavailable({
+                              key: streamResolution.availabilityKey,
+                              error,
+                              reason,
+                              abortSignal: request.signal
+                          }),
                       onStreamingDegraded: (reason) =>
                           markStreamingUnavailable({
                               key: streamResolution.availabilityKey,

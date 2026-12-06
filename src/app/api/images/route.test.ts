@@ -938,6 +938,34 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         }
     });
 
+    it('does not mark streaming unavailable when the stream is never created because the caller aborted', async () => {
+        const { POST } = await import('./route');
+        const { getServerChannelState } = await import('@/lib/server-channel-router');
+        const upstream = await startHangingImagesStreamUpstream();
+        const abortController = new AbortController();
+        abortController.abort();
+
+        try {
+            const response = await POST(
+                imageFormRequest({
+                    apiBaseUrl: upstream.baseUrl,
+                    apiKey: 'test-key',
+                    streamMode: 'auto',
+                    imageStreamingStrategy: 'openai-sse',
+                    clientRequestId: 'client-route-stream-abort-before-create',
+                    signal: abortController.signal
+                })
+            );
+
+            // 客户端在建立流之前就断开：既不该打标记，也不该再补一次非流式请求。
+            assert.equal(response.status, 499);
+            assert.equal(getServerChannelState().streamingAvailability.summary().mark_count, 0);
+        } finally {
+            abortController.abort();
+            await upstream.close();
+        }
+    });
+
     it('answers 499 instead of 500 when the caller cancels a non-streaming request', async () => {
         const { POST } = await import('./route');
         const { getServerChannelState } = await import('@/lib/server-channel-router');

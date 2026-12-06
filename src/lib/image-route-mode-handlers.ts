@@ -55,6 +55,7 @@ import {
     generateImageWithResponsesBackend,
     type ResponsesImageGenerateInput
 } from './responses-image-backend';
+import { isAbortLikeStreamError } from './streaming-availability';
 import type OpenAI from 'openai';
 
 type CommonModeInput = {
@@ -364,7 +365,7 @@ async function createResponsesImageStreamResponse(
     try {
         stream = await createResponsesImageStream(streamInput);
     } catch (error) {
-        if (!input.streamFallbackEnabled) throw error;
+        if (!input.streamFallbackEnabled || isAbortLikeStreamError(error, input.abortSignal)) throw error;
         input.onStreamUnavailable?.(error, 'stream_request_failed');
         return {
             outputFormat: options.outputFormat,
@@ -430,7 +431,7 @@ async function createGenerateStreamResponse(
             params: streamParams
         });
     } catch (error) {
-        if (!input.streamFallbackEnabled) throw error;
+        if (!input.streamFallbackEnabled || isAbortLikeStreamError(error, input.abortSignal)) throw error;
         input.onStreamUnavailable?.(error, 'stream_request_failed');
         return {
             outputFormat: options.outputFormat,
@@ -573,7 +574,7 @@ async function createEditStreamResponse(input: CommonModeInput, options: EditOpt
     try {
         stream = await input.openai.images.edit(streamEditParams, openAiRequestOptions(input));
     } catch (error) {
-        if (!input.streamFallbackEnabled) throw error;
+        if (!input.streamFallbackEnabled || isAbortLikeStreamError(error, input.abortSignal)) throw error;
         input.onStreamUnavailable?.(error, 'stream_request_failed');
         return {
             outputFormat: options.outputFormat,
@@ -638,7 +639,7 @@ export async function handleEditImageMode(input: CommonModeInput): Promise<Image
                     partialImagesCount: toResponsesPartialImagesCount(input.partialImagesCount)
                 });
             } catch (error) {
-                if (!input.streamFallbackEnabled) throw error;
+                if (!input.streamFallbackEnabled || isAbortLikeStreamError(error, input.abortSignal)) throw error;
                 reportServerCredentialFailure(input.selectedCredential, error);
                 input.onStreamUnavailable?.(error, 'stream_request_failed');
                 return {
