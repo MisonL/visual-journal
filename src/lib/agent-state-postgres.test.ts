@@ -153,6 +153,75 @@ describe(
             }
         });
 
+        it('enforces the lease owner against a real database', async () => {
+            assert.ok(livePostgresUrl);
+            const schemaName = `agent_pg_${crypto.randomUUID().replaceAll('-', '')}`;
+            const schema = quoteIdent(schemaName);
+            const pool = new Pool({ connectionString: livePostgresUrl, max: 1 });
+            const admin = await pool.connect();
+            const connectionString = `${livePostgresUrl}${livePostgresUrl.includes('?') ? '&' : '?'}options=-c%20search_path%3D${schemaName}`;
+            const store = new PostgresAgentStateStore(connectionString);
+            const input = {
+                idempotencyKey: 'owner-key',
+                requestHash: 'owner-hash',
+                mode: 'generate' as const,
+                requestJson: { prompt: 'lease owner' },
+                leaseMs: 60_000,
+                ttlSeconds: 60
+            };
+
+            try {
+                await admin.query(`CREATE SCHEMA ${schema}`);
+                await store.init();
+                const begin = await store.beginRequest(input);
+                assert.equal(begin.type, 'acquired');
+                if (begin.type !== 'acquired') return;
+                const ownerId = begin.record.leaseOwner;
+                assert.ok(ownerId, 'acquired records must carry a lease owner');
+
+                // SQL 层必须拒绝别人的续约，只认同一个 owner。
+                assert.equal(
+                    await store.refreshRequestLease({
+                        requestId: begin.record.requestId,
+                        leaseMs: 60_000,
+                        ownerId: 'stale-owner'
+                    }),
+                    false
+                );
+                assert.equal(
+                    await store.refreshRequestLease({
+                        requestId: begin.record.requestId,
+                        leaseMs: 60_000,
+                        ownerId
+                    }),
+                    true
+                );
+
+                const staleError = {
+                    error: {
+                        code: 'unexpected_error' as const,
+                        message: 'stale failure',
+                        retryable: false,
+                        request_id: begin.record.requestId
+                    }
+                };
+                await store.failRequest({
+                    requestId: begin.record.requestId,
+                    error: staleError,
+                    ownerId: 'stale-owner'
+                });
+                assert.equal((await store.getRequest(begin.record.requestId))?.status, 'running');
+
+                await store.failRequest({ requestId: begin.record.requestId, error: staleError, ownerId });
+                assert.equal((await store.getRequest(begin.record.requestId))?.status, 'failed');
+            } finally {
+                await store.close();
+                await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+                admin.release();
+                await pool.end();
+            }
+        });
+
         it('keeps a succeeded request when release is attempted', async () => {
             assert.ok(livePostgresUrl);
             const schemaName = `agent_pg_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -653,7 +722,7 @@ describe(
                 const result = await admin.query(`SELECT id FROM ${schema}.state_schema_migrations ORDER BY id ASC`);
                 assert.deepEqual(
                     result.rows.map((row: { id: string }) => row.id),
-                    ['001_agent_state_core', '002_image_shares', '003_result_feedback']
+                    ['001_agent_state_core', '002_image_shares', '003_result_feedback', '004_agent_request_lease_owner']
                 );
             } finally {
                 await cleanup();
