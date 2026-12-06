@@ -249,6 +249,9 @@ type ChannelRouterOptions = ChannelPoolConfig & {
 
 const DEFAULT_STRATEGY: RoutingStrategy = 'sticky';
 const DEFAULT_FAILURE_COOLDOWN_MS = 30_000;
+// 探针连续失败到这个次数就放弃「必须探针成功才能恢复」这条闸门。
+// 默认探针间隔 60s，5 次约等于给渠道 5 分钟恢复机会，之后交回普通时间冷却。
+const MAX_RECOVERY_PROBE_ATTEMPTS = 5;
 // 冷却上限：配置里多写两个零（或把秒当毫秒）不该让渠道在人类时间尺度上永久不可用。
 // 选 24 小时是因为它远大于任何合理的运维窗口，又远小于「等于永久」。
 const MAX_FAILURE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -308,6 +311,8 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
     const probeRequiredChannelIds = new Set<string>();
     const probeRequiredCredentialRequestModes = new Set<string>();
     const probeRequiredChannelRequestModes = new Set<string>();
+    // 探针失败次数：探针一直失败时不能把渠道永久挡在门外，超过上限就退回纯时间冷却。
+    const probeFailureCounts = new Map<string, number>();
     const lastFailureByCredentialId = new Map<string, ChannelFailureReason>();
     const lastFailureByChannelId = new Map<string, ChannelFailureReason>();
     const lastFailureByCredentialRequestMode = new Map<string, ChannelFailureReason>();
@@ -469,6 +474,29 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
         if (options.requireProbeForRecovery) probeRequiredCredentialIds.add(credential.id);
         return { cooldownApplied: true, cooldownUntil: unhealthyUntil, retryAfterMs: cooldownMs };
     };
+    const buildProbeAttemptKey = (candidate: ChannelRecoveryProbeCandidate): string =>
+        `${candidate.scope}|${candidate.credential.id}|${candidate.credential.channelId}|${candidate.requestMode ?? ''}`;
+
+    const clearProbeRequirement = (candidate: ChannelRecoveryProbeCandidate) => {
+        if (candidate.scope === 'channel') {
+            if (candidate.requestMode) {
+                probeRequiredChannelRequestModes.delete(
+                    channelRequestModeKey(candidate.credential, candidate.requestMode)
+                );
+                return;
+            }
+            probeRequiredChannelIds.delete(candidate.credential.channelId);
+            return;
+        }
+        if (candidate.requestMode) {
+            probeRequiredCredentialRequestModes.delete(
+                credentialRequestModeKey(candidate.credential, candidate.requestMode)
+            );
+            return;
+        }
+        probeRequiredCredentialIds.delete(candidate.credential.id);
+    };
+
     const selectCredential = (
         selectOptions: {
             affinityKey?: string;
@@ -779,6 +807,17 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
             };
             recordFailure(candidate.credential, candidate.scope, lastFailure, candidate.requestMode);
             setCooldown(candidate.credential, candidate.scope, candidate.requestMode);
+
+            const attemptKey = buildProbeAttemptKey(candidate);
+            const attempts = (probeFailureCounts.get(attemptKey) ?? 0) + 1;
+            if (attempts < MAX_RECOVERY_PROBE_ATTEMPTS) {
+                probeFailureCounts.set(attemptKey, attempts);
+                return;
+            }
+            // 探针反复失败：解除这道闸门，让渠道在冷却到期后重新接受真实流量。
+            // 否则一个探针接口不兼容的上游会被永久排除，只能重启进程才能恢复。
+            probeFailureCounts.delete(attemptKey);
+            clearProbeRequirement(candidate);
         },
         getHealthSummary() {
             const healthyCredentialCount = healthyCredentials().length;

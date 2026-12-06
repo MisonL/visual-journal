@@ -1380,6 +1380,38 @@ describe('createChannelRouter', () => {
         assert.equal(router.select().id, 'a#0');
     });
 
+    it('stops gating on probes after repeated failures so a channel is never locked out forever', () => {
+        let now = 1000;
+        const router = createChannelRouter({
+            ...config,
+            strategy: 'round_robin',
+            failureCooldownMs: 100,
+            now: () => now,
+            requireProbeForRecovery: true
+        });
+
+        router.reportFailure(config.credentials[0], { scope: 'channel' });
+
+        // 探针一直失败：每次失败都会重新冷却并继续要求探针。
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+            now += 100;
+            const candidate = router.getRecoveryProbeCandidates()[0];
+            assert.ok(candidate, `expected a probe candidate at attempt ${attempt}`);
+            router.reportRecoveryProbeFailure(candidate, {
+                at: now,
+                scope: 'channel',
+                status: 403,
+                code: 'models_forbidden'
+            });
+        }
+
+        // 超过上限之后探针闸门解除，冷却到期渠道就该回到轮换里。
+        now += 100;
+        assert.deepEqual(router.getHealthSummary().pendingRecoveryProbeChannelCount, 0);
+        const reselected = router.select();
+        assert.equal(reselected.channelId, 'a');
+    });
+
     it('requires channel recovery probes and re-cools the channel after a failed probe', () => {
         let now = 1000;
         const router = createChannelRouter({
