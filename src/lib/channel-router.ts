@@ -249,6 +249,14 @@ type ChannelRouterOptions = ChannelPoolConfig & {
 
 const DEFAULT_STRATEGY: RoutingStrategy = 'sticky';
 const DEFAULT_FAILURE_COOLDOWN_MS = 30_000;
+// 冷却上限：配置里多写两个零（或把秒当毫秒）不该让渠道在人类时间尺度上永久不可用。
+// 选 24 小时是因为它远大于任何合理的运维窗口，又远小于「等于永久」。
+const MAX_FAILURE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function normalizeFailureCooldownMs(value: number): number {
+    if (!Number.isFinite(value)) return DEFAULT_FAILURE_COOLDOWN_MS;
+    return Math.min(MAX_FAILURE_COOLDOWN_MS, Math.max(1, Math.floor(value)));
+}
 const VALID_STRATEGIES = new Set<RoutingStrategy>(['sticky', 'round_robin', 'random']);
 const CHANNEL_KEY_PATTERN =
     /^OPENAI_CHANNEL_(\d+)_(ID|BASE_URL|API_KEYS|MODELS|UPSTREAM_PROFILE|PROVIDER_MANIFEST|REQUEST_MODES|REQUEST_MODE_PRIORITY|MATSCA_APP_ID|MATSCA_APP_SECRET|USER_AGENT|UPSTREAM_HEADERS_JSON|FAILURE_COOLDOWN_MS|PROXY_URL)$/;
@@ -279,7 +287,6 @@ export function parseChannelPoolConfig(env: Record<string, string | undefined>):
     if (credentials.length === 0) {
         throw new RequestValidationError('至少需要配置一个 OPENAI_CHANNEL_N_API_KEYS 值。', 500);
     }
-
     return { strategy, credentials, ...(requestModePriority ? { requestModePriority } : {}) };
 }
 
@@ -292,7 +299,7 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
     const random = options.random || Math.random;
     const now = options.now || Date.now;
     const failureCooldownEnabled = options.failureCooldownEnabled ?? true;
-    const failureCooldownMs = Math.max(1, Math.floor(options.failureCooldownMs ?? DEFAULT_FAILURE_COOLDOWN_MS));
+    const failureCooldownMs = normalizeFailureCooldownMs(options.failureCooldownMs ?? DEFAULT_FAILURE_COOLDOWN_MS);
     const unhealthyUntilByCredentialId = new Map<string, number>();
     const unhealthyUntilByChannelId = new Map<string, number>();
     const unhealthyUntilByCredentialRequestMode = new Map<string, number>();
@@ -433,7 +440,8 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
         if (!failureCooldownEnabled) {
             return { cooldownApplied: false, cooldownUntil: now(), retryAfterMs: 0 };
         }
-        const cooldownMs = credential.failureCooldownMs ?? failureCooldownMs;
+        // 渠道级配置同样要钳制：抄错一个数量级就等于把这个渠道永久拉黑。
+        const cooldownMs = normalizeFailureCooldownMs(credential.failureCooldownMs ?? failureCooldownMs);
         const unhealthyUntil = now() + cooldownMs;
         if (scope === 'channel') {
             if (requestMode) {

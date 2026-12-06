@@ -192,6 +192,30 @@ describe('POST /api/images backend defaults and security boundaries', { concurre
         }
     });
 
+    it('checks the access code before reporting channel configuration', async () => {
+        const { POST } = await import('./route');
+        process.env.APP_PASSWORD = 'test-access-code';
+        process.env.OPENAI_CHANNEL_1_ID = 'limited-channel';
+        process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://channel.example.test/v1';
+        process.env.OPENAI_CHANNEL_1_API_KEYS = 'channel-key';
+        process.env.OPENAI_CHANNEL_1_MODELS = 'some-other-model';
+        process.env.OPENAI_CHANNEL_1_REQUEST_MODES = 'images-non-stream';
+
+        try {
+            // 没带访问码的请求不该先拿到「哪个模型没有可用渠道」这类配置信息。
+            const response = await POST(
+                imageFormRequest({ model: 'gpt-image-2', stream: false, streamMode: 'non_stream' })
+            );
+
+            assert.equal(response.status, 401);
+            const body = JSON.stringify(await response.json());
+            assert.match(body, /未授权/);
+            assert.doesNotMatch(body, /健康渠道凭证|OPENAI_CHANNEL_1_MODELS|some-other-model/);
+        } finally {
+            delete process.env.APP_PASSWORD;
+        }
+    });
+
     it('rejects cross-origin GPT2Image URL results before downloading them', async () => {
         const { POST } = await import('./route');
         const upstream = await startImagesJsonUpstream(async () => {

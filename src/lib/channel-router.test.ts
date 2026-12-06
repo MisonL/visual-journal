@@ -285,6 +285,64 @@ describe('parseChannelPoolConfig', () => {
     });
 });
 
+describe('failure cooldown bounds', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const buildConfig = () =>
+        parseChannelPoolConfig({
+            OPENAI_CHANNEL_1_ID: 'bounded',
+            OPENAI_CHANNEL_1_API_KEYS: 'configured'
+        });
+
+    it('clamps an absurd pool cooldown instead of blacklisting the channel for years', () => {
+        const config = buildConfig();
+        const credential = config.credentials[0];
+        assert.ok(credential);
+        let currentTime = 1000;
+        const router = createChannelRouter({
+            ...config,
+            now: () => currentTime,
+            failureCooldownMs: Number.MAX_SAFE_INTEGER
+        });
+
+        const report = router.reportFailure(credential, { scope: 'channel' });
+        assert.equal(report.cooldownApplied, true);
+        assert.ok(report.retryAfterMs <= DAY_MS, `retryAfterMs should be clamped, got ${report.retryAfterMs}`);
+        assert.throws(() => router.select(), /没有可用的健康渠道凭证/);
+
+        // 一小时之内仍然冷却。
+        currentTime += 60 * 60 * 1000;
+        assert.throws(() => router.select(), /没有可用的健康渠道凭证/);
+        // 一天之后必须恢复可用。
+        currentTime += DAY_MS;
+        assert.equal(router.select().id, credential.id);
+    });
+
+    it('clamps a credential-level cooldown the same way', () => {
+        const config = buildConfig();
+        const credential = config.credentials[0];
+        assert.ok(credential);
+        let currentTime = 1000;
+        const router = createChannelRouter({ ...config, now: () => currentTime });
+
+        const report = router.reportFailure(
+            { ...credential, failureCooldownMs: 999_999_999_999 },
+            { scope: 'credential' }
+        );
+        assert.ok(report.retryAfterMs <= DAY_MS, `retryAfterMs should be clamped, got ${report.retryAfterMs}`);
+        currentTime += DAY_MS + 1;
+        assert.equal(router.select().id, credential.id);
+    });
+
+    it('keeps a sane cooldown untouched', () => {
+        const config = buildConfig();
+        const credential = config.credentials[0];
+        assert.ok(credential);
+        const router = createChannelRouter({ ...config, now: () => 1000, failureCooldownMs: 1500 });
+        const report = router.reportFailure(credential, { scope: 'credential' });
+        assert.equal(report.retryAfterMs, 1500);
+    });
+});
+
 describe('request mode health helpers', () => {
     it('tracks request-mode cooldown independently', () => {
         const config = parseChannelPoolConfig({

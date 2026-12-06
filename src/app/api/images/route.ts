@@ -655,6 +655,35 @@ export async function POST(request: NextRequest) {
         const requestedImageCount = readOptionalPositiveCount(formData, 'n');
         const requestedPartialImages = readOptionalPartialImages(formData);
         const requestModePlan = resolvePageChannelRequestModePlan({ streamMode, imageBackend, streamingStrategy });
+        const appPassword = process.env.APP_PASSWORD?.trim();
+        // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
+        // 不触发预检，也能把上游额度刷掉。这里至少拦住其它站点的来源。
+        if (!appPassword && isCrossSiteRequest(request)) {
+            appLogger.warn('拒绝跨站来源的图片请求。', requestLogContext);
+            return NextResponse.json(
+                { error: '未授权：不允许跨站来源发起的请求。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
+                { status: 403 }
+            );
+        }
+        if (appPassword) {
+            const clientPasswordHash = formData.get('passwordHash');
+            if (typeof clientPasswordHash !== 'string' || !clientPasswordHash) {
+                appLogger.error('缺少访问码哈希。', requestLogContext);
+                return NextResponse.json(
+                    { error: '未授权：缺少访问码哈希。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
+                    { status: 401 }
+                );
+            }
+            if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
+                appLogger.error('访问码哈希无效。', requestLogContext);
+                return NextResponse.json(
+                    { error: '未授权：访问码无效。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.invalid },
+                    { status: 401 }
+                );
+            }
+            accessCookie = buildAccessCookie(appPassword, request.headers);
+        }
+
         if (!requestApiKey && serverChannelRouter) {
             if (isModelUnavailableForAllCredentials(serverChannelState.config.credentials, model)) {
                 throw new RequestValidationError(
@@ -762,35 +791,6 @@ export async function POST(request: NextRequest) {
 
         if (effectiveStorageMode === 'fs') {
             await ensureOutputDirExists();
-        }
-
-        const appPassword = process.env.APP_PASSWORD?.trim();
-        // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
-        // 不触发预检，也能把上游额度刷掉。这里至少拦住其它站点的来源。
-        if (!appPassword && isCrossSiteRequest(request)) {
-            appLogger.warn('拒绝跨站来源的图片请求。', requestLogContext);
-            return NextResponse.json(
-                { error: '未授权：不允许跨站来源发起的请求。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
-                { status: 403 }
-            );
-        }
-        if (appPassword) {
-            const clientPasswordHash = formData.get('passwordHash');
-            if (typeof clientPasswordHash !== 'string' || !clientPasswordHash) {
-                appLogger.error('缺少访问码哈希。', requestLogContext);
-                return NextResponse.json(
-                    { error: '未授权：缺少访问码哈希。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
-                    { status: 401 }
-                );
-            }
-            if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
-                appLogger.error('访问码哈希无效。', requestLogContext);
-                return NextResponse.json(
-                    { error: '未授权：访问码无效。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.invalid },
-                    { status: 401 }
-                );
-            }
-            accessCookie = buildAccessCookie(appPassword, request.headers);
         }
 
         const prompt = readRequiredText(formData, 'prompt');
