@@ -91,10 +91,13 @@ describe('agent job lease loss', () => {
 
         let signalAborted = false;
         const execute = (async ({ abortSignal }: { abortSignal?: AbortSignal }) => {
+            // 必须有上限：修复缺失时 abort 永远不会到来，用例不能靠卡死来表达失败。
             await new Promise<void>((resolve) => {
+                const deadline = setTimeout(resolve, 3000);
                 const timer = setInterval(() => {
                     if (abortSignal?.aborted) {
                         clearInterval(timer);
+                        clearTimeout(deadline);
                         signalAborted = true;
                         resolve();
                     }
