@@ -123,10 +123,12 @@ describe('agent job lease loss', () => {
 
     it('still records a failure when the job fails while holding the lease', async () => {
         const failed: string[] = [];
+        const owners: Array<string | undefined> = [];
         const store = {
             refreshRequestLease: async () => true,
-            failRequest: async ({ requestId }: { requestId: string }) => {
+            failRequest: async ({ requestId, ownerId }: { requestId: string; ownerId?: string }) => {
                 failed.push(requestId);
+                owners.push(ownerId);
             }
         } as unknown as AgentStateStore;
 
@@ -141,9 +143,12 @@ describe('agent job lease loss', () => {
             requestId: 'req-held',
             idempotencyKey: 'idem-held',
             leaseMs: 200,
+            ownerId: 'owner-held',
             execute
         });
 
         assert.deepEqual(failed, ['req-held']);
+        // 失败也带 owner：被接管之后这次写入应该被存储层忽略。
+        assert.deepEqual(owners, ['owner-held']);
     });
 });

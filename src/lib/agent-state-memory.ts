@@ -11,6 +11,8 @@ import {
     computeRetryAfterSeconds,
     createRequestId,
     isoDate,
+    createLeaseOwnerId,
+    ownsRequestLease,
     type AgentArtifactRecord,
     type AgentRequestRecord,
     type AgentStateStore,
@@ -137,6 +139,7 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
                 status: 'running',
                 requestJson: input.requestJson,
                 lockedUntil,
+                leaseOwner: createLeaseOwnerId(),
                 createdAt: nowIso,
                 updatedAt: nowIso,
                 expiresAt
@@ -170,6 +173,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
             ...existing,
             status: 'running' as const,
             lockedUntil,
+            // 新所有者：旧执行方之后的续约会因此失败并自行退出。
+            leaseOwner: createLeaseOwnerId(),
             updatedAt: nowIso,
             expiresAt
         };
@@ -177,16 +182,24 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         return { type: 'acquired', record: reacquired };
     }
 
-    async refreshRequestLease(input: { requestId: string; leaseMs: number; now?: Date }): Promise<boolean> {
+    async refreshRequestLease(input: {
+        requestId: string;
+        leaseMs: number;
+        ownerId?: string;
+        now?: Date;
+    }): Promise<boolean> {
         const now = input.now ?? new Date();
         const nowIso = isoDate(now);
         const lockedUntil = isoDate(addMilliseconds(now, input.leaseMs));
         let refreshed = false;
         this.updateRequestById(input.requestId, (record) => {
             if (record.status !== 'running' && record.status !== 'pending') return record;
+            if (!ownsRequestLease(record, input.ownerId)) return record;
             refreshed = true;
             return {
                 ...record,
+                // 迁移前的记录没有 owner，第一次续约就把它归给当前持有方。
+                leaseOwner: record.leaseOwner ?? input.ownerId,
                 lockedUntil,
                 updatedAt: nowIso
             };
@@ -200,6 +213,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
 
     async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
         const nowIso = isoDate(input.now ?? new Date());
+        const current = await this.getRequest(input.requestId);
+        if (!current || !ownsRequestLease(current, input.ownerId)) return;
         this.insertArtifacts(input.artifacts);
         this.updateRequestById(input.requestId, (record) => ({
             ...record,
@@ -213,6 +228,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {
         const nowIso = isoDate(input.now ?? new Date());
+        const current = await this.getRequest(input.requestId);
+        if (!current || !ownsRequestLease(current, input.ownerId)) return;
         this.updateRequestById(input.requestId, (record) => ({
             ...record,
             status: 'failed',
@@ -228,6 +245,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         if (!record) return;
         // 已完成的结果不能释放：那会把一次真实成功抹掉。
         if (record.status === 'succeeded') return;
+        // 已经被别人接管的记录不能由旧执行方删掉。
+        if (!ownsRequestLease(record, input.ownerId)) return;
         for (const artifact of this.listArtifactsForRequestSync(record.requestId)) {
             this.artifactsById.delete(artifact.id);
             this.feedbackByTarget.delete(feedbackKey('agent_artifact', artifact.id));

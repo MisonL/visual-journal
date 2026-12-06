@@ -14,6 +14,11 @@ export type AgentRequestRecord = {
     responseJson?: AgentImageResponse;
     errorJson?: AgentErrorBody;
     lockedUntil?: string;
+    /**
+     * 当前租约的持有方。同一 idempotency key 被重新接管时会换一个新值，
+     * 旧执行方据此判断自己已经出局。
+     */
+    leaseOwner?: string;
     createdAt: string;
     updatedAt: string;
     expiresAt: string;
@@ -57,24 +62,30 @@ export type CompleteAgentRequestInput = {
     requestId: string;
     response: AgentImageResponse;
     artifacts: AgentArtifactRecord[];
+    /** 传入后只有租约持有方才能写入，避免被接管后旧执行覆盖结果。 */
+    ownerId?: string;
     now?: Date;
 };
 
 export type ReleaseAgentRequestInput = {
     requestId: string;
     /** 只有仍处于进行中的记录才会被释放，避免把已完成的结果抹掉。 */
+    ownerId?: string;
     now?: Date;
 };
 
 export type FailAgentRequestInput = {
     requestId: string;
     error: AgentErrorBody;
+    ownerId?: string;
     now?: Date;
 };
 
 export type RefreshAgentRequestLeaseInput = {
     requestId: string;
     leaseMs: number;
+    /** 只有持有方才能续约；不匹配说明这条 job 已经被别人接管。 */
+    ownerId?: string;
     now?: Date;
 };
 
@@ -105,6 +116,22 @@ export type AgentStateStore = {
 
 export function createRequestId(): string {
     return crypto.randomUUID();
+}
+
+export function createLeaseOwnerId(): string {
+    return crypto.randomUUID();
+}
+
+/**
+ * 判断某次执行是否还持有租约。
+ *
+ * 没有 ownerId 的调用方（旧代码路径）视作放行；记录上没有 leaseOwner 的是
+ * 迁移前留下的行，谁拿到谁接管，否则滚动升级期间在跑的 job 会全部被判出局。
+ */
+export function ownsRequestLease(record: AgentRequestRecord, ownerId?: string): boolean {
+    if (!ownerId) return true;
+    if (!record.leaseOwner) return true;
+    return record.leaseOwner === ownerId;
 }
 
 export function createArtifactId(): string {

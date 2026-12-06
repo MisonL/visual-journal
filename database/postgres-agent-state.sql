@@ -74,3 +74,5 @@ CREATE TABLE IF NOT EXISTS result_feedback (
     PRIMARY KEY (target_type, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_result_feedback_updated_at ON result_feedback(updated_at);
+
+ALTER TABLE agent_requests ADD COLUMN IF NOT EXISTS lease_owner TEXT;

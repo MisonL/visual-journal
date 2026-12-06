@@ -511,6 +511,120 @@ describe('MemoryAgentStateStore', () => {
             ['e'.repeat(24)]
         );
     });
+    it('lets only the lease owner renew, finish, or release a request', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'lease owner' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-lease-owner',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60,
+            now: new Date('2026-05-12T00:00:00.000Z')
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const ownerId = begin.record.leaseOwner;
+        assert.ok(ownerId, 'acquired records must carry a lease owner');
+
+        assert.equal(
+            await store.refreshRequestLease({ requestId: begin.record.requestId, leaseMs: 1000, ownerId }),
+            true
+        );
+        assert.equal(
+            await store.refreshRequestLease({
+                requestId: begin.record.requestId,
+                leaseMs: 1000,
+                ownerId: 'someone-else'
+            }),
+            false
+        );
+
+        // 旧持有方不能把别人的记录标记成失败或完成。
+        await store.failRequest({
+            requestId: begin.record.requestId,
+            error: {
+                error: {
+                    code: 'unexpected_error',
+                    message: 'stale failure',
+                    retryable: false,
+                    request_id: begin.record.requestId
+                }
+            },
+            ownerId: 'someone-else'
+        });
+        const afterStaleFail = await store.getRequest(begin.record.requestId);
+        assert.equal(afterStaleFail?.status, 'running');
+
+        await store.completeRequest({
+            requestId: begin.record.requestId,
+            response: {
+                request_id: begin.record.requestId,
+                idempotency_key: 'idem-lease-owner',
+                cached: false,
+                images: [],
+                created_at: '2026-05-12T00:00:01.000Z'
+            },
+            artifacts: [],
+            ownerId: 'someone-else'
+        });
+        assert.equal((await store.getRequest(begin.record.requestId))?.status, 'running');
+
+        await store.completeRequest({
+            requestId: begin.record.requestId,
+            response: {
+                request_id: begin.record.requestId,
+                idempotency_key: 'idem-lease-owner',
+                cached: false,
+                images: [],
+                created_at: '2026-05-12T00:00:02.000Z'
+            },
+            artifacts: [],
+            ownerId
+        });
+        assert.equal((await store.getRequest(begin.record.requestId))?.status, 'succeeded');
+    });
+
+    it('hands a reacquired request to a fresh lease owner', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'reacquire owner' };
+        const base = {
+            idempotencyKey: 'idem-reacquire-owner',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate' as const,
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60,
+            now: new Date('2026-05-12T00:00:00.000Z')
+        };
+        const first = await store.beginRequest(base);
+        if (first.type !== 'acquired') throw new Error('expected acquired');
+
+        // 租约过期后同一个 key 被接管，所有者必须换人。
+        const second = await store.beginRequest({ ...base, now: new Date('2026-05-12T00:00:05.000Z') });
+        if (second.type !== 'acquired') throw new Error('expected reacquired');
+        assert.notEqual(second.record.leaseOwner, first.record.leaseOwner);
+
+        // 旧执行方的续约被拒绝，新执行方可以续约。
+        assert.equal(
+            await store.refreshRequestLease({
+                requestId: second.record.requestId,
+                leaseMs: 1000,
+                ownerId: first.record.leaseOwner
+            }),
+            false
+        );
+        assert.equal(
+            await store.refreshRequestLease({
+                requestId: second.record.requestId,
+                leaseMs: 1000,
+                ownerId: second.record.leaseOwner
+            }),
+            true
+        );
+    });
 });
 
 function buildArtifact(input: {

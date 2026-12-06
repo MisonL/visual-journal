@@ -93,6 +93,7 @@ export function startAgentGenerateJob(options: {
     requestId: string;
     idempotencyKey: string;
     leaseMs: number;
+    ownerId?: string;
     preparation?: AgentGeneratePreparation;
     transportEndpoint?: string;
 }): void {
@@ -111,6 +112,7 @@ export async function runAgentGenerateJob(options: {
     requestId: string;
     idempotencyKey: string;
     leaseMs: number;
+    ownerId?: string;
     preparation?: AgentGeneratePreparation;
     transportEndpoint?: string;
     /** 仅测试使用：替换真正的上游执行器。 */
@@ -120,10 +122,16 @@ export async function runAgentGenerateJob(options: {
     const abortController = new AbortController();
     let leaseLost = false;
     try {
-        heartbeat = startAgentJobLeaseHeartbeat(options.store, options.requestId, options.leaseMs, () => {
-            leaseLost = true;
-            abortController.abort();
-        });
+        heartbeat = startAgentJobLeaseHeartbeat(
+            options.store,
+            options.requestId,
+            options.leaseMs,
+            () => {
+                leaseLost = true;
+                abortController.abort();
+            },
+            options.ownerId
+        );
         const execute = options.execute ?? executeAgentGenerate;
         const execution = await execute({
             request: options.request,
@@ -139,14 +147,14 @@ export async function runAgentGenerateJob(options: {
                 route_mode: 'job'
             }
         });
-        await persistAgentJobSuccess(options.store, execution, options.requestId);
+        await persistAgentJobSuccess(options.store, execution, options.requestId, options.ownerId);
     } catch (error) {
         if (leaseLost) {
             // 租约已经不在自己手里：状态归接管方管，这里不能覆盖成失败。
             appLogger.warn('Agent job lease 已失效，放弃本次执行结果。', { requestId: options.requestId });
             return;
         }
-        await failAgentJob(options.store, options.requestId, error);
+        await failAgentJob(options.store, options.requestId, error, options.ownerId);
     } finally {
         heartbeat?.stop();
     }
@@ -156,7 +164,8 @@ export function startAgentJobLeaseHeartbeat(
     store: AgentStateStore,
     requestId: string,
     leaseMs: number,
-    onLeaseLost?: () => void
+    onLeaseLost?: () => void,
+    ownerId?: string
 ): { stop: () => void } {
     if (!Number.isFinite(leaseMs) || leaseMs <= 0) {
         throw new Error('leaseMs must be a positive number.');
@@ -165,7 +174,7 @@ export function startAgentJobLeaseHeartbeat(
     let leaseLost = false;
     const timer = setInterval(() => {
         void store
-            .refreshRequestLease({ requestId, leaseMs })
+            .refreshRequestLease({ requestId, leaseMs, ...(ownerId ? { ownerId } : {}) })
             .then((refreshed) => {
                 // 记录已经不是 running/pending：说明这条 job 被别人接管或已终结。
                 // 继续跑只会重复调用上游、重复计费，所以立刻放弃。
@@ -186,7 +195,8 @@ export function startAgentJobLeaseHeartbeat(
 async function persistAgentJobSuccess(
     store: AgentStateStore,
     execution: Awaited<ReturnType<typeof executeAgentGenerate>>,
-    requestId: string
+    requestId: string,
+    ownerId?: string
 ): Promise<void> {
     try {
         await saveAgentExecutionArtifacts(store, execution);
@@ -196,10 +206,10 @@ async function persistAgentJobSuccess(
         return;
     }
     try {
-        await completeAgentExecutionState(store, execution);
+        await completeAgentExecutionState(store, execution, ownerId);
     } catch (error) {
         appLogger.error('保存 Agent job 完成状态失败。', error);
-        await failAgentJob(store, requestId, createCompletionPersistenceError());
+        await failAgentJob(store, requestId, createCompletionPersistenceError(), ownerId);
     }
 }
 
@@ -216,9 +226,18 @@ async function cleanupFailedAgentJob(
     await failAgentJob(store, requestId, createArtifactPersistenceError());
 }
 
-async function failAgentJob(store: AgentStateStore, requestId: string, error: unknown): Promise<void> {
+async function failAgentJob(
+    store: AgentStateStore,
+    requestId: string,
+    error: unknown,
+    ownerId?: string
+): Promise<void> {
     try {
-        await store.failRequest({ requestId, error: errorToAgentErrorBody(error, requestId) });
+        await store.failRequest({
+            requestId,
+            error: errorToAgentErrorBody(error, requestId),
+            ...(ownerId ? { ownerId } : {})
+        });
     } catch (storeError) {
         appLogger.error('保存 Agent job 失败状态失败。', storeError);
     }

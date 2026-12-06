@@ -11,8 +11,10 @@ import {
     addSeconds,
     buildRecoveredResponse,
     computeRetryAfterSeconds,
+    createLeaseOwnerId,
     createRequestId,
     isoDate,
+    ownsRequestLease,
     type AgentArtifactRecord,
     type AgentRequestRecord,
     type AgentStateStore,
@@ -46,6 +48,7 @@ type PostgresRequestRow = {
     response_json: unknown | null;
     error_json: unknown | null;
     locked_until: Date | string | null;
+    lease_owner: string | null;
     created_at: Date | string;
     updated_at: Date | string;
     expires_at: Date | string;
@@ -228,11 +231,20 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         }
     }
 
-    async refreshRequestLease(input: { requestId: string; leaseMs: number; now?: Date }): Promise<boolean> {
+    async refreshRequestLease(input: {
+        requestId: string;
+        leaseMs: number;
+        ownerId?: string;
+        now?: Date;
+    }): Promise<boolean> {
         const now = input.now ?? new Date();
+        const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
+        const ownerClaim = input.ownerId ? 'lease_owner = COALESCE(lease_owner, $4), ' : '';
+        const params: unknown[] = [isoDate(addMilliseconds(now, input.leaseMs)), isoDate(now), input.requestId];
+        if (input.ownerId) params.push(input.ownerId);
         const result = await this.pool.query(
-            "UPDATE agent_requests SET locked_until = $1, updated_at = $2 WHERE request_id = $3 AND status IN ('running', 'pending')",
-            [isoDate(addMilliseconds(now, input.leaseMs)), isoDate(now), input.requestId]
+            `UPDATE agent_requests SET locked_until = $1, ${ownerClaim}updated_at = $2 WHERE request_id = $3 AND status IN ('running', 'pending')${ownerCondition}`,
+            params
         );
         return (result.rowCount ?? 0) > 0;
     }
@@ -242,11 +254,17 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         const nowIso = isoDate(input.now ?? new Date());
         try {
             await client.query('BEGIN');
-            await this.insertArtifacts(client, input.artifacts);
-            await client.query(
-                "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3",
-                [input.response, nowIso, input.requestId]
+            const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
+            const params: unknown[] = [input.response, nowIso, input.requestId];
+            if (input.ownerId) params.push(input.ownerId);
+            const result = await client.query(
+                `UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3${ownerCondition}`,
+                params
             );
+            // 租约已经不在自己手里：结果属于别人，产物也不该落库。
+            if ((result.rowCount ?? 0) > 0) {
+                await this.insertArtifacts(client, input.artifacts);
+            }
             await client.query('COMMIT');
         } catch (error) {
             await client.query('ROLLBACK');
@@ -271,9 +289,12 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
     }
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {
+        const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
+        const params: unknown[] = [input.error, isoDate(input.now ?? new Date()), input.requestId];
+        if (input.ownerId) params.push(input.ownerId);
         await this.pool.query(
-            "UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2 WHERE request_id = $3",
-            [input.error, isoDate(input.now ?? new Date()), input.requestId]
+            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2 WHERE request_id = $3${ownerCondition}`,
+            params
         );
     }
 
@@ -282,6 +303,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         if (!record) return;
         // 已完成的结果不能释放：那会把一次真实成功抹掉。
         if (record.status === 'succeeded') return;
+        if (!ownsRequestLease(record, input.ownerId)) return;
         const client = await this.pool.connect();
         try {
             await client.query('BEGIN');
@@ -512,8 +534,8 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             const requestId = createRequestId();
             const insertResult = await client.query(
                 `INSERT INTO agent_requests
-                    (request_id, idempotency_key, request_hash, mode, status, request_json, locked_until, created_at, updated_at, expires_at)
-                 VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9)
+                    (request_id, idempotency_key, request_hash, mode, status, request_json, locked_until, lease_owner, created_at, updated_at, expires_at)
+                 VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9, $10)
                  ON CONFLICT (idempotency_key) DO NOTHING
                  RETURNING *`,
                 [
@@ -523,6 +545,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                     input.mode,
                     input.requestJson,
                     lockedUntil,
+                    createLeaseOwnerId(),
                     nowIso,
                     nowIso,
                     expiresAt
@@ -581,8 +604,8 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         }
 
         await client.query(
-            "UPDATE agent_requests SET status = 'running', locked_until = $1, updated_at = $2, expires_at = $3 WHERE idempotency_key = $4",
-            [lockedUntil, nowIso, expiresAt, input.idempotencyKey]
+            "UPDATE agent_requests SET status = 'running', locked_until = $1, lease_owner = $5, updated_at = $2, expires_at = $3 WHERE idempotency_key = $4",
+            [lockedUntil, nowIso, expiresAt, input.idempotencyKey, createLeaseOwnerId()]
         );
         const updated = await client.query('SELECT * FROM agent_requests WHERE idempotency_key = $1', [
             input.idempotencyKey
@@ -601,6 +624,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             responseJson: row.response_json ? (row.response_json as AgentImageResponse) : undefined,
             errorJson: row.error_json ? (row.error_json as AgentErrorBody) : undefined,
             ...(row.locked_until ? { lockedUntil: toIso(row.locked_until) } : {}),
+            ...(row.lease_owner ? { leaseOwner: row.lease_owner } : {}),
             createdAt: toIso(row.created_at),
             updatedAt: toIso(row.updated_at),
             expiresAt: toIso(row.expires_at)
@@ -799,6 +823,12 @@ CREATE TABLE IF NOT EXISTS result_feedback (
     PRIMARY KEY (target_type, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_result_feedback_updated_at ON result_feedback(updated_at);
+`
+    },
+    {
+        id: '004_agent_request_lease_owner',
+        sql: `
+ALTER TABLE agent_requests ADD COLUMN IF NOT EXISTS lease_owner TEXT;
 `
     }
 ];

@@ -12,6 +12,8 @@ import {
     computeRetryAfterSeconds,
     createRequestId,
     isoDate,
+    createLeaseOwnerId,
+    ownsRequestLease,
     parseJson,
     serializeJson,
     type AgentArtifactRecord,
@@ -49,6 +51,7 @@ type SqliteRequestRow = {
     response_json: string | null;
     error_json: string | null;
     locked_until: string | null;
+    lease_owner: string | null;
     created_at: string;
     updated_at: string;
     expires_at: string;
@@ -245,13 +248,24 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         }
     }
 
-    async refreshRequestLease(input: { requestId: string; leaseMs: number; now?: Date }): Promise<boolean> {
+    async refreshRequestLease(input: {
+        requestId: string;
+        leaseMs: number;
+        ownerId?: string;
+        now?: Date;
+    }): Promise<boolean> {
         const now = input.now ?? new Date();
+        const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
+        const ownerClaim = input.ownerId ? 'lease_owner = COALESCE(lease_owner, ?), ' : '';
+        const params: unknown[] = [isoDate(addMilliseconds(now, input.leaseMs))];
+        if (input.ownerId) params.push(input.ownerId);
+        params.push(isoDate(now), input.requestId);
+        if (input.ownerId) params.push(input.ownerId);
         const result = this.requireDb()
             .prepare(
-                "UPDATE agent_requests SET locked_until = ?, updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending')"
+                `UPDATE agent_requests SET locked_until = ?, ${ownerClaim}updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending')${ownerCondition}`
             )
-            .run(isoDate(addMilliseconds(now, input.leaseMs)), isoDate(now), input.requestId);
+            .run(...(params as never[]));
         return result.changes > 0;
     }
 
@@ -268,8 +282,8 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
             const insertResult = this.requireDb()
                 .prepare(
                     `INSERT OR IGNORE INTO agent_requests
-                        (request_id, idempotency_key, request_hash, mode, status, request_json, locked_until, created_at, updated_at, expires_at)
-                     VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)`
+                        (request_id, idempotency_key, request_hash, mode, status, request_json, locked_until, lease_owner, created_at, updated_at, expires_at)
+                     VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`
                 )
                 .run(
                     requestId,
@@ -278,6 +292,7 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
                     input.mode,
                     serializeJson(input.requestJson),
                     lockedUntil,
+                    createLeaseOwnerId(),
                     nowIso,
                     nowIso,
                     expiresAt
@@ -329,20 +344,27 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
 
         this.requireDb()
             .prepare(
-                "UPDATE agent_requests SET status = 'running', locked_until = ?, updated_at = ?, expires_at = ? WHERE idempotency_key = ?"
+                "UPDATE agent_requests SET status = 'running', locked_until = ?, lease_owner = ?, updated_at = ?, expires_at = ? WHERE idempotency_key = ?"
             )
-            .run(lockedUntil, nowIso, expiresAt, input.idempotencyKey);
+            .run(lockedUntil, createLeaseOwnerId(), nowIso, expiresAt, input.idempotencyKey);
         return { type: 'acquired', record: this.mapRequestRow(this.getRequestRow(input.idempotencyKey)!) };
     }
 
     async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
         const db = this.requireDb();
         const nowIso = isoDate(input.now ?? new Date());
+        const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
+        const params: unknown[] = [serializeJson(input.response), nowIso, input.requestId];
+        if (input.ownerId) params.push(input.ownerId);
         const transaction = db.transaction(() => {
+            const result = db
+                .prepare(
+                    `UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ? WHERE request_id = ?${ownerCondition}`
+                )
+                .run(...(params as never[]));
+            // 租约已经不在自己手里：结果属于别人，连产物都不该落库。
+            if (result.changes === 0) return;
             this.insertArtifacts(input.artifacts);
-            db.prepare(
-                "UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ? WHERE request_id = ?"
-            ).run(serializeJson(input.response), nowIso, input.requestId);
         });
         transaction();
     }
@@ -355,9 +377,12 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
     async failRequest(input: FailAgentRequestInput): Promise<void> {
         const db = this.requireDb();
         const nowIso = isoDate(input.now ?? new Date());
+        const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
+        const params: unknown[] = [serializeJson(input.error), nowIso, input.requestId];
+        if (input.ownerId) params.push(input.ownerId);
         db.prepare(
-            "UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ? WHERE request_id = ?"
-        ).run(serializeJson(input.error), nowIso, input.requestId);
+            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ? WHERE request_id = ?${ownerCondition}`
+        ).run(...(params as never[]));
     }
 
     async releaseRequest(input: ReleaseAgentRequestInput): Promise<void> {
@@ -366,6 +391,7 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         if (!record) return;
         // 已完成的结果不能释放：那会把一次真实成功抹掉。
         if (record.status === 'succeeded') return;
+        if (!ownsRequestLease(record, input.ownerId)) return;
         const artifactIds = (
             db.prepare('SELECT id FROM agent_artifacts WHERE request_id = ?').all(input.requestId) as Array<{
                 id: string;
@@ -628,6 +654,7 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
             responseJson: parseJson<AgentImageResponse>(row.response_json),
             errorJson: parseJson<AgentErrorBody>(row.error_json),
             ...(row.locked_until ? { lockedUntil: row.locked_until } : {}),
+            ...(row.lease_owner ? { leaseOwner: row.lease_owner } : {}),
             createdAt: row.created_at,
             updatedAt: row.updated_at,
             expiresAt: row.expires_at
@@ -779,6 +806,12 @@ CREATE TABLE IF NOT EXISTS result_feedback (
     PRIMARY KEY (target_type, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_result_feedback_updated_at ON result_feedback(updated_at);
+`
+    },
+    {
+        id: '004_agent_request_lease_owner',
+        sql: `
+ALTER TABLE agent_requests ADD COLUMN lease_owner TEXT;
 `
     }
 ];

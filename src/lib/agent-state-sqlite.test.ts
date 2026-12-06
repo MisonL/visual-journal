@@ -23,6 +23,64 @@ describe('SqliteAgentStateStore', () => {
         await rm(tempDir, { recursive: true, force: true });
     });
 
+    it('scopes lease renewal and terminal writes to the current owner', async () => {
+        const requestJson = { prompt: 'sqlite lease owner' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-sqlite-owner',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const ownerId = begin.record.leaseOwner;
+        assert.ok(ownerId, 'acquired records must carry a lease owner');
+        assert.equal((await store.getRequest(begin.record.requestId))?.leaseOwner, ownerId);
+
+        // SQL 里的 owner 条件必须真的生效，而不是只靠内存实现。
+        assert.equal(
+            await store.refreshRequestLease({
+                requestId: begin.record.requestId,
+                leaseMs: 1000,
+                ownerId: 'stale-owner'
+            }),
+            false
+        );
+        assert.equal(
+            await store.refreshRequestLease({ requestId: begin.record.requestId, leaseMs: 1000, ownerId }),
+            true
+        );
+
+        await store.failRequest({
+            requestId: begin.record.requestId,
+            error: {
+                error: {
+                    code: 'unexpected_error',
+                    message: 'stale failure',
+                    retryable: false,
+                    request_id: begin.record.requestId
+                }
+            },
+            ownerId: 'stale-owner'
+        });
+        assert.equal((await store.getRequest(begin.record.requestId))?.status, 'running');
+
+        await store.failRequest({
+            requestId: begin.record.requestId,
+            error: {
+                error: {
+                    code: 'unexpected_error',
+                    message: 'real failure',
+                    retryable: false,
+                    request_id: begin.record.requestId
+                }
+            },
+            ownerId
+        });
+        assert.equal((await store.getRequest(begin.record.requestId))?.status, 'failed');
+    });
+
     it('frees the idempotency key when a cancelled request is released', async () => {
         const requestJson = { prompt: 'cancelled-run' };
         const requestHash = hashAgentPayload(requestJson);
@@ -989,7 +1047,7 @@ describe('SqliteAgentStateStore', () => {
             }>;
             assert.deepEqual(
                 rows.map((row) => row.id),
-                ['001_agent_state_core', '002_image_shares', '003_result_feedback']
+                ['001_agent_state_core', '002_image_shares', '003_result_feedback', '004_agent_request_lease_owner']
             );
         } finally {
             db.close();

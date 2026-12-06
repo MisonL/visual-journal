@@ -1420,12 +1420,14 @@ export async function saveAgentExecutionArtifacts(
 
 export async function completeAgentExecutionState(
     store: AgentStateStore,
-    execution: AgentRequestExecutionResult
+    execution: AgentRequestExecutionResult,
+    ownerId?: string
 ): Promise<void> {
     await store.completeRequest({
         requestId: execution.response.request_id,
         response: execution.stateResponse,
-        artifacts: []
+        artifacts: [],
+        ...(ownerId ? { ownerId } : {})
     });
 }
 

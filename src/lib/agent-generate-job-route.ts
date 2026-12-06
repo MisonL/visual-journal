@@ -50,6 +50,8 @@ export async function createAgentGenerateJobResponse(
             requestId,
             idempotencyKey,
             leaseMs,
+            // 带上这次执行拿到的租约标识：被接管之后旧执行写不进任何状态。
+            ownerId: beginResult.record.leaseOwner,
             preparation,
             transportEndpoint: options.transportEndpoint
         });
