@@ -104,7 +104,7 @@ export function startAgentGenerateJob(options: {
 type ResponseReadyResult =
     { type: 'response'; response: unknown } | { type: 'stored_error'; error: AgentErrorBody } | { type: 'running' };
 
-async function runAgentGenerateJob(options: {
+export async function runAgentGenerateJob(options: {
     store: AgentStateStore;
     request: AgentGenerateRequest;
     headers: Headers;
@@ -113,17 +113,26 @@ async function runAgentGenerateJob(options: {
     leaseMs: number;
     preparation?: AgentGeneratePreparation;
     transportEndpoint?: string;
+    /** 仅测试使用：替换真正的上游执行器。 */
+    execute?: typeof executeAgentGenerate;
 }): Promise<void> {
     let heartbeat: { stop: () => void } | undefined;
+    const abortController = new AbortController();
+    let leaseLost = false;
     try {
-        heartbeat = startAgentJobLeaseHeartbeat(options.store, options.requestId, options.leaseMs);
-        const execution = await executeAgentGenerate({
+        heartbeat = startAgentJobLeaseHeartbeat(options.store, options.requestId, options.leaseMs, () => {
+            leaseLost = true;
+            abortController.abort();
+        });
+        const execute = options.execute ?? executeAgentGenerate;
+        const execution = await execute({
             request: options.request,
             headers: options.headers,
             requestId: options.requestId,
             idempotencyKey: options.idempotencyKey,
             cached: false,
             preparation: options.preparation,
+            abortSignal: abortController.signal,
             transport: {
                 transport: 'agent_job_polling',
                 endpoint: options.transportEndpoint ?? AGENT_ENDPOINTS.create_generate_job,
@@ -132,21 +141,41 @@ async function runAgentGenerateJob(options: {
         });
         await persistAgentJobSuccess(options.store, execution, options.requestId);
     } catch (error) {
+        if (leaseLost) {
+            // 租约已经不在自己手里：状态归接管方管，这里不能覆盖成失败。
+            appLogger.warn('Agent job lease 已失效，放弃本次执行结果。', { requestId: options.requestId });
+            return;
+        }
         await failAgentJob(options.store, options.requestId, error);
     } finally {
         heartbeat?.stop();
     }
 }
 
-function startAgentJobLeaseHeartbeat(store: AgentStateStore, requestId: string, leaseMs: number): { stop: () => void } {
+export function startAgentJobLeaseHeartbeat(
+    store: AgentStateStore,
+    requestId: string,
+    leaseMs: number,
+    onLeaseLost?: () => void
+): { stop: () => void } {
     if (!Number.isFinite(leaseMs) || leaseMs <= 0) {
         throw new Error('leaseMs must be a positive number.');
     }
     const intervalMs = Math.max(100, Math.min(MAX_JOB_LEASE_REFRESH_INTERVAL_MS, Math.floor(leaseMs / 2)));
+    let leaseLost = false;
     const timer = setInterval(() => {
-        void store.refreshRequestLease({ requestId, leaseMs }).catch((error) => {
-            appLogger.error('刷新 Agent job lease 失败。', error);
-        });
+        void store
+            .refreshRequestLease({ requestId, leaseMs })
+            .then((refreshed) => {
+                // 记录已经不是 running/pending：说明这条 job 被别人接管或已终结。
+                // 继续跑只会重复调用上游、重复计费，所以立刻放弃。
+                if (refreshed || leaseLost) return;
+                leaseLost = true;
+                onLeaseLost?.();
+            })
+            .catch((error) => {
+                appLogger.error('刷新 Agent job lease 失败。', error);
+            });
     }, intervalMs);
     timer.unref?.();
     return {

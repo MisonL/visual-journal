@@ -1,0 +1,146 @@
+import { runAgentGenerateJob, startAgentJobLeaseHeartbeat } from './agent-job-service';
+import type { AgentStateStore } from './agent-state-store';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function heartbeatStore(refresh: () => Promise<boolean>): { store: AgentStateStore; calls: () => number } {
+    let calls = 0;
+    const store = {
+        refreshRequestLease: async () => {
+            calls += 1;
+            return refresh();
+        }
+    } as unknown as AgentStateStore;
+    return { store, calls: () => calls };
+}
+
+describe('agent job lease heartbeat', () => {
+    it('reports a lost lease exactly once', async () => {
+        const { store } = heartbeatStore(async () => false);
+        let lost = 0;
+        const heartbeat = startAgentJobLeaseHeartbeat(store, 'req-1', 200, () => {
+            lost += 1;
+        });
+        try {
+            await delay(650);
+        } finally {
+            heartbeat.stop();
+        }
+        assert.equal(lost, 1);
+    });
+
+    it('stays quiet while the lease keeps refreshing', async () => {
+        const { store, calls } = heartbeatStore(async () => true);
+        let lost = 0;
+        const heartbeat = startAgentJobLeaseHeartbeat(store, 'req-1', 200, () => {
+            lost += 1;
+        });
+        try {
+            await delay(450);
+        } finally {
+            heartbeat.stop();
+        }
+        assert.equal(lost, 0);
+        assert.ok(calls() >= 2, 'heartbeat should have refreshed more than once');
+    });
+
+    it('does not treat a storage error as a lost lease', async () => {
+        const { store } = heartbeatStore(async () => {
+            throw new Error('store unavailable');
+        });
+        let lost = 0;
+        const heartbeat = startAgentJobLeaseHeartbeat(store, 'req-1', 200, () => {
+            lost += 1;
+        });
+        try {
+            await delay(450);
+        } finally {
+            heartbeat.stop();
+        }
+        // 存储抖一下不等于租约被抢走，否则一次数据库超时就会白白中止一次付费生成。
+        assert.equal(lost, 0);
+    });
+
+    it('stops refreshing after stop()', async () => {
+        const { store, calls } = heartbeatStore(async () => true);
+        const heartbeat = startAgentJobLeaseHeartbeat(store, 'req-1', 200);
+        await delay(150);
+        heartbeat.stop();
+        const afterStop = calls();
+        await delay(300);
+        assert.equal(calls(), afterStop);
+    });
+
+    it('rejects a non-positive lease', () => {
+        const { store } = heartbeatStore(async () => true);
+        assert.throws(() => startAgentJobLeaseHeartbeat(store, 'req-1', 0), /leaseMs/);
+    });
+});
+
+describe('agent job lease loss', () => {
+    it('aborts the upstream call and leaves the record to the new owner', async () => {
+        const failed: string[] = [];
+        const store = {
+            refreshRequestLease: async () => false,
+            failRequest: async ({ requestId }: { requestId: string }) => {
+                failed.push(requestId);
+            }
+        } as unknown as AgentStateStore;
+
+        let signalAborted = false;
+        const execute = (async ({ abortSignal }: { abortSignal?: AbortSignal }) => {
+            await new Promise<void>((resolve) => {
+                const timer = setInterval(() => {
+                    if (abortSignal?.aborted) {
+                        clearInterval(timer);
+                        signalAborted = true;
+                        resolve();
+                    }
+                }, 20);
+            });
+            throw new Error('aborted');
+        }) as unknown as NonNullable<Parameters<typeof runAgentGenerateJob>[0]['execute']>;
+
+        await runAgentGenerateJob({
+            store,
+            request: {} as never,
+            headers: new Headers(),
+            requestId: 'req-lost',
+            idempotencyKey: 'idem-lost',
+            leaseMs: 200,
+            execute
+        });
+
+        assert.equal(signalAborted, true, 'the in-flight upstream call must be aborted');
+        // 租约已经不在自己手里，写失败状态会覆盖接管方的记录。
+        assert.deepEqual(failed, []);
+    });
+
+    it('still records a failure when the job fails while holding the lease', async () => {
+        const failed: string[] = [];
+        const store = {
+            refreshRequestLease: async () => true,
+            failRequest: async ({ requestId }: { requestId: string }) => {
+                failed.push(requestId);
+            }
+        } as unknown as AgentStateStore;
+
+        const execute = (async () => {
+            throw new Error('upstream exploded');
+        }) as unknown as NonNullable<Parameters<typeof runAgentGenerateJob>[0]['execute']>;
+
+        await runAgentGenerateJob({
+            store,
+            request: {} as never,
+            headers: new Headers(),
+            requestId: 'req-held',
+            idempotencyKey: 'idem-held',
+            leaseMs: 200,
+            execute
+        });
+
+        assert.deepEqual(failed, ['req-held']);
+    });
+});
