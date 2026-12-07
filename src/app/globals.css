@@ -429,6 +429,20 @@
         }
     }
 
+    @media (max-width: 1023px) {
+        /* 手机和内置 WebView 自己会画滚动提示；常驻的自定义滚动条只有 8px，
+           却浮在卡片外侧，在企微里看起来像一条无主的灰条。 */
+        html::-webkit-scrollbar,
+        .literary-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+
+        html,
+        .literary-scrollbar {
+            scrollbar-width: none;
+        }
+    }
+
     @media (max-width: 1023px) and (max-height: 480px) {
         #mobile-creation-sheet {
             overflow-y: auto;

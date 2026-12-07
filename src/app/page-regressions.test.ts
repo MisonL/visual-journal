@@ -299,6 +299,11 @@ describe('page state regressions', () => {
             /#mobile-creation-sheet \.mobile-creation-sheet-handle\s*\{[\s\S]*?background: var\(--card\);/
         );
         assert.match(styles, /\.mobile-drawer-form-content\s*\{[\s\S]*?overflow: visible;/);
+        // 手机端交给系统滚动提示，避免自定义 8px 滚动条浮在卡片外侧。
+        assert.match(
+            styles,
+            /@media \(max-width: 1023px\) \{[\s\S]*?\.literary-scrollbar::-webkit-scrollbar \{\s*display: none;/
+        );
     });
 
     it('moves keyboard mode focus into the newly active non-inert form', async () => {
