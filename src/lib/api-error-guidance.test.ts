@@ -54,10 +54,51 @@ const translate = (key: string, values?: Record<string, string | number>) => {
         'error.adviceQuotaSingleChannel': '上游渠道余额不足，请给该渠道充值后重试。',
         'error.adviceUpstreamSingleChannel': '上游或 API 中转站异常。请稍后重试；持续失败请检查渠道配置。',
         'error.adviceChannelUnavailableSingle':
-            '当前唯一的图片渠道不可用，请稍后重试；持续失败请检查该渠道的配置与密钥。'
+            '当前唯一的图片渠道不可用，请稍后重试；持续失败请检查该渠道的配置与密钥。',
+        'error.adviceChannelUnavailableWithWait': '所有图片渠道都在冷却，约 {seconds} 秒后自动恢复，届时可直接重试。'
     };
     return (messages[key] || key).replace(/\{(\w+)\}/g, (match, valueKey) => String(values?.[valueKey] ?? match));
 };
+
+describe('cooldown advice', () => {
+    it('tells the user how long to wait when the server says so', () => {
+        const message = buildUserFacingApiErrorMessage({
+            message: '当前没有支持 images-non-stream 的健康渠道凭证。',
+            status: 503,
+            code: 'channel_unavailable',
+            retryAfterSeconds: 90,
+            hasAlternativeChannel: false,
+            t: translate
+        });
+
+        // 单渠道也照样给等待时间：这时「切换渠道」根本做不到。
+        assert.match(message, /约 90 秒后自动恢复/);
+        assert.doesNotMatch(message, /切换/);
+    });
+
+    it('falls back to the generic advice when no wait window is known', () => {
+        const message = buildUserFacingApiErrorMessage({
+            message: '当前没有支持 images-non-stream 的健康渠道凭证。',
+            status: 503,
+            code: 'channel_unavailable',
+            t: translate
+        });
+
+        assert.match(message, /请等待恢复探测或切换渠道配置/);
+    });
+
+    it('ignores a nonsense wait window instead of printing it', () => {
+        const message = buildUserFacingApiErrorMessage({
+            message: '当前没有可用的健康渠道凭证。',
+            status: 503,
+            code: 'channel_unavailable',
+            retryAfterSeconds: 0,
+            t: translate
+        });
+
+        assert.match(message, /请等待恢复探测或切换渠道配置/);
+    });
+});
 
 describe('buildUserFacingApiErrorMessage', () => {
     it('adds credential advice for authentication and authorization failures', () => {

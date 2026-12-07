@@ -587,6 +587,7 @@ const messages: Record<Locale, Record<string, string>> = {
         'error.adviceContentPolicy':
             '改写提示词后重试（换一种描述方式、去掉可能触发审核的措辞）；重试相同提示词不会通过。',
         'error.adviceChannelUnavailable': '当前没有健康的图片渠道，请等待恢复探测或切换渠道配置。',
+        'error.adviceChannelUnavailableWithWait': '所有图片渠道都在冷却，约 {seconds} 秒后自动恢复，届时可直接重试。',
         'error.adviceChannelUnavailableSingle':
             '当前唯一的图片渠道不可用，请稍后重试；持续失败请检查该渠道的配置与密钥。',
         'error.adviceValidation': '请修正请求参数后再试；这类错误不会通过重试解决。',
@@ -1268,6 +1269,8 @@ const messages: Record<Locale, Record<string, string>> = {
             'Rephrase the prompt and try again (describe it differently, remove wording that may trigger moderation). Retrying the same prompt will not pass.',
         'error.adviceChannelUnavailable':
             'No healthy image channel is available. Wait for recovery or switch channels.',
+        'error.adviceChannelUnavailableWithWait':
+            'All image channels are cooling down and should recover in about {seconds} seconds; retry then.',
         'error.adviceChannelUnavailableSingle':
             'The only image channel is unavailable. Retry later; if it keeps failing, check its configuration and key.',
         'error.adviceValidation': 'Correct the request parameters and try again; retrying will not fix this error.',
@@ -1342,6 +1345,12 @@ const messages: Record<Locale, Record<string, string>> = {
         'alert.maskLoadFailed': 'Failed to load the uploaded mask image to check dimensions.',
         'alert.pasteMaxImages': 'Cannot paste: Maximum of {count} images reached.'
     }
+};
+
+/** 中英两份词典必须同键：少一边就会在界面上直接渲染出 key。 */
+export const localeMessageKeys: Record<Locale, string[]> = {
+    'zh-CN': Object.keys(messages['zh-CN']),
+    'en-US': Object.keys(messages['en-US'])
 };
 
 type I18nContextValue = {

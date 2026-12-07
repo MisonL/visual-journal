@@ -11,6 +11,11 @@ export type ApiErrorSummary = {
      * 否则给出一条用户根本执行不了的建议。
      */
     hasAlternativeChannel?: boolean;
+    /**
+     * 服务端给出的重试等待秒数（渠道冷却）。有的话直接把等待时间告诉用户，
+     * 比「请等待恢复探测」可执行得多。
+     */
+    retryAfterSeconds?: number;
 };
 
 export type ApiErrorNotice = {
@@ -22,7 +27,13 @@ export type ApiErrorNotice = {
 };
 
 export function buildUserFacingApiErrorMessage(options: ApiErrorSummary & { t: Translate }): string {
-    const advice = buildApiErrorAdvice(options.status, options.code, options.t, options.hasAlternativeChannel);
+    const advice = buildApiErrorAdvice(
+        options.status,
+        options.code,
+        options.t,
+        options.hasAlternativeChannel,
+        options.retryAfterSeconds
+    );
     if (!advice) return options.message;
 
     return options.t('error.apiFailedWithAdvice', {
@@ -46,7 +57,8 @@ export function buildBatchPartialFailureMessage(options: {
                     status: error.status,
                     code: error.code,
                     t: options.t,
-                    hasAlternativeChannel: options.hasAlternativeChannel
+                    hasAlternativeChannel: options.hasAlternativeChannel,
+                    retryAfterSeconds: error.retryAfterSeconds
                 })}`
         )
         .join(' ');
@@ -66,7 +78,8 @@ function buildApiErrorAdvice(
     status: number | undefined,
     code: string | undefined,
     t: Translate,
-    hasAlternativeChannel?: boolean
+    hasAlternativeChannel?: boolean,
+    retryAfterSeconds?: number
 ): string | null {
     // 单渠道部署时，「切换可用渠道」是用户执行不了的建议，换成可执行的说法。
     const allowChannelSwitch = hasAlternativeChannel !== false;
@@ -75,6 +88,10 @@ function buildApiErrorAdvice(
     }
     if (code === 'upstream_content_policy') return t('error.adviceContentPolicy');
     if (code === 'channel_unavailable') {
+        // 知道还要等多久就不要让用户猜：直接给出等待时间。
+        if (typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+            return t('error.adviceChannelUnavailableWithWait', { seconds: Math.ceil(retryAfterSeconds) });
+        }
         return allowChannelSwitch ? t('error.adviceChannelUnavailable') : t('error.adviceChannelUnavailableSingle');
     }
     if (code === 'validation_error') return t('error.adviceValidation');

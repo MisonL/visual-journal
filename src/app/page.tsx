@@ -563,13 +563,19 @@ type LoadedWebuiImageRetentionState = {
 class ApiRequestError extends Error {
     readonly status?: number;
     readonly code?: string;
+    readonly retryAfterSeconds?: number;
     readonly preserveDisplayedError: boolean;
 
-    constructor(message: string, status?: number, options: { preserveDisplayedError?: boolean; code?: string } = {}) {
+    constructor(
+        message: string,
+        status?: number,
+        options: { preserveDisplayedError?: boolean; code?: string; retryAfterSeconds?: number } = {}
+    ) {
         super(message);
         this.name = 'ApiRequestError';
         this.status = status;
         this.code = options.code;
+        this.retryAfterSeconds = options.retryAfterSeconds;
         this.preserveDisplayedError = options.preserveDisplayedError === true;
     }
 }
@@ -591,13 +597,24 @@ function getLocalizedImageDimensionMismatchError(
     });
 }
 
+/** 服务端只在真的处于渠道冷却时给出这个字段；脏值一律当没有。 */
+function readRetryAfterSeconds(value: unknown): number | undefined {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+    return value;
+}
+
 function summarizeApiError(
     error: unknown,
     fallbackMessage: string,
     t: ReturnType<typeof useI18n>['t']
-): { message: string; status?: number; code?: string } {
+): { message: string; status?: number; code?: string; retryAfterSeconds?: number } {
     if (error instanceof ApiRequestError) {
-        return { message: error.message, status: error.status, code: error.code };
+        return {
+            message: error.message,
+            status: error.status,
+            code: error.code,
+            retryAfterSeconds: error.retryAfterSeconds
+        };
     }
     if (error instanceof BatchPausedError) {
         return { message: t('batch.pausedFailure') };
@@ -2484,6 +2501,7 @@ export default function HomePage() {
                 clientRequestId?: string;
                 expected_dimensions?: string;
                 actual_dimensions?: string | null;
+                retry_after_seconds?: number;
             };
             try {
                 result = await response.json();
@@ -2536,10 +2554,12 @@ export default function HomePage() {
                     : resultCode === 'image_dimension_mismatch'
                       ? getLocalizedImageDimensionMismatchError(t, result.expected_dimensions, result.actual_dimensions)
                       : getLocalizedImageRequestError(t, response.status);
+                const retryAfterSeconds = readRetryAfterSeconds(result.retry_after_seconds);
                 throw new ApiRequestError(localizedMessage, response.status, {
                     code: contentPolicyRejected
                         ? 'upstream_content_policy'
-                        : classifyApiErrorCode(resultCode, upstreamErrorMessage)
+                        : classifyApiErrorCode(resultCode, upstreamErrorMessage),
+                    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds })
                 });
             }
 
