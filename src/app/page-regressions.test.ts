@@ -245,7 +245,7 @@ describe('page state regressions', () => {
         );
         assert.match(
             source,
-            /const activeRequestSummaryLabel = t\('workbench\.requestSummary', \{\s*count: activeRequestedImageCount\s*\}\);/
+            /const activeRequestSummaryLabel =[\s\S]*?t\('workbench\.requestSummary', \{ count: activeRequestedImageCount \}\)[\s\S]*?t\('workbench\.requestSummaryEmpty'\)/
         );
         assert.match(source, /requestSummaryLabel=\{activeRequestSummaryLabel\}/);
         assert.doesNotMatch(source, /workbench\.taskSummary/);

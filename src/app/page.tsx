@@ -1008,9 +1008,10 @@ export default function HomePage() {
             : mode === 'generate'
               ? genN[0]
               : editN[0];
-    const activeRequestSummaryLabel = t('workbench.requestSummary', {
-        count: activeRequestedImageCount
-    });
+    const activeRequestSummaryLabel =
+        activeRequestedImageCount > 0
+            ? t('workbench.requestSummary', { count: activeRequestedImageCount })
+            : t('workbench.requestSummaryEmpty');
     const activeParallelBatchVisible = resolveStreamingBatchToggleState({
         allowStreamingBatch: streamingBatchEnabled,
         userEnabled: enableParallelBatch,
@@ -4531,8 +4532,13 @@ export default function HomePage() {
                                     channelRouting={runtimeCapabilities?.channelRouting ?? null}
                                     runtimeLastFailure={runtimeCapabilities?.streamingBatch.lastFailure ?? null}
                                 />
-                                <LanguageSelector />
-                                <ThemeToggle className='text-muted-foreground' />
+                                <div
+                                    data-workbench-preferences
+                                    className='border-border bg-card/80 flex shrink-0 items-center gap-0 overflow-hidden rounded-md border shadow-sm'>
+                                    <LanguageSelector />
+                                    <span className='bg-border h-5 w-px shrink-0' aria-hidden='true' />
+                                    <ThemeToggle className='text-muted-foreground' />
+                                </div>
                                 <div className='text-muted-foreground hidden items-center sm:flex'>
                                     <button
                                         type='button'
@@ -4950,7 +4956,7 @@ export default function HomePage() {
                                     type='button'
                                     onClick={handleMobilePrimaryAction}
                                     disabled={mobilePrimaryDisabled}
-                                    className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground min-h-11 min-w-0 flex-1 disabled:opacity-100 disabled:shadow-none'>
+                                    className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary/45 disabled:text-primary-foreground/85 min-h-11 min-w-0 flex-1 disabled:opacity-100 disabled:shadow-none'>
                                     {(isLoading || isSendingToEdit) && (
                                         <Loader2 className='mr-2 h-4 w-4 animate-spin' />
                                     )}

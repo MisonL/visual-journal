@@ -430,6 +430,21 @@
     }
 
     @media (max-width: 1023px) {
+        /* 语言和主题读起来像两个不相干的控件；手机上让它们共用一层外框，
+           变成一组设置开关。 */
+        [data-workbench-preferences] [data-language-selector],
+        [data-workbench-preferences] [data-theme-toggle] {
+            border-width: 0;
+            border-radius: 0;
+            background-color: transparent;
+            box-shadow: none;
+        }
+
+        [data-workbench-preferences] [data-theme-toggle] {
+            width: 2.75rem;
+            height: 2.75rem;
+        }
+
         /* 手机和内置 WebView 自己会画滚动提示；常驻的自定义滚动条只有 8px，
            却浮在卡片外侧，在企微里看起来像一条无主的灰条。 */
         html::-webkit-scrollbar,

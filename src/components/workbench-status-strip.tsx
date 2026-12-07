@@ -74,6 +74,16 @@ export function WorkbenchStatusStrip({
                 : runtimeHealthStatus === 'route-limited'
                   ? t('app.apiRouteLimited')
                   : t('app.apiDisconnected');
+    const runtimeStatusShortLabel =
+        runtimeHealthStatus === 'custom-override'
+            ? t('app.apiCustomOverrideShort')
+            : runtimeHealthStatus === 'checking'
+              ? t('app.apiRuntimeCheckingShort')
+              : runtimeHealthStatus === 'runtime-ready'
+                ? t('app.apiRuntimeReadyShort')
+                : runtimeHealthStatus === 'route-limited'
+                  ? t('app.apiRouteLimitedShort')
+                  : t('app.apiDisconnectedShort');
     const runtimeStatusColorClass =
         runtimeHealthStatus === 'custom-override'
             ? 'text-amber-700 dark:text-amber-300'
@@ -109,7 +119,8 @@ export function WorkbenchStatusStrip({
                         runtimeHealthStatus === 'checking' && 'animate-spin'
                     )}
                 />
-                {runtimeStatusLabel}
+                <span className='sm:hidden'>{runtimeStatusShortLabel}</span>
+                <span className='hidden sm:inline'>{runtimeStatusLabel}</span>
             </span>
             {hasRequestModeDetails ? (
                 <details className='group static max-w-full shrink-0 sm:relative sm:basis-auto'>
@@ -118,7 +129,7 @@ export function WorkbenchStatusStrip({
                         aria-label={t('app.requestModeHealth')}
                         title={t('app.requestModeHealth')}
                         className={cn(
-                            'border-border bg-card inline-flex min-h-11 min-w-11 cursor-pointer list-none items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 sm:min-h-7 sm:min-w-0 sm:justify-start sm:px-2.5 sm:py-1',
+                            'sm:border-border sm:bg-card inline-flex min-h-11 min-w-11 cursor-pointer list-none items-center justify-center gap-1.5 rounded-md border border-transparent bg-transparent px-2 py-0.5 sm:min-h-7 sm:min-w-0 sm:justify-start sm:px-2.5 sm:py-1',
                             hasRouteWarnings
                                 ? 'text-amber-700 dark:text-amber-300'
                                 : 'text-emerald-700 dark:text-emerald-300'
@@ -179,7 +190,7 @@ export function WorkbenchStatusStrip({
                     data-request-mode-placeholder='true'
                     aria-hidden='true'
                     className='relative max-w-full shrink-0 sm:basis-auto'>
-                    <span className='border-border bg-card text-muted-foreground inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 sm:min-h-7 sm:min-w-0 sm:justify-start sm:px-2.5 sm:py-1'>
+                    <span className='text-muted-foreground sm:border-border sm:bg-card inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-none border border-transparent bg-transparent px-2 py-0.5 sm:min-h-7 sm:min-w-0 sm:justify-start sm:px-2.5 sm:py-1'>
                         <CircleAlert className='h-3.5 w-3.5' />
                         <span className='sr-only sm:not-sr-only'>{t('app.requestModeHealth')}</span>
                     </span>
