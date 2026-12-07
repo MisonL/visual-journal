@@ -203,6 +203,34 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         }
     });
 
+    it('tells the page that a cooling channel is worth retrying, with the wait window', async () => {
+        const { POST } = await import('./route');
+        const { getServerChannelState } = await import('@/lib/server-channel-router');
+        process.env.OPENAI_CHANNEL_1_ID = 'cooling-channel';
+        process.env.OPENAI_CHANNEL_1_API_KEYS = 'test-key';
+        process.env.OPENAI_CHANNEL_FAILURE_COOLDOWN_ENABLED = 'true';
+        process.env.OPENAI_CHANNEL_FAILURE_COOLDOWN_MS = '60000';
+
+        try {
+            const state = getServerChannelState();
+            const credential = state.config.credentials[0];
+            assert.ok(credential);
+            state.router?.reportFailure(credential, { scope: 'channel' });
+
+            const response = await POST(imageFormRequest({ streamMode: 'non_stream', stream: false }));
+
+            assert.equal(response.status, 503);
+            const body = (await response.json()) as Record<string, unknown>;
+            assert.equal(body.code, 'channel_unavailable');
+            // 冷却会自己恢复：是可重试的，而且告诉客户端等多久。
+            assert.equal(body.retryable, true);
+            assert.ok(typeof body.retry_after_seconds === 'number' && (body.retry_after_seconds as number) > 0);
+        } finally {
+            delete process.env.OPENAI_CHANNEL_FAILURE_COOLDOWN_ENABLED;
+            delete process.env.OPENAI_CHANNEL_FAILURE_COOLDOWN_MS;
+        }
+    });
+
     it('routes automatic page SSE to a healthy channel when another SSE channel is marked unavailable', async () => {
         const { POST } = await import('./route');
         const { getServerChannelState } = await import('@/lib/server-channel-router');

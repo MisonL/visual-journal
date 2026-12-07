@@ -170,6 +170,8 @@ export type ChannelFailureReason = {
     scope: 'credential' | 'channel';
     status?: number;
     code?: string;
+    /** 上游通过 Retry-After / retry_after_seconds 给出的等待窗口，冷却取两者较大值。 */
+    retryAfterMs?: number;
     requestId?: string;
     requestMode?: ChannelRequestMode;
     message?: string;
@@ -255,6 +257,10 @@ const MAX_RECOVERY_PROBE_ATTEMPTS = 5;
 // 冷却上限：配置里多写两个零（或把秒当毫秒）不该让渠道在人类时间尺度上永久不可用。
 // 选 24 小时是因为它远大于任何合理的运维窗口，又远小于「等于永久」。
 const MAX_FAILURE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function buildChannelUnavailableDetails(retryAfterSeconds?: number): Record<string, unknown> | undefined {
+    return retryAfterSeconds === undefined ? undefined : { retry_after_seconds: retryAfterSeconds };
+}
 
 function normalizeFailureCooldownMs(value: number): number {
     if (!Number.isFinite(value)) return DEFAULT_FAILURE_COOLDOWN_MS;
@@ -440,13 +446,18 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
     const setCooldown = (
         credential: ChannelCredential,
         scope: 'credential' | 'channel',
-        requestMode?: ChannelRequestMode
+        requestMode?: ChannelRequestMode,
+        upstreamRetryAfterMs?: number
     ): { cooldownApplied: boolean; cooldownUntil: number; retryAfterMs: number } => {
         if (!failureCooldownEnabled) {
             return { cooldownApplied: false, cooldownUntil: now(), retryAfterMs: 0 };
         }
         // 渠道级配置同样要钳制：抄错一个数量级就等于把这个渠道永久拉黑。
-        const cooldownMs = normalizeFailureCooldownMs(credential.failureCooldownMs ?? failureCooldownMs);
+        // 上游给了 Retry-After 就按它来（例如 429 限流窗口），避免冷却结束后立刻再撞一次。
+        const baseCooldownMs = credential.failureCooldownMs ?? failureCooldownMs;
+        const cooldownMs = normalizeFailureCooldownMs(
+            Math.max(baseCooldownMs, Number.isFinite(upstreamRetryAfterMs) ? (upstreamRetryAfterMs as number) : 0)
+        );
         const unhealthyUntil = now() + cooldownMs;
         if (scope === 'channel') {
             if (requestMode) {
@@ -474,6 +485,28 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
         if (options.requireProbeForRecovery) probeRequiredCredentialIds.add(credential.id);
         return { cooldownApplied: true, cooldownUntil: unhealthyUntil, retryAfterMs: cooldownMs };
     };
+    const nextCooldownRetryAfterSeconds = (requestMode?: ChannelRequestMode): number | undefined => {
+        const currentTime = now();
+        let earliest: number | undefined;
+        for (const credential of options.credentials) {
+            const marks = [
+                unhealthyUntilByCredentialId.get(credential.id),
+                unhealthyUntilByChannelId.get(credential.channelId),
+                ...(requestMode
+                    ? [
+                          unhealthyUntilByCredentialRequestMode.get(credentialRequestModeKey(credential, requestMode)),
+                          unhealthyUntilByChannelRequestMode.get(channelRequestModeKey(credential, requestMode))
+                      ]
+                    : [])
+            ];
+            for (const mark of marks) {
+                if (typeof mark !== 'number' || mark <= currentTime) continue;
+                earliest = earliest === undefined ? mark : Math.min(earliest, mark);
+            }
+        }
+        return earliest === undefined ? undefined : Math.max(1, Math.ceil((earliest - currentTime) / 1000));
+    };
+
     const buildProbeAttemptKey = (candidate: ChannelRecoveryProbeCandidate): string =>
         `${candidate.scope}|${candidate.credential.id}|${candidate.credential.channelId}|${candidate.requestMode ?? ''}`;
 
@@ -515,7 +548,7 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
                     ? `当前没有支持 ${requestMode} 的健康渠道凭证。请调整请求策略或 OPENAI_CHANNEL_N_REQUEST_MODES。`
                     : '当前没有可用的健康渠道凭证。',
                 503,
-                undefined,
+                buildChannelUnavailableDetails(nextCooldownRetryAfterSeconds(requestMode)),
                 'channel_unavailable'
             );
         }
@@ -525,7 +558,8 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
                 options.credentials,
                 nextIndex,
                 (candidate) => isEligible(candidate, requestMode) && isHealthyForRequestMode(candidate, requestMode),
-                requestMode
+                requestMode,
+                nextCooldownRetryAfterSeconds(requestMode)
             );
             nextIndex = credential.nextIndex;
             return credential.value;
@@ -550,7 +584,7 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
                 ? `当前没有支持 ${requestMode} 的健康渠道凭证。请调整请求策略或 OPENAI_CHANNEL_N_REQUEST_MODES。`
                 : '当前没有可用的健康渠道凭证。',
             503,
-            undefined,
+            buildChannelUnavailableDetails(nextCooldownRetryAfterSeconds(requestMode)),
             'channel_unavailable'
         );
     };
@@ -630,7 +664,7 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
                 ...(requestMode ? { requestMode } : {})
             };
             recordFailure(credential, scope, lastFailure, requestMode);
-            const cooldown = setCooldown(credential, scope, requestMode);
+            const cooldown = setCooldown(credential, scope, requestMode, lastFailure.retryAfterMs);
             return {
                 scope,
                 cooldownApplied: cooldown.cooldownApplied,
@@ -806,7 +840,7 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
                 ...(candidate.requestMode ? { requestMode: candidate.requestMode } : {})
             };
             recordFailure(candidate.credential, candidate.scope, lastFailure, candidate.requestMode);
-            setCooldown(candidate.credential, candidate.scope, candidate.requestMode);
+            setCooldown(candidate.credential, candidate.scope, candidate.requestMode, lastFailure.retryAfterMs);
 
             const attemptKey = buildProbeAttemptKey(candidate);
             const attempts = (probeFailureCounts.get(attemptKey) ?? 0) + 1;
@@ -1080,7 +1114,8 @@ function selectRoundRobinHealthy(
     credentials: ChannelCredential[],
     startIndex: number,
     isHealthy: (credential: ChannelCredential) => boolean,
-    requestMode?: ChannelRequestMode
+    requestMode?: ChannelRequestMode,
+    retryAfterSeconds?: number
 ): { value: ChannelCredential; nextIndex: number } {
     for (let offset = 0; offset < credentials.length; offset += 1) {
         const index = (startIndex + offset) % credentials.length;
@@ -1098,7 +1133,7 @@ function selectRoundRobinHealthy(
             ? `当前没有支持 ${requestMode} 的健康渠道凭证。请调整请求策略或 OPENAI_CHANNEL_N_REQUEST_MODES。`
             : '当前没有可用的健康渠道凭证。',
         503,
-        undefined,
+        buildChannelUnavailableDetails(retryAfterSeconds),
         'channel_unavailable'
     );
 }
@@ -1299,14 +1334,36 @@ export function describeChannelFailure(
     scope: 'credential' | 'channel',
     at = Date.now()
 ): ChannelFailureReason {
+    const retryAfterMs = readRetryAfterMs(error);
     return {
         at,
         scope,
         ...readStatusField(error),
         ...readErrorStringField(error, 'code'),
         ...readRequestIdField(error),
-        ...readErrorStringField(error, 'message')
+        ...readErrorStringField(error, 'message'),
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
     };
+}
+
+function readRetryAfterMs(error: unknown): number | undefined {
+    if (typeof error !== 'object' || error === null) return undefined;
+    const record = error as Record<string, unknown>;
+    const directMs = record.retryAfterMs;
+    if (typeof directMs === 'number' && Number.isFinite(directMs) && directMs > 0) return directMs;
+    const seconds = record.retryAfterSeconds ?? record.retry_after_seconds;
+    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+    const response = record.response;
+    if (typeof response === 'object' && response !== null) {
+        const headers = (response as { headers?: unknown }).headers;
+        const raw =
+            typeof headers === 'object' && headers !== null && 'get' in headers
+                ? (headers as { get(name: string): string | null }).get('retry-after')
+                : undefined;
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed * 1000 : undefined;
+    }
+    return undefined;
 }
 
 export function toPublicChannelFailure(

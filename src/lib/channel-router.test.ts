@@ -285,6 +285,49 @@ describe('parseChannelPoolConfig', () => {
     });
 });
 
+describe('upstream retry window', () => {
+    const buildConfig = () =>
+        parseChannelPoolConfig({
+            OPENAI_CHANNEL_1_ID: 'limited',
+            OPENAI_CHANNEL_1_API_KEYS: 'configured'
+        });
+
+    it('waits at least as long as the upstream Retry-After on a rate limit', () => {
+        const config = buildConfig();
+        const credential = config.credentials[0];
+        assert.ok(credential);
+        let currentTime = 1000;
+        const router = createChannelRouter({ ...config, now: () => currentTime, failureCooldownMs: 1000 });
+
+        const report = router.reportFailure(credential, {
+            scope: 'credential',
+            reason: { at: currentTime, scope: 'credential', status: 429, retryAfterMs: 120_000 }
+        });
+
+        // 默认冷却只有 1 秒，但上游说等 120 秒，就不该 1 秒后再去撞一次。
+        assert.equal(report.retryAfterMs, 120_000);
+        currentTime += 60_000;
+        assert.throws(() => router.select(), /没有可用的健康渠道凭证/);
+        currentTime += 61_000;
+        assert.equal(router.select().id, credential.id);
+    });
+
+    it('reads the retry window out of a response header', () => {
+        const config = buildConfig();
+        const credential = config.credentials[0];
+        assert.ok(credential);
+        const reason = describeChannelFailure(
+            {
+                status: 429,
+                message: 'rate limited',
+                response: { headers: { get: (name: string) => (name === 'retry-after' ? '90' : null) } }
+            },
+            'credential'
+        );
+        assert.equal(reason.retryAfterMs, 90_000);
+    });
+});
+
 describe('failure cooldown bounds', () => {
     const DAY_MS = 24 * 60 * 60 * 1000;
     const buildConfig = () =>

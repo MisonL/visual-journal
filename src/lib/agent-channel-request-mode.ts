@@ -168,6 +168,27 @@ function normalizeChannelSelectionError(
     const requestMode = fallbackApplied
         ? (requestModePlan.fallback ?? requestModePlan.preferred)
         : requestModePlan.preferred;
+    // 全渠道冷却不是配置错误：它是暂时的，客户端应该按 retry_after_seconds 重试。
+    // 只有明确带等待窗口（也就是真的在冷却）才这样判；「渠道压根配不出这个模式」仍算配置问题。
+    const retryAfterSeconds = error.code === 'channel_unavailable' ? readRetryAfterSeconds(error.details) : undefined;
+    if (error.code === 'channel_unavailable' && retryAfterSeconds !== undefined) {
+        return new AgentApiError({
+            code: 'channel_unavailable',
+            message: error.message,
+            status: error.status,
+            retryable: true,
+            ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+            details: error.details,
+            diagnostics: {
+                channel_request_mode: requestMode,
+                channel_request_mode_fallback_applied: fallbackApplied,
+                route_decision: buildAgentChannelRequestModeDecision({
+                    requestModePlan,
+                    selection: { requestMode, fallbackApplied }
+                })
+            }
+        });
+    }
     return new AgentApiError({
         code: error.status >= 500 ? 'configuration_error' : 'validation_error',
         message: error.message,
@@ -187,4 +208,9 @@ function normalizeChannelSelectionError(
             })
         }
     });
+}
+
+function readRetryAfterSeconds(details: Record<string, unknown> | undefined): number | undefined {
+    const value = details?.retry_after_seconds;
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.ceil(value) : undefined;
 }

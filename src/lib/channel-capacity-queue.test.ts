@@ -2,6 +2,46 @@ import { ChannelCapacityQueueError, createChannelCapacityQueue } from './channel
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+describe('capacity lease guard', () => {
+    it('reclaims a lease whose response was never drained', async () => {
+        const queue = createChannelCapacityQueue({
+            enabled: true,
+            capacityPerKey: 1,
+            maxWaitMs: 1000,
+            maxSize: 10,
+            maxLeaseMs: 20
+        });
+
+        // 模拟「响应体既没读完也没取消」：只有 acquire，没有 release。
+        await queue.acquire('leaked');
+        assert.deepEqual(queue.summary().keys, [{ key: 'leaked', active: 1, queued: 0 }]);
+
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        assert.deepEqual(queue.summary().keys, []);
+
+        // 兜底回收之后，同一把凭证必须能立刻再拿一次，否则就是永久排队。
+        const again = await queue.acquire('leaked');
+        assert.equal(again.queued, false);
+        again.release();
+    });
+
+    it('clears the guard when the lease is released normally', async () => {
+        const queue = createChannelCapacityQueue({
+            enabled: true,
+            capacityPerKey: 1,
+            maxWaitMs: 1000,
+            maxSize: 10,
+            maxLeaseMs: 20
+        });
+        const lease = await queue.acquire('normal');
+        lease.release();
+        // 正常释放之后，兜底计时器不该再动计数（重复 release 是幂等的）。
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        assert.deepEqual(queue.summary().keys, []);
+        assert.equal(lease.release(), undefined);
+    });
+});
+
 describe('createChannelCapacityQueue', () => {
     it('queues requests per key and releases them in FIFO order', async () => {
         let currentTime = 1000;

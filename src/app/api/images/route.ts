@@ -1083,10 +1083,15 @@ export async function POST(request: NextRequest) {
         let errorCode: string | undefined;
         let status = 500;
 
+        let retryAfterSeconds: number | undefined;
         if (error instanceof RequestValidationError) {
             errorMessage = error.message;
             errorCode = classifyApiErrorCode(readErrorCode(error), errorMessage) || 'validation_error';
             status = error.status;
+            const hinted = error.details?.retry_after_seconds;
+            if (typeof hinted === 'number' && Number.isFinite(hinted) && hinted > 0) {
+                retryAfterSeconds = Math.ceil(hinted);
+            }
         } else if (error instanceof Error) {
             errorMessage = redactErrorText(error.message);
             errorCode = classifyApiErrorCode(readErrorCode(error), errorMessage);
@@ -1135,8 +1140,11 @@ export async function POST(request: NextRequest) {
             {
                 error: errorMessage,
                 ...(errorCode ? { code: errorCode } : {}),
-                ...(['upstream_quota_exhausted', 'channel_unavailable'].includes(errorCode || '')
-                    ? { retryable: false }
+                // 渠道冷却会自己恢复，是可重试的；上游额度耗尽则不是。
+                ...(errorCode === 'upstream_quota_exhausted' ? { retryable: false } : {}),
+                ...(errorCode === 'channel_unavailable' ? { retryable: true } : {}),
+                ...(errorCode === 'channel_unavailable' && retryAfterSeconds !== undefined
+                    ? { retry_after_seconds: retryAfterSeconds }
                     : {}),
                 ...(upstreamDiagnostics ? { diagnostics: upstreamDiagnostics } : {})
             },

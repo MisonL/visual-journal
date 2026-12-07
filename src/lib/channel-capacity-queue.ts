@@ -4,7 +4,14 @@ export type ChannelCapacityQueueOptions = {
     maxWaitMs: number;
     maxSize: number;
     now?: () => number;
+    /**
+     * 租约兜底上限：响应体既没读完也没被取消时，槽位不会永远被占住。
+     * 正常请求远早于这个时间释放，它只是防漏的安全网。
+     */
+    maxLeaseMs?: number;
 };
+
+const DEFAULT_MAX_LEASE_MS = 60 * 60 * 1000;
 
 export type ChannelCapacityAcquireOptions = {
     signal?: AbortSignal;
@@ -75,6 +82,10 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
     const now = options.now || Date.now;
     const capacityPerKey = Math.max(1, Math.floor(options.capacityPerKey));
     const maxWaitMs = Math.max(1, Math.floor(options.maxWaitMs));
+    const maxLeaseMs =
+        typeof options.maxLeaseMs === 'number' && Number.isFinite(options.maxLeaseMs) && options.maxLeaseMs > 0
+            ? Math.floor(options.maxLeaseMs)
+            : DEFAULT_MAX_LEASE_MS;
     const maxSize = Math.max(0, Math.floor(options.maxSize));
 
     function acquire(key: string, acquireOptions: ChannelCapacityAcquireOptions = {}): Promise<ChannelCapacityLease> {
@@ -195,6 +206,23 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
     function createLease(key: string, queued: boolean, position: number, queuedAtMs: number): ChannelCapacityLease {
         activeByKey.set(key, (activeByKey.get(key) ?? 0) + 1);
         let released = false;
+        // 兜底回收：正常路径都会显式 release，这里只兜「响应体既没读完也没取消」这种漏。
+        const leaseGuard = setTimeout(() => {
+            releaseLease();
+        }, maxLeaseMs);
+        if (typeof leaseGuard === 'object' && leaseGuard !== null && 'unref' in leaseGuard) {
+            (leaseGuard as { unref: () => void }).unref();
+        }
+        const releaseLease = () => {
+            if (released) return;
+            released = true;
+            clearTimeout(leaseGuard);
+            activeByKey.set(key, Math.max(0, (activeByKey.get(key) ?? 1) - 1));
+            if ((activeByKey.get(key) ?? 0) === 0) {
+                activeByKey.delete(key);
+            }
+            drainQueue(key);
+        };
         return {
             key,
             queued,
@@ -203,15 +231,7 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
             capacity: capacityPerKey,
             activeCount: activeByKey.get(key) ?? 0,
             queuedCount: queueByKey.get(key)?.length ?? 0,
-            release: () => {
-                if (released) return;
-                released = true;
-                activeByKey.set(key, Math.max(0, (activeByKey.get(key) ?? 1) - 1));
-                if ((activeByKey.get(key) ?? 0) === 0) {
-                    activeByKey.delete(key);
-                }
-                drainQueue(key);
-            }
+            release: releaseLease
         };
     }
 
