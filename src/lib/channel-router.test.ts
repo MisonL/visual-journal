@@ -1576,6 +1576,61 @@ describe('createChannelRouter', () => {
         assert.equal(router.select({ requestMode: 'images-sse' }).id, failed.id);
     });
 
+    it('counts a credential as unhealthy only when every request mode is cooling', () => {
+        let now = 1000;
+        const requestModeConfig = parseChannelPoolConfig({
+            OPENAI_CHANNEL_1_ID: 'dual',
+            OPENAI_CHANNEL_1_BASE_URL: 'https://dual.example.com/v1',
+            OPENAI_CHANNEL_1_API_KEYS: 'dual-key',
+            OPENAI_CHANNEL_1_REQUEST_MODES: 'images-non-stream,images-sse'
+        });
+        const router = createChannelRouter({
+            ...requestModeConfig,
+            now: () => now,
+            failureCooldownMs: 100
+        });
+        const credential = requestModeConfig.credentials[0];
+        assert.ok(credential);
+
+        // 只冷却一个模式：凭证还有另一条路可用，仍算健康。
+        router.reportFailure(credential, { scope: 'channel', requestMode: 'images-sse' });
+        assert.equal(router.getHealthSummary().healthyCredentialCount, 1);
+
+        // 两个模式都冷却：面板不能再说这个凭证健康。
+        router.reportFailure(credential, { scope: 'channel', requestMode: 'images-non-stream' });
+        const summary = router.getHealthSummary();
+        assert.equal(summary.healthyCredentialCount, 0);
+        assert.equal(summary.healthyChannelCount, 0);
+
+        now = 1100;
+        assert.equal(router.getHealthSummary().healthyCredentialCount, 1);
+    });
+
+    it('counts one pending probe per channel when several of its modes need one', () => {
+        let now = 1000;
+        const requestModeConfig = parseChannelPoolConfig({
+            OPENAI_CHANNEL_1_ID: 'dual-probe',
+            OPENAI_CHANNEL_1_BASE_URL: 'https://dual-probe.example.com/v1',
+            OPENAI_CHANNEL_1_API_KEYS: 'dual-probe-key',
+            OPENAI_CHANNEL_1_REQUEST_MODES: 'images-non-stream,images-sse'
+        });
+        const router = createChannelRouter({
+            ...requestModeConfig,
+            now: () => now,
+            failureCooldownMs: 100,
+            requireProbeForRecovery: true
+        });
+        const credential = requestModeConfig.credentials[0];
+        assert.ok(credential);
+        router.reportFailure(credential, { scope: 'channel', requestMode: 'images-sse' });
+        router.reportFailure(credential, { scope: 'channel', requestMode: 'images-non-stream' });
+
+        now = 1100;
+        assert.equal(router.getRecoveryProbeCandidates().length, 2);
+        // 两个模式待探针，但它们属于同一个渠道：待探针渠道数应该是 1。
+        assert.equal(router.getHealthSummary().pendingRecoveryProbeChannelCount, 1);
+    });
+
     it('uses a request-mode-capable sibling credential for channel request-mode recovery probes', () => {
         let now = 1000;
         const requestModeConfig = parseChannelPoolConfig({

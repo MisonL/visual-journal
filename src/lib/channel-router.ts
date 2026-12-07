@@ -359,7 +359,6 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
         return !isCoolingDown(credential) && !isWaitingForProbe(credential);
     };
 
-    const healthyCredentials = () => options.credentials.filter(isHealthy);
     const supportsRequestedMode = (credential: ChannelCredential, mode: ChannelRequestMode | undefined) => {
         return !mode || channelSupportsRequestMode(credential, mode);
     };
@@ -854,9 +853,36 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
             clearProbeRequirement(candidate);
         },
         getHealthSummary() {
-            const healthyCredentialCount = healthyCredentials().length;
+            // 凭证级 healthy 只说明凭证和渠道没被冷却；请求方式级别的冷却同样是不可用，
+            // 否则面板会显示「健康」，而所有请求都因为模式冷却被拒。
+            const isCredentialHealthy = (credential: ChannelCredential) => {
+                if (!isHealthy(credential)) return false;
+                const modes = getEffectiveChannelRequestModes(credential);
+                if (modes.length === 0) return true;
+                return modes.some((mode) => !isCoolingDown(credential, mode) && !isWaitingForProbe(credential, mode));
+            };
+            // 待探针数量按实体去重：同一个凭证的两个请求方式都待探针，只算一个凭证。
+            const pendingProbeCredentialIds = new Set<string>();
+            const pendingProbeChannelIds = new Set<string>();
+            for (const credential of options.credentials) {
+                const modes = getEffectiveChannelRequestModes(credential);
+                // 两个计数各自只看自己那层：凭证级待探针不算渠道待探针，反之亦然。
+                const credentialPending =
+                    probeRequiredCredentialIds.has(credential.id) ||
+                    modes.some((mode) =>
+                        probeRequiredCredentialRequestModes.has(credentialRequestModeKey(credential, mode))
+                    );
+                if (credentialPending) pendingProbeCredentialIds.add(credential.id);
+                const channelPending =
+                    probeRequiredChannelIds.has(credential.channelId) ||
+                    modes.some((mode) => probeRequiredChannelRequestModes.has(channelRequestModeKey(credential, mode)));
+                if (channelPending) pendingProbeChannelIds.add(credential.channelId);
+            }
+            const healthyCredentialCount = options.credentials.filter(isCredentialHealthy).length;
             const healthyChannelCount = channelIds.filter((channelId) =>
-                options.credentials.some((credential) => credential.channelId === channelId && isHealthy(credential))
+                options.credentials.some(
+                    (credential) => credential.channelId === channelId && isCredentialHealthy(credential)
+                )
             ).length;
             return {
                 credentialCount: options.credentials.length,
@@ -865,9 +891,8 @@ export function createChannelRouter(options: ChannelRouterOptions): ChannelRoute
                 channelCount: channelIds.length,
                 healthyChannelCount,
                 unhealthyChannelCount: channelIds.length - healthyChannelCount,
-                pendingRecoveryProbeCredentialCount:
-                    probeRequiredCredentialIds.size + probeRequiredCredentialRequestModes.size,
-                pendingRecoveryProbeChannelCount: probeRequiredChannelIds.size + probeRequiredChannelRequestModes.size,
+                pendingRecoveryProbeCredentialCount: pendingProbeCredentialIds.size,
+                pendingRecoveryProbeChannelCount: pendingProbeChannelIds.size,
                 ...(lastFailure ? { lastFailure } : {})
             };
         },
