@@ -4956,7 +4956,7 @@ export default function HomePage() {
                                     type='button'
                                     onClick={handleMobilePrimaryAction}
                                     disabled={mobilePrimaryDisabled}
-                                    className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary/45 disabled:text-primary-foreground/85 min-h-11 min-w-0 flex-1 disabled:opacity-100 disabled:shadow-none'>
+                                    className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary/60 disabled:text-primary-foreground min-h-11 min-w-0 flex-1 disabled:opacity-100 disabled:shadow-none'>
                                     {(isLoading || isSendingToEdit) && (
                                         <Loader2 className='mr-2 h-4 w-4 animate-spin' />
                                     )}

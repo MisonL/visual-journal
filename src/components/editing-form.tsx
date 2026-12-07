@@ -2033,7 +2033,7 @@ export function EditingForm({
                             type='button'
                             onClick={handleSubmit}
                             disabled={isLoading || !!submitDisabledReason}
-                            className='bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground disabled:bg-primary/45 disabled:text-primary-foreground/85 flex min-h-11 w-full items-center justify-center gap-2 rounded-md border-0 shadow-sm disabled:opacity-100 disabled:shadow-none lg:min-h-9'>
+                            className='bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground disabled:bg-primary/60 disabled:text-primary-foreground flex min-h-11 w-full items-center justify-center gap-2 rounded-md border-0 shadow-sm disabled:opacity-100 disabled:shadow-none lg:min-h-9'>
                             {showLoadingState && <Loader2 className='h-4 w-4 animate-spin' />}
                             {showLoadingState ? t('edit.loading') : t('edit.submit')}
                         </Button>
