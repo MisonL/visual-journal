@@ -319,6 +319,64 @@ function inspectPublishedContainerPort() {
     return parsePublishedContainerPortBindings(result.stdout.trim());
 }
 
+/**
+ * compose 在 stop/recreate 阶段失败时，容器可能已经被杀掉但没重新起来，
+ * 服务就处于停机状态。这里只做判断，实际动作交给调用方执行。
+ */
+export function planComposeFailureRecovery({ containerExists, containerRunning }) {
+    if (!containerExists) {
+        return {
+            action: 'none',
+            hint: '构建或启动失败，当前没有可用容器。修好问题后重新运行 npm run deploy:local。'
+        };
+    }
+    if (containerRunning) {
+        return {
+            action: 'none',
+            hint: 'compose 报告失败，但容器仍在运行。先访问 /api/health 确认真实状态，再决定是否重跑。'
+        };
+    }
+    return {
+        action: 'start',
+        hint: 'compose 报告失败，旧容器已停止、新容器没起来，本地服务当前是停机的。'
+    };
+}
+
+function inspectContainerState() {
+    const inspected = runCommand('docker', ['inspect', '--format', '{{.State.Running}}', CONTAINER_NAME]);
+    if (!inspected.ok) return { containerExists: false, containerRunning: false };
+    return { containerExists: true, containerRunning: inspected.stdout.trim() === 'true' };
+}
+
+async function recoverStoppedContainer() {
+    const state = inspectContainerState();
+    const plan = planComposeFailureRecovery(state);
+    if (plan.action !== 'start') {
+        return { recovered: false, ...plan };
+    }
+    const started = runCommand('docker', ['start', CONTAINER_NAME]);
+    if (!started.ok) {
+        return { recovered: false, ...plan, hint: `${plan.hint} 自动启动容器也失败了：${pickFailureOutput(started)}` };
+    }
+    try {
+        const localConfig = inspectPublishedContainerPort();
+        const probe = await waitForLocalEndpoints(localConfig.baseUrl, { attempts: 15 });
+        return {
+            recovered: true,
+            action: 'start',
+            service_url: localConfig.baseUrl,
+            probe,
+            hint: `已把容器重新拉起，服务恢复到 ${localConfig.baseUrl}；本次部署仍是失败的，请排查上面的输出后再重跑。`
+        };
+    } catch (error) {
+        return {
+            recovered: false,
+            ...plan,
+            hint: `${plan.hint} 容器已启动但健康检查没通过：${error instanceof Error ? error.message : String(error)}`
+        };
+    }
+}
+
 async function main() {
     const options = parseArgs(process.argv.slice(2));
     if (options.help) {
@@ -335,7 +393,9 @@ async function main() {
         timeoutMs: resolveDockerComposeTimeoutMs()
     });
     if (!docker.ok) {
-        printJson({ ok: false, phase: 'docker-compose', output: pickFailureOutput(docker) });
+        const output = pickFailureOutput(docker);
+        const recovery = await recoverStoppedContainer();
+        printJson({ ok: false, phase: 'docker-compose', output, recovery });
         process.exit(1);
     }
 
