@@ -234,6 +234,19 @@ describe('EditingForm submit footer', { concurrency: false }, () => {
         assert.match(html, /border-border bg-card flex shrink-0 border-t p-4/);
     });
 
+    it('keeps the reference count badge on a single line', () => {
+        const html = renderEditingForm({
+            backend: 'server-default',
+            editPrompt: '用户真实编辑要求',
+            imageFiles: [new File(['x'], 'source.png', { type: 'image/png' })]
+        });
+
+        // 窄屏上这个徽标会被挤到折行，「0 / 10 张」会竖着排成三行。
+        const badge = html.match(/class="[^"]*ui-stat[^"]*"/)?.[0] ?? '';
+        assert.match(badge, /whitespace-nowrap/);
+        assert.match(badge, /shrink-0/);
+    });
+
     it('keeps submit copy while another busy action disables the form', () => {
         const html = renderEditingForm({
             backend: 'server-default',

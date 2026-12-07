@@ -1032,7 +1032,7 @@ export function EditingForm({
                                     {editUploadHint}
                                 </p>
                             </div>
-                            <span className='border-primary/20 bg-primary/10 text-primary ui-stat rounded-full border px-2 py-1 text-xs'>
+                            <span className='border-primary/20 bg-primary/10 text-primary ui-stat shrink-0 rounded-full border px-2 py-1 text-xs whitespace-nowrap'>
                                 {t('edit.referenceCount', { count: imageFiles.length, max: maxImages })}
                             </span>
                         </div>
