@@ -2,6 +2,7 @@
 
 import { ApiSettingsDialog, type ApiSettings } from '@/components/api-settings-dialog';
 import { EditingForm, type EditingFormData, type EditingReuseContext } from '@/components/editing-form';
+import { useServerPasswordRequired } from '@/components/entry-auth-context';
 import { GenerationForm, type GenerationFormData, type WorkbenchReuseContext } from '@/components/generation-form';
 import { HistoryPanel, type InspirationItem, type PromptApplySource } from '@/components/history-panel';
 import { ImageOutput } from '@/components/image-output';
@@ -708,7 +709,10 @@ export default function HomePage() {
     const [workbenchMode, setWorkbenchMode] = React.useState<WorkbenchMode>('generate');
     const [reuseContext, setReuseContext] = React.useState<WorkbenchReuseContext | null>(null);
     const [editReuseContext, setEditReuseContext] = React.useState<EditingReuseContext | null>(null);
-    const [isPasswordRequiredByBackend, setIsPasswordRequiredByBackend] = React.useState<boolean | null>(null);
+    const initialPasswordRequired = useServerPasswordRequired();
+    const [isPasswordRequiredByBackend, setIsPasswordRequiredByBackend] = React.useState<boolean | null>(
+        initialPasswordRequired
+    );
     const [clientPasswordHash, setClientPasswordHash] = React.useState<string | null>(null);
     const [isEntryAuthenticated, setIsEntryAuthenticated] = React.useState(false);
     const [isLoading, setIsLoading] = React.useState(false);

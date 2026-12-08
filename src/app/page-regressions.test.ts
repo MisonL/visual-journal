@@ -683,4 +683,26 @@ describe('page state regressions', () => {
         assert.ok(pruneIndex < catchIndex, '回收要写在成功分支里，失败分支只管报错');
         assert.match(source, /if \(\s*!cancelled &&\s*effectiveStorageModeClient === 'indexeddb'/);
     });
+
+    it('resolves the entry password requirement on the server so the first paint is not blank', async () => {
+        const pageSource = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+        const layoutSource = await readFile(new URL('./layout.tsx', import.meta.url), 'utf8');
+        const contextSource = await readFile(new URL('../components/entry-auth-context.tsx', import.meta.url), 'utf8');
+
+        // 服务端算出来的答案要覆盖 useState 初值，否则工作台仍然挂在 null 上。
+        assert.match(pageSource, /const initialPasswordRequired = useServerPasswordRequired\(\);/);
+        assert.match(
+            pageSource,
+            /const \[isPasswordRequiredByBackend, setIsPasswordRequiredByBackend\] = React\.useState<boolean \| null>\(\s*initialPasswordRequired\s*\)/
+        );
+        assert.doesNotMatch(
+            pageSource,
+            /const \[isPasswordRequiredByBackend, setIsPasswordRequiredByBackend\] = React\.useState<boolean \| null>\(null\)/
+        );
+
+        // 与该面板同源：只读服务端环境变量，不引入第二个判定口径。
+        assert.match(layoutSource, /const passwordRequired = Boolean\(process\.env\.APP_PASSWORD\?\.trim\(\)\);/);
+        assert.match(layoutSource, /<EntryAuthProvider passwordRequired=\{passwordRequired\}>/);
+        assert.match(contextSource, /export function useServerPasswordRequired\(\): boolean \| null/);
+    });
 });
