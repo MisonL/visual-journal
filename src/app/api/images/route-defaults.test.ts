@@ -16,7 +16,11 @@ import { describe, it } from 'node:test';
 registerRouteTestLifecycle();
 
 describe('POST /api/images backend defaults and security boundaries', { concurrency: false }, () => {
-    it('normalizes non-streamed page image bytes to the requested output format', async () => {
+    // 这个用例是文件里第一个，`await import('./route')` 要把整条路由依赖链
+    // （含 instrumentation 与状态后端初始化）加载完，实测单独跑 33.6 秒、
+    // 并发 4 下能到 67 秒，而默认超时是 60 秒——所以显式放宽到 180 秒，
+    // 而不是让门禁在慢机器上随机变红。
+    it('normalizes non-streamed page image bytes to the requested output format', { timeout: 180_000 }, async () => {
         const { POST } = await import('./route');
         const upstream = await startImagesJsonUpstream(async () => ({ data: [{ b64_json: PNG_BASE64 }] }));
 
