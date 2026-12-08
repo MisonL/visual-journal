@@ -1,7 +1,7 @@
 'use client';
 
 import { ApiSettingsDialog, type ApiSettings } from '@/components/api-settings-dialog';
-import { EditingForm, type EditingFormData, type EditingReuseContext } from '@/components/editing-form';
+import type { EditingFormData, EditingReuseContext } from '@/components/editing-form';
 import { useServerPasswordRequired } from '@/components/entry-auth-context';
 import { GenerationForm, type GenerationFormData, type WorkbenchReuseContext } from '@/components/generation-form';
 import { HistoryPanel, type InspirationItem, type PromptApplySource } from '@/components/history-panel';
@@ -151,6 +151,7 @@ import {
 } from '@/lib/webui-image-retention-client';
 import { createZipBlob } from '@/lib/zip-export';
 import { Activity, AlertTriangle, ArrowUp, Loader2, Lock, Pause, PenLine, Settings2, X } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import * as React from 'react';
 
 type DrawnPoint = {
@@ -701,6 +702,13 @@ function mergeActualCostValues(costs: Array<ActualCostDetails | undefined>): Act
         reason: '批量请求中存在未匹配到实际扣费的子请求，未将估算值标记为实际扣费。'
     };
 }
+
+// 编辑表单带蒙版画布等一大坨逻辑，只在切到「图像编辑」时才需要。
+// 静态导入会把它塞进首屏包并跟着一起水合；这里按需加载，并只在编辑模式挂载。
+const EditingForm = dynamic(() => import('@/components/editing-form').then((mod) => mod.EditingForm), {
+    ssr: false,
+    loading: () => null
+});
 
 export default function HomePage() {
     const { locale, t } = useI18n();
@@ -4703,94 +4711,96 @@ export default function HomePage() {
                                             ? 'mobile-drawer-form-slot flex min-h-0 w-full flex-1 flex-col lg:h-full'
                                             : 'hidden'
                                     }>
-                                    <EditingForm
-                                        onSubmit={handleApiCall}
-                                        onSaveInspiration={handleSaveInspiration}
-                                        canApplyRandomInspiration={hasRandomInspirationPrompt}
-                                        onPickRandomInspiration={pickRandomInspirationPrompt}
-                                        isLoading={isLoading || isSendingToEdit}
-                                        showLoadingState={isLoading}
-                                        isActive={mode === 'edit'}
-                                        currentMode={workbenchMode}
-                                        onModeChange={handleWorkbenchModeChange}
-                                        reuseContext={editReuseContext}
-                                        onClearReuseContext={() => setEditReuseContext(null)}
-                                        isPasswordRequiredByBackend={isPasswordRequiredByBackend}
-                                        clientPasswordHash={clientPasswordHash}
-                                        onOpenPasswordDialog={handleOpenPasswordDialog}
-                                        editModel={editModel}
-                                        modelOptions={modelOptions}
-                                        setEditModel={handleEditModelChange}
-                                        imageFiles={editImageFiles}
-                                        sourceImagePreviewUrls={editSourceImagePreviewUrls}
-                                        setImageFiles={setEditImageFiles}
-                                        setSourceImagePreviewUrls={(nextUrls) => {
-                                            const resolvedUrls =
-                                                typeof nextUrls === 'function'
-                                                    ? nextUrls(editSourceImagePreviewUrlsRef.current)
-                                                    : nextUrls;
-                                            updateEditSourceImagePreviewUrls(resolvedUrls);
-                                        }}
-                                        maxImages={activeUpstreamProfile.upload.maxImages}
-                                        editPrompt={editPrompt}
-                                        setEditPrompt={setEditPrompt}
-                                        editN={editN}
-                                        setEditN={setEditN}
-                                        editSize={editSize}
-                                        setEditSize={setEditSize}
-                                        editCustomWidth={editCustomWidth}
-                                        setEditCustomWidth={setEditCustomWidth}
-                                        editCustomHeight={editCustomHeight}
-                                        setEditCustomHeight={setEditCustomHeight}
-                                        editQuality={editQuality}
-                                        setEditQuality={setEditQuality}
-                                        editOutputFormat={editOutputFormat}
-                                        setEditOutputFormat={setEditOutputFormat}
-                                        editCompression={editCompression}
-                                        setEditCompression={setEditCompression}
-                                        upstreamProfile={activeUpstreamProfile}
-                                        upstreamProfileMixed={activeUpstreamProfileMixed}
-                                        defaultImageBackend={defaultImageBackend}
-                                        editModeration={editModeration}
-                                        setEditModeration={setEditModeration}
-                                        editBrushSize={editBrushSize}
-                                        setEditBrushSize={setEditBrushSize}
-                                        editShowMaskEditor={editShowMaskEditor}
-                                        setEditShowMaskEditor={setEditShowMaskEditor}
-                                        editGeneratedMaskFile={editGeneratedMaskFile}
-                                        setEditGeneratedMaskFile={setEditGeneratedMaskFile}
-                                        editIsMaskSaved={editIsMaskSaved}
-                                        setEditIsMaskSaved={setEditIsMaskSaved}
-                                        editOriginalImageSize={editOriginalImageSize}
-                                        setEditOriginalImageSize={setEditOriginalImageSize}
-                                        editDrawnPoints={editDrawnPoints}
-                                        setEditDrawnPoints={setEditDrawnPoints}
-                                        editMaskPreviewUrl={editMaskPreviewUrl}
-                                        setEditMaskPreviewUrl={setEditMaskPreviewUrl}
-                                        streamMode={streamMode}
-                                        setStreamMode={setStreamMode}
-                                        allowStreamingBatch={streamingBatchEnabled}
-                                        enableParallelBatch={enableParallelBatch}
-                                        setEnableParallelBatch={setEnableParallelBatch}
-                                        partialImages={partialImages}
-                                        setPartialImages={setPartialImages}
-                                        allowResponsesImageBackend={allowResponsesImageBackend}
-                                        hasDefaultResponsesModel={hasDefaultResponsesModel}
-                                        editImageBackend={editImageBackend}
-                                        setEditImageBackend={setEditImageBackend}
-                                        editStreamingStrategy={editStreamingStrategy}
-                                        defaultStreamingStrategy={defaultStreamingStrategy}
-                                        setEditStreamingStrategy={setEditStreamingStrategy}
-                                        editResponsesModel={editResponsesModel}
-                                        setEditResponsesModel={setEditResponsesModel}
-                                        editThinking={editThinking}
-                                        setEditThinking={setEditThinking}
-                                        editPromptOptimization={editPromptOptimization}
-                                        setEditPromptOptimization={setEditPromptOptimization}
-                                        editForceWeb={editForceWeb}
-                                        setEditForceWeb={setEditForceWeb}
-                                        requestSummaryLabel={activeRequestSummaryLabel}
-                                    />
+                                    {mode === 'edit' ? (
+                                        <EditingForm
+                                            onSubmit={handleApiCall}
+                                            onSaveInspiration={handleSaveInspiration}
+                                            canApplyRandomInspiration={hasRandomInspirationPrompt}
+                                            onPickRandomInspiration={pickRandomInspirationPrompt}
+                                            isLoading={isLoading || isSendingToEdit}
+                                            showLoadingState={isLoading}
+                                            isActive={mode === 'edit'}
+                                            currentMode={workbenchMode}
+                                            onModeChange={handleWorkbenchModeChange}
+                                            reuseContext={editReuseContext}
+                                            onClearReuseContext={() => setEditReuseContext(null)}
+                                            isPasswordRequiredByBackend={isPasswordRequiredByBackend}
+                                            clientPasswordHash={clientPasswordHash}
+                                            onOpenPasswordDialog={handleOpenPasswordDialog}
+                                            editModel={editModel}
+                                            modelOptions={modelOptions}
+                                            setEditModel={handleEditModelChange}
+                                            imageFiles={editImageFiles}
+                                            sourceImagePreviewUrls={editSourceImagePreviewUrls}
+                                            setImageFiles={setEditImageFiles}
+                                            setSourceImagePreviewUrls={(nextUrls) => {
+                                                const resolvedUrls =
+                                                    typeof nextUrls === 'function'
+                                                        ? nextUrls(editSourceImagePreviewUrlsRef.current)
+                                                        : nextUrls;
+                                                updateEditSourceImagePreviewUrls(resolvedUrls);
+                                            }}
+                                            maxImages={activeUpstreamProfile.upload.maxImages}
+                                            editPrompt={editPrompt}
+                                            setEditPrompt={setEditPrompt}
+                                            editN={editN}
+                                            setEditN={setEditN}
+                                            editSize={editSize}
+                                            setEditSize={setEditSize}
+                                            editCustomWidth={editCustomWidth}
+                                            setEditCustomWidth={setEditCustomWidth}
+                                            editCustomHeight={editCustomHeight}
+                                            setEditCustomHeight={setEditCustomHeight}
+                                            editQuality={editQuality}
+                                            setEditQuality={setEditQuality}
+                                            editOutputFormat={editOutputFormat}
+                                            setEditOutputFormat={setEditOutputFormat}
+                                            editCompression={editCompression}
+                                            setEditCompression={setEditCompression}
+                                            upstreamProfile={activeUpstreamProfile}
+                                            upstreamProfileMixed={activeUpstreamProfileMixed}
+                                            defaultImageBackend={defaultImageBackend}
+                                            editModeration={editModeration}
+                                            setEditModeration={setEditModeration}
+                                            editBrushSize={editBrushSize}
+                                            setEditBrushSize={setEditBrushSize}
+                                            editShowMaskEditor={editShowMaskEditor}
+                                            setEditShowMaskEditor={setEditShowMaskEditor}
+                                            editGeneratedMaskFile={editGeneratedMaskFile}
+                                            setEditGeneratedMaskFile={setEditGeneratedMaskFile}
+                                            editIsMaskSaved={editIsMaskSaved}
+                                            setEditIsMaskSaved={setEditIsMaskSaved}
+                                            editOriginalImageSize={editOriginalImageSize}
+                                            setEditOriginalImageSize={setEditOriginalImageSize}
+                                            editDrawnPoints={editDrawnPoints}
+                                            setEditDrawnPoints={setEditDrawnPoints}
+                                            editMaskPreviewUrl={editMaskPreviewUrl}
+                                            setEditMaskPreviewUrl={setEditMaskPreviewUrl}
+                                            streamMode={streamMode}
+                                            setStreamMode={setStreamMode}
+                                            allowStreamingBatch={streamingBatchEnabled}
+                                            enableParallelBatch={enableParallelBatch}
+                                            setEnableParallelBatch={setEnableParallelBatch}
+                                            partialImages={partialImages}
+                                            setPartialImages={setPartialImages}
+                                            allowResponsesImageBackend={allowResponsesImageBackend}
+                                            hasDefaultResponsesModel={hasDefaultResponsesModel}
+                                            editImageBackend={editImageBackend}
+                                            setEditImageBackend={setEditImageBackend}
+                                            editStreamingStrategy={editStreamingStrategy}
+                                            defaultStreamingStrategy={defaultStreamingStrategy}
+                                            setEditStreamingStrategy={setEditStreamingStrategy}
+                                            editResponsesModel={editResponsesModel}
+                                            setEditResponsesModel={setEditResponsesModel}
+                                            editThinking={editThinking}
+                                            setEditThinking={setEditThinking}
+                                            editPromptOptimization={editPromptOptimization}
+                                            setEditPromptOptimization={setEditPromptOptimization}
+                                            editForceWeb={editForceWeb}
+                                            setEditForceWeb={setEditForceWeb}
+                                            requestSummaryLabel={activeRequestSummaryLabel}
+                                        />
+                                    ) : null}
                                 </div>
                             </section>
                             <section
