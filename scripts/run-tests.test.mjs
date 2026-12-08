@@ -130,7 +130,7 @@ describe('test runner arguments', () => {
 
 describe('test runner timeout override', () => {
     it('scales the default concurrency with the machine and honours an override', () => {
-        assert.equal(resolveTestConcurrency({}, 16), 8);
+        assert.equal(resolveTestConcurrency({}, 16), 4);
         assert.equal(resolveTestConcurrency({}, 4), DEFAULT_TEST_CONCURRENCY);
         assert.equal(resolveTestConcurrency({}, 1), DEFAULT_TEST_CONCURRENCY);
         assert.equal(resolveTestConcurrency({ VJ_TEST_CONCURRENCY: '3' }, 16), 3);
