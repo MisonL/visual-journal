@@ -2,6 +2,7 @@
 
 import { ModeToggle } from '@/components/mode-toggle';
 import type { WorkbenchMode } from '@/components/mode-toggle';
+import { getSizePresetIcon } from '@/components/size-preset-icon';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -60,9 +61,6 @@ import { resolveStreamingBatchToggleState } from '@/lib/streaming-batch';
 import { getStreamingStatusLabel } from '@/lib/streaming-status-label';
 import { cn } from '@/lib/utils';
 import {
-    Square,
-    RectangleHorizontal,
-    RectangleVertical,
     Sparkles,
     SlidersHorizontal,
     ChevronDown,
@@ -80,7 +78,6 @@ import {
     Lock,
     LockOpen,
     HelpCircle,
-    SquareDashed,
     WandSparkles,
     Globe2,
     ListChecks,
@@ -223,23 +220,6 @@ function getSizePresetLabel(
             return '16:9';
         case 'tall-4k':
             return '9:16';
-    }
-}
-
-function getSizePresetIcon(preset: SizePreset): React.ElementType {
-    switch (preset) {
-        case 'auto':
-            return Sparkles;
-        case 'custom':
-            return SquareDashed;
-        case 'landscape':
-        case 'wide-4k':
-            return RectangleHorizontal;
-        case 'portrait':
-        case 'tall-4k':
-            return RectangleVertical;
-        default:
-            return Square;
     }
 }
 
