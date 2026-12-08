@@ -4,7 +4,8 @@ import type React from 'react';
 
 /**
  * 比例的图标原先用 lucide 的方框和横竖矩形，缩到 12px、50% 透明度后
- * 和未勾选的复选框几乎一样，读起来像「这里要勾选」。改成按真实比例画的色块。
+ * 和未勾选的复选框几乎一样，读起来像「这里要勾选」。改成按真实比例画的实心色块：
+ * 只填色不描边，描边会让 1:1 的那几个重新变回方框的样子。
  */
 function RatioGlyph({ ratio }: { ratio: number }) {
     const width = ratio >= 1 ? 12 : Math.max(5, Math.round(12 * ratio));
@@ -12,7 +13,7 @@ function RatioGlyph({ ratio }: { ratio: number }) {
     return (
         <span aria-hidden='true' className='inline-flex h-3 w-3 shrink-0 items-center justify-center'>
             <span
-                className='inline-block rounded-[2px] border border-current bg-current/25'
+                className='inline-block rounded-[2px] bg-current/45'
                 style={{ width: `${width}px`, height: `${height}px` }}
             />
         </span>
