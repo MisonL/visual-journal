@@ -171,7 +171,14 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
         '401': jsonContent('#/components/schemas/AgentError'),
         '403': jsonContent('#/components/schemas/AgentError'),
         '415': jsonContent('#/components/schemas/AgentError'),
-        '429': jsonContent('#/components/schemas/AgentError'),
+        // 本地限流也会走 429：带 Retry-After，且所有 Agent 错误都带 X-Request-Id。
+        '429': {
+            ...jsonContent('#/components/schemas/AgentError'),
+            headers: {
+                'Retry-After': { schema: { type: 'integer', minimum: 1 } },
+                'X-Request-Id': { schema: { type: 'string' } }
+            }
+        },
         '502': jsonContent('#/components/schemas/AgentError')
     };
     return {
