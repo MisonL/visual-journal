@@ -620,8 +620,6 @@ function readBooleanAlias(formData: FormData, ...fields: string[]): boolean | un
 }
 
 export async function POST(request: NextRequest) {
-    const rateLimited = enforceGenerationRateLimit(request, 'page');
-    if (rateLimited) return rateLimited;
     let selectedServerCredential: ChannelCredential | undefined;
     let selectedServerRequestMode: ChannelRequestMode | undefined;
     let channelLease: ChannelCapacityLease | undefined;
@@ -690,6 +688,11 @@ export async function POST(request: NextRequest) {
             }
             accessCookie = buildAccessCookie(appPassword, request.headers);
         }
+
+        // 通过访问码校验之后再计数：未授权的垃圾请求不进计费额度，
+        // 否则一个没有码的人就能把同 IP 真正用户挡在门外。
+        const rateLimited = enforceGenerationRateLimit(request, 'page');
+        if (rateLimited) return rateLimited;
 
         if (!requestApiKey && serverChannelRouter) {
             if (isModelUnavailableForAllCredentials(serverChannelState.config.credentials, model)) {

@@ -21,12 +21,15 @@ import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
 import { agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
+import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function POST(request: NextRequest) {
     let requestId = createRequestId();
     try {
         assertAgentAuthorized(request.headers);
+        const rateLimited = enforceGenerationRateLimit(request, 'agent-edit');
+        if (rateLimited) return rateLimited;
         const formData = await parseAgentEditFormData(request);
         const idempotencyKey = readIdempotencyKey(request.headers);
         const requestSnapshot = await snapshotAgentEditFormData(formData);

@@ -11,6 +11,7 @@ import { buildAgentJobStatusResponse, startAgentGenerateJob } from './agent-job-
 import { ensureAgentStateStoreReady } from './agent-state-runtime';
 import { createRequestId, type BeginAgentRequestResult } from './agent-state-store';
 import { AgentApiError, agentErrorResponse, normalizeAgentError } from './api-error-response';
+import { enforceGenerationRateLimit } from './generation-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function createAgentGenerateJobResponse(
@@ -20,6 +21,8 @@ export async function createAgentGenerateJobResponse(
     let requestId = createRequestId();
     try {
         assertAgentAuthorized(request.headers);
+        const rateLimited = enforceGenerationRateLimit(request, 'agent-job');
+        if (rateLimited) return rateLimited;
         const imageRequest = await parseAgentGenerateRequest(request);
         const idempotencyKey = readIdempotencyKey(request.headers);
         const requestHash = buildGenerateRequestHash(imageRequest);

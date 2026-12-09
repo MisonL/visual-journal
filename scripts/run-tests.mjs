@@ -18,6 +18,10 @@ export function buildTestEnvironment(baseEnvironment = process.env) {
     // unit-test process. Keep host TUN/fake-DNS settings from changing the
     // default test contract; individual tests can still opt in explicitly.
     delete environment.OPENAI_TUN_MODE;
+    // 限流对一个进程内跑几十上百个请求的测试没有意义，而且会掩盖真正的失败。
+    // 默认放到很高；限流自己的测试用环境变量把额度压回来。
+    environment.VJ_RATE_LIMIT_MAX = environment.VJ_RATE_LIMIT_MAX ?? '1000000';
+    delete environment.VJ_RATE_LIMIT_DISABLED;
     delete environment.OPENAI_ALLOW_SYNTHETIC_DNS_IPS;
     return environment;
 }

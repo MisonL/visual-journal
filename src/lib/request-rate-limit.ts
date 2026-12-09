@@ -23,6 +23,14 @@ function readPositiveInt(raw: string | undefined): number | undefined {
     return Math.floor(parsed);
 }
 
+export function readTrustedProxyHops(env: Record<string, string | undefined> = process.env): number {
+    const raw = env.VJ_TRUSTED_PROXY_HOPS?.trim();
+    if (!raw) return 1;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) return 1;
+    return parsed;
+}
+
 export function readRequestRateLimitConfig(
     env: Record<string, string | undefined> = process.env
 ): RequestRateLimitConfig | null {
@@ -45,8 +53,19 @@ export class RequestRateWindow {
     consume(key: string): RequestRateLimitDecision {
         const now = this.now();
         const cutoff = now - this.config.windowMs;
+        if (!this.hits.has(key) && this.hits.size >= MAX_TRACKED_CLIENTS) {
+            this.pruneExpired(cutoff);
+            // 表满时不淘汰活跃客户端：淘汰会把被打满的桶重置，攻击者塞够新 key 就能洗白额度。
+            // 代价是超出容量后的新来源先被挡下（需要真实的大量不同来源才会触发）。
+            if (this.hits.size >= MAX_TRACKED_CLIENTS) {
+                return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(this.config.windowMs / 1000)) };
+            }
+        }
         const recent = (this.hits.get(key) ?? []).filter((timestamp) => timestamp > cutoff);
         if (recent.length >= this.config.max) {
+            // 拒绝也要刷新顺序：否则被打满的客户端一直是最旧条目，扩容淘汰时先被清掉，
+            // 攻击者只要塞够新 key 就能重置受害者计数。
+            this.hits.delete(key);
             this.hits.set(key, recent);
             const earliest = recent[0] ?? now;
             const retryAfterMs = Math.max(0, earliest + this.config.windowMs - now);
@@ -55,7 +74,7 @@ export class RequestRateWindow {
         recent.push(now);
         this.hits.delete(key);
         this.hits.set(key, recent);
-        this.pruneTrackedClients(cutoff);
+        this.pruneExpired(cutoff);
         return { allowed: true };
     }
 
@@ -68,27 +87,30 @@ export class RequestRateWindow {
         return this.hits.size;
     }
 
-    private pruneTrackedClients(cutoff: number): void {
-        if (this.hits.size <= MAX_TRACKED_CLIENTS) return;
+    private pruneExpired(cutoff: number): void {
         for (const [key, timestamps] of this.hits) {
             if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= cutoff) this.hits.delete(key);
-            if (this.hits.size <= MAX_TRACKED_CLIENTS) return;
-        }
-        // 仍然超量时按插入顺序淘汰最旧的 key（Map 保序）。
-        while (this.hits.size > MAX_TRACKED_CLIENTS) {
-            const oldest = this.hits.keys().next().value;
-            if (oldest === undefined) return;
-            this.hits.delete(oldest);
         }
     }
 }
 
-/** 从请求头解析客户端标识：优先反代写入的真实来源，取不到就归到同一个桶。 */
-export function resolveClientKey(headers: Headers): string {
+/** 从请求头解析客户端标识：按可信代理跳数从右往左取，取不到就归到同一个桶。 */
+export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string {
+    // 没有任何可信代理时，转发头完全由客户端控制，不能当身份用。
+    if (trustedProxyHops <= 0) return 'unknown';
+
     const forwarded = headers.get('x-forwarded-for');
     if (forwarded) {
-        const first = forwarded.split(',')[0]?.trim();
-        if (first) return first;
+        const parts = forwarded
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean);
+        if (parts.length > 0) {
+            // 反代通常把“它看到的对端地址”追加在右端，从右数第 hops 个才是可信的。
+            const index = Math.max(0, parts.length - trustedProxyHops);
+            const candidate = parts[index];
+            if (candidate) return candidate;
+        }
     }
     const realIp = headers.get('x-real-ip')?.trim();
     if (realIp) return realIp;

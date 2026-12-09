@@ -19,6 +19,7 @@ export type AgentErrorCode =
     | 'artifact_not_found'
     | 'job_not_found'
     | 'job_expired'
+    | 'rate_limited'
     | 'upstream_rate_limited'
     | 'upstream_quota_exhausted'
     | 'channel_unavailable'
@@ -102,7 +103,7 @@ export function statusForAgentErrorCode(code: AgentErrorCode, upstreamStatus?: n
     if (code === 'artifact_not_found') return 404;
     if (code === 'job_not_found') return 404;
     if (code === 'job_expired') return 410;
-    if (code === 'upstream_rate_limited') return 429;
+    if (code === 'rate_limited' || code === 'upstream_rate_limited') return 429;
     if (code === 'upstream_quota_exhausted') return 403;
     if (code === 'channel_unavailable') return 503;
     if (code === 'image_dimension_mismatch') return 502;

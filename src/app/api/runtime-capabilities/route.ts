@@ -148,8 +148,13 @@ export async function GET(request?: NextRequest) {
                     : {})
             }
         };
+        const authorized = isRuntimeCapabilitiesAuthorized(request);
+        if (authorized) return NextResponse.json(responseBody);
+        // 页面只能靠 gptImageAccess cookie 证明身份，而 cookie 只在配置了 APP_PASSWORD 时才有。
+        // 只配了 Agent 令牌的部署里页面永远升不了级，这时退回脱敏视图，别把界面上要用的字段一起拿掉。
+        const pageCanAuthenticate = Boolean(process.env.APP_PASSWORD?.trim());
         return NextResponse.json(
-            isRuntimeCapabilitiesAuthorized(request) ? responseBody : buildPublicRuntimeCapabilities(responseBody)
+            pageCanAuthenticate ? buildPublicRuntimeCapabilities(responseBody) : redactRuntimeCapabilities(responseBody)
         );
     } catch (error) {
         const message = error instanceof Error ? error.message : '配置错误';
@@ -181,8 +186,7 @@ function buildPublicRuntimeCapabilities(body: Record<string, unknown>): Record<s
             defaultStrategy: streaming?.defaultStrategy ?? null
         },
         streamingBatch: {
-            enabled: streamingBatch?.enabled === true,
-            recommendedConcurrency: streamingBatch?.recommendedConcurrency ?? null
+            enabled: streamingBatch?.enabled === true
         }
     };
 }
@@ -204,6 +208,45 @@ function isRuntimeCapabilitiesAuthorized(request: NextRequest | undefined): bool
         }
         return false;
     }
+}
+
+function redactRuntimeCapabilities(value: Record<string, unknown>): Record<string, unknown> {
+    const redacted = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+    const channelQueue = asRecord(redacted.channelQueue);
+    if (channelQueue) channelQueue.credentials = [];
+
+    const channelRouting = asRecord(redacted.channelRouting);
+    if (channelRouting) {
+        channelRouting.upstreamProxyByChannel = [];
+        channelRouting.requestModesByChannel = redactChannelIds(channelRouting.requestModesByChannel);
+        channelRouting.effectiveRequestModesByChannel = redactChannelIds(channelRouting.effectiveRequestModesByChannel);
+    }
+
+    const channelRecovery = asRecord(redacted.channelRecovery);
+    const recoveryProbe = channelRecovery ? asRecord(channelRecovery.probe) : undefined;
+    const lastProbe = recoveryProbe ? asRecord(recoveryProbe.lastProbe) : undefined;
+    if (lastProbe) {
+        delete lastProbe.channelId;
+        delete lastProbe.credentialId;
+    }
+
+    const streamingBatch = asRecord(redacted.streamingBatch);
+    const lastFailure = streamingBatch ? asRecord(streamingBatch.lastFailure) : undefined;
+    if (lastFailure) delete lastFailure.requestId;
+
+    redacted.providerManifests = [];
+    return redacted;
+}
+
+function redactChannelIds(value: unknown): unknown[] {
+    if (!Array.isArray(value)) return [];
+    return value.map((entry, index) => {
+        const record = asRecord(entry);
+        if (!record) return { channelId: `channel-${index + 1}` };
+        const rest = { ...record };
+        delete rest.channelId;
+        return { ...rest, channelId: `channel-${index + 1}` };
+    });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

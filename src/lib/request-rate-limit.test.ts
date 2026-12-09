@@ -66,11 +66,38 @@ describe('RequestRateWindow', () => {
 });
 
 describe('resolveClientKey', () => {
-    it('优先取 x-forwarded-for 的第一跳', () => {
-        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '203.0.113.9, 10.0.0.1' })), '203.0.113.9');
+    it('按可信跳数取地址，客户端自带的最左值不能当身份', () => {
+        // 可信 1 跳（默认）：代理追加在右端，最右值才是它看到的真实来源。
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '10.0.0.9, 203.0.113.9' }), 1), '203.0.113.9');
+        // 可信 2 跳：跳过代理自己追加的那一跳。
+        assert.equal(
+            resolveClientKey(new Headers({ 'x-forwarded-for': '10.0.0.9, 203.0.113.9, 172.16.0.5' }), 2),
+            '203.0.113.9'
+        );
         assert.equal(resolveClientKey(new Headers({ 'x-real-ip': '198.51.100.7' })), '198.51.100.7');
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=192.0.2.60;proto=http' })), '192.0.2.60');
         assert.equal(resolveClientKey(new Headers()), 'unknown');
+    });
+
+    it('没有可信代理时忽略所有转发头', () => {
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '10.0.0.9' }), 0), 'unknown');
+        assert.equal(resolveClientKey(new Headers({ 'x-real-ip': '10.0.0.9' }), 0), 'unknown');
+    });
+});
+
+describe('淘汰策略', () => {
+    it('被拒绝的客户端不会被批量新 key 顶掉', () => {
+        const window = new RequestRateWindow({ max: 2, windowMs: 1_000_000 }, () => 0);
+        assert.equal(window.consume('victim').allowed, true);
+        assert.equal(window.consume('victim').allowed, true);
+        assert.equal(window.consume('victim').allowed, false);
+
+        // 塞满追踪表：拒绝路径也要刷新 LRU；表满后不再淘汰活跃桶，新来源先被挡下。
+        for (let index = 0; index < 6_000; index += 1) window.consume(`flood-${index}`);
+
+        assert.equal(window.consume('victim').allowed, false, '活跃桶不能被淘汰重置');
+        assert.equal(window.trackedClients() <= 5_000, true, '追踪表必须有上限');
+        assert.equal(window.consume('brand-new-client').allowed, false, '表满时新来源先被挡下');
     });
 });
 

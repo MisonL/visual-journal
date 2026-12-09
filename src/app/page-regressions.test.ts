@@ -719,4 +719,16 @@ describe('page state regressions', () => {
             /import type \{ EditingFormData, EditingReuseContext \} from '@\/components\/editing-form';/
         );
     });
+
+    it('refetches runtime capabilities after the access code is accepted', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 解锁前那次抓取没有 cookie，只能拿到公共摘要；不重取的话保留策略、
+        // Responses 后端和渠道状态条整场会话都是缺的。
+        const saveIndex = source.indexOf("localStorage.setItem('clientPasswordHash', hash);");
+        const refetchIndex = source.indexOf('void refreshRuntimeCapabilities();', saveIndex);
+        assert.ok(saveIndex > 0, 'handleSavePassword 里应写入访问码哈希');
+        assert.ok(refetchIndex > saveIndex, '解锁成功后要紧接着重取运行时能力');
+        assert.ok(refetchIndex - saveIndex < 400, '重取要写在解锁成功分支里，别跑到别处');
+    });
 });

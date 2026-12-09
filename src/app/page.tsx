@@ -2147,6 +2147,9 @@ export default function HomePage() {
             setIsEntryAuthenticated(true);
             setError(null);
             setIsPasswordDialogOpen(false);
+            // 解锁前这次抓取没有 cookie，只能拿到公共摘要；拿到 cookie 后必须重取，
+            // 否则保留策略、Responses 后端和渠道状态条整场会话都是缺的。
+            void refreshRuntimeCapabilities();
             if (passwordDialogContext === 'retry' && lastApiCallArgs) {
                 const retryArgs = lastApiCallArgs;
                 setLastApiCallArgs(null);

@@ -86,7 +86,8 @@ afterEach(async () => {
 });
 
 describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
-    it('unauthenticated requests only get the public summary without channel internals', async () => {
+    it('unauthenticated requests only get the public summary when the page can authenticate', async () => {
+        process.env.APP_PASSWORD = 'page-access-code';
         process.env.AGENT_API_TOKEN = 'runtime-capabilities-token';
         process.env.OPENAI_CHANNEL_1_ID = 'private-channel';
         process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://private.example/v1';
@@ -102,6 +103,8 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         assert.deepEqual(Object.keys(body).sort(), ['imageModel', 'streaming', 'streamingBatch']);
         assert.equal(typeof (body.imageModel as { defaultModel?: unknown }).defaultModel, 'string');
         assert.equal(typeof (body.streamingBatch as { enabled?: unknown }).enabled, 'boolean');
+        // 非 sticky 策略下 recommendedConcurrency 等于健康凭证数，公共视图不再下发。
+        assert.equal('recommendedConcurrency' in (body.streamingBatch as Record<string, unknown>), false);
         const serialized = JSON.stringify(body);
         for (const key of ['channelQueue', 'channelRouting', 'channelRecovery', 'providerManifests', 'channels']) {
             assert.equal(serialized.includes(key), false, `未授权视图不应包含 ${key}`);
@@ -135,7 +138,8 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         assert.equal(typeof body.streamingBatch.recommendedConcurrency, 'number');
     });
 
-    it('keeps the public summary for direct internal calls when deployment authentication is configured', async () => {
+    it('keeps the public summary for direct internal calls when the page can authenticate', async () => {
+        process.env.APP_PASSWORD = 'page-access-code';
         process.env.AGENT_API_TOKEN = 'runtime-capabilities-token';
         process.env.OPENAI_CHANNEL_1_ID = 'private-channel';
         process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://private.example/v1';
@@ -146,6 +150,28 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         const body = (await (await GET()).json()) as Record<string, unknown>;
         assert.deepEqual(Object.keys(body).sort(), ['imageModel', 'streaming', 'streamingBatch']);
         assert.equal(JSON.stringify(body).includes('private-channel'), false);
+    });
+
+    it('keeps the redacted view when only the Agent token is configured', async () => {
+        // 这种部署里页面拿不到 gptImageAccess cookie，永远升不了级；
+        // 给最小公共视图会让保留策略和 Responses 选项当场消失。
+        process.env.AGENT_API_TOKEN = 'runtime-capabilities-token';
+        process.env.OPENAI_CHANNEL_1_ID = 'private-channel';
+        process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://private.example/v1';
+        process.env.OPENAI_CHANNEL_1_API_KEYS = 'private-key';
+        const { GET } = await import('./route');
+
+        const body = (await (await GET(new NextRequest('http://localhost/api/runtime-capabilities'))).json()) as {
+            channelRouting?: { requestModesByChannel: Array<{ channelId: string }> };
+            channelQueue?: { credentials: unknown[] };
+            webuiImageCleanup?: unknown;
+        };
+
+        assert.ok(body.channelRouting, '页面可用字段要保留');
+        assert.equal(body.channelRouting.requestModesByChannel[0]?.channelId, 'channel-1');
+        assert.deepEqual(body.channelQueue?.credentials, []);
+        assert.ok(body.webuiImageCleanup);
+        assert.equal(JSON.stringify(body).includes('private-key'), false);
     });
 
     it('exposes the configured default image model without credentials', async () => {

@@ -24,11 +24,11 @@ import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function POST(request: NextRequest) {
-    const rateLimited = enforceGenerationRateLimit(request, 'agent');
-    if (rateLimited) return rateLimited;
     let requestId = createRequestId();
     try {
         assertAgentAuthorized(request.headers);
+        const rateLimited = enforceGenerationRateLimit(request, 'agent');
+        if (rateLimited) return rateLimited;
         const imageRequest = await parseAgentGenerateRequest(request);
         const idempotencyKey = readIdempotencyKey(request.headers);
         const requestHash = buildGenerateRequestHash(imageRequest);
