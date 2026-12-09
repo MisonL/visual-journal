@@ -8,6 +8,7 @@
 - 解析渠道配置时会校验清单。
 - 清单可以收窄 `n`、`partial_images`、上传限制和 `gpt-image-2` 尺寸策略等请求约束。
 - `/api/runtime-capabilities` 只暴露脱敏摘要：上游标识、方式类型、请求内容类型、响应格式和是否声明异步轮询。
+- 未通过鉴权的调用方只能拿到 `imageModel`、`streaming` 和 `streamingBatch.enabled/recommendedConcurrency` 三项公共摘要；渠道数量、健康度、队列容量和恢复探针状态只下发给通过鉴权的页面或 Agent。
 - 运行时能力响应绝不包含 API 密钥或额外请求头。
 - 上传限制受全局上限约束：`max_images` 不超过 10，`max_single_bytes` 不超过 25 MiB，`max_total_bytes` 不超过 100 MiB。
 

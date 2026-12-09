@@ -14,6 +14,7 @@ import {
     type ChannelCredential,
     resolveEffectiveCredential
 } from '@/lib/channel-router';
+import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
 import {
     RequestValidationError,
     assertSafeApiOverride,
@@ -619,6 +620,8 @@ function readBooleanAlias(formData: FormData, ...fields: string[]): boolean | un
 }
 
 export async function POST(request: NextRequest) {
+    const rateLimited = enforceGenerationRateLimit(request, 'page');
+    if (rateLimited) return rateLimited;
     let selectedServerCredential: ChannelCredential | undefined;
     let selectedServerRequestMode: ChannelRequestMode | undefined;
     let channelLease: ChannelCapacityLease | undefined;

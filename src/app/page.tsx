@@ -707,7 +707,10 @@ function mergeActualCostValues(costs: Array<ActualCostDetails | undefined>): Act
 // 静态导入会把它塞进首屏包并跟着一起水合；这里按需加载，并只在编辑模式挂载。
 const EditingForm = dynamic(() => import('@/components/editing-form').then((mod) => mod.EditingForm), {
     ssr: false,
-    loading: () => null
+    // 弱网下首次切到编辑模式的空白太大，用一个同高度的静态占位兜住，不做动画。
+    loading: () => (
+        <div aria-hidden className='border-border/70 bg-muted/30 h-[19rem] w-full animate-pulse rounded-xl border' />
+    )
 });
 
 export default function HomePage() {

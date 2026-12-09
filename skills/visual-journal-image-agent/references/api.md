@@ -272,7 +272,7 @@ GET /api/agent/capabilities
 - `routing_rules.page_sse_generate_diagnostics`：`strength=explicit`，显式 page SSE 诊断和页面工作台路径的参考规则；普通 generate 默认仍走 `orchestration.endpoint`。
 - `routing_rules.retry_recovery`：终态失败不会用同一 `Idempotency-Key` 重新执行，必须诊断后创建新的业务操作和新的 key。
 - 批量 JSONL 路由控制字段：`page_sse`、`complex_ui`、`long_image`、`resume_or_recover` 必须是 JSON 布尔值；`transport` 可为 `page_sse`，或仅在 edit 任务中为 `agent_json`。`agent_json` 不能与 `page_sse=true` 或页面 SSE 高级字段同时使用；脚本会在 dry-run 阶段拒绝字符串布尔值、未知 transport 和跨模式路由。
-- `GET /api/runtime-capabilities` 不属于 Agent capabilities。它是页面工作台读取的运行态能力摘要，用于展示流式默认值、图片上游传输配置、渠道健康、渠道队列、并发建议、Responses 后端 enablement 和缺失环境变量，不进入 Agent OpenAPI。
+- `GET /api/runtime-capabilities` 不属于 Agent capabilities。它是页面工作台读取的运行态能力摘要，用于展示流式默认值、图片上游传输配置、渠道健康、渠道队列、并发建议、Responses 后端 enablement 和缺失环境变量，不进入 Agent OpenAPI。未鉴权调用方只拿到默认模型与流式开关等公共字段；渠道数量、健康度、队列容量和恢复探针需要携带访问码哈希或 Bearer 令牌才能读取，技能脚本的 `--check-remote` 和 `--concurrency` 会自动带上 `authHeaders()`。
 
 ## 模型目录
 

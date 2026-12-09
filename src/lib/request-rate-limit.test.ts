@@ -1,0 +1,91 @@
+import {
+    getRequestRateWindow,
+    readRequestRateLimitConfig,
+    RequestRateWindow,
+    resolveClientKey
+} from './request-rate-limit';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+describe('readRequestRateLimitConfig', () => {
+    it('默认给到 60 次 / 60 秒，并允许用环境变量覆盖', () => {
+        assert.deepEqual(readRequestRateLimitConfig({}), { max: 60, windowMs: 60_000 });
+        assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '5', VJ_RATE_LIMIT_WINDOW_MS: '1000' }), {
+            max: 5,
+            windowMs: 1000
+        });
+    });
+
+    it('数字非法时回退默认值，显式关闭时返回 null', () => {
+        assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: 'abc', VJ_RATE_LIMIT_WINDOW_MS: '-3' }), {
+            max: 60,
+            windowMs: 60_000
+        });
+        assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_DISABLED: '1' }), null);
+    });
+});
+
+describe('RequestRateWindow', () => {
+    it('窗口内超过上限后拒绝，并给出 Retry-After 秒数', () => {
+        let now = 1_000;
+        const window = new RequestRateWindow({ max: 2, windowMs: 10_000 }, () => now);
+
+        assert.deepEqual(window.consume('1.2.3.4'), { allowed: true });
+        now = 2_000;
+        assert.deepEqual(window.consume('1.2.3.4'), { allowed: true });
+        now = 3_000;
+        const decision = window.consume('1.2.3.4');
+        assert.equal(decision.allowed, false);
+        // 最早一次在 1000，窗口到 11000，当前 3000，还剩 8 秒。
+        assert.equal(decision.allowed === false ? decision.retryAfterSeconds : 0, 8);
+    });
+
+    it('窗口滑过后重新放行', () => {
+        let now = 0;
+        const window = new RequestRateWindow({ max: 1, windowMs: 1_000 }, () => now);
+        assert.equal(window.consume('a').allowed, true);
+        assert.equal(window.consume('a').allowed, false);
+        now = 1_001;
+        assert.equal(window.consume('a').allowed, true);
+    });
+
+    it('不同客户端互不影响', () => {
+        const window = new RequestRateWindow({ max: 1, windowMs: 60_000 }, () => 0);
+        assert.equal(window.consume('a').allowed, true);
+        assert.equal(window.consume('b').allowed, true);
+        assert.equal(window.consume('a').allowed, false);
+    });
+
+    it('reset 后计数清零', () => {
+        const window = new RequestRateWindow({ max: 1, windowMs: 60_000 }, () => 0);
+        assert.equal(window.consume('a').allowed, true);
+        window.reset();
+        assert.equal(window.consume('a').allowed, true);
+        assert.equal(window.trackedClients(), 1);
+    });
+});
+
+describe('resolveClientKey', () => {
+    it('优先取 x-forwarded-for 的第一跳', () => {
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '203.0.113.9, 10.0.0.1' })), '203.0.113.9');
+        assert.equal(resolveClientKey(new Headers({ 'x-real-ip': '198.51.100.7' })), '198.51.100.7');
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for=192.0.2.60;proto=http' })), '192.0.2.60');
+        assert.equal(resolveClientKey(new Headers()), 'unknown');
+    });
+});
+
+describe('getRequestRateWindow', () => {
+    it('配置变化时重建窗口，关闭时返回 null', () => {
+        const first = getRequestRateWindow({ VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '1000' });
+        assert.ok(first);
+        assert.equal(first.consume('a').allowed, true);
+        assert.equal(first.consume('a').allowed, false);
+
+        const second = getRequestRateWindow({ VJ_RATE_LIMIT_MAX: '5', VJ_RATE_LIMIT_WINDOW_MS: '1000' });
+        assert.ok(second);
+        assert.notEqual(second, first);
+        assert.equal(second.consume('a').allowed, true);
+
+        assert.equal(getRequestRateWindow({ VJ_RATE_LIMIT_DISABLED: '1' }), null);
+    });
+});

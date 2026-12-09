@@ -86,7 +86,7 @@ afterEach(async () => {
 });
 
 describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
-    it('redacts routing internals for unauthenticated requests when Agent auth is configured', async () => {
+    it('unauthenticated requests only get the public summary without channel internals', async () => {
         process.env.AGENT_API_TOKEN = 'runtime-capabilities-token';
         process.env.OPENAI_CHANNEL_1_ID = 'private-channel';
         process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://private.example/v1';
@@ -95,21 +95,17 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         const { GET } = await import('./route');
 
         const response = await GET(new NextRequest('http://localhost/api/runtime-capabilities'));
-        const body = (await response.json()) as {
-            channelQueue: { credentials: unknown[] };
-            channelRouting: {
-                upstreamProxyByChannel: unknown[];
-                requestModesByChannel: Array<{ channelId: string }>;
-            };
-            providerManifests: unknown[];
-        };
+        // 未授权视图只保留默认模型和流式开关，渠道数量、健康度、队列容量和恢复探针都不再下发。
+        const body = (await response.json()) as Record<string, unknown>;
 
         assert.equal(response.status, 200);
-        assert.deepEqual(body.channelQueue.credentials, []);
-        assert.deepEqual(body.channelRouting.upstreamProxyByChannel, []);
-        assert.equal(body.channelRouting.requestModesByChannel[0]?.channelId, 'channel-1');
-        assert.deepEqual(body.providerManifests, []);
+        assert.deepEqual(Object.keys(body).sort(), ['imageModel', 'streaming', 'streamingBatch']);
+        assert.equal(typeof (body.imageModel as { defaultModel?: unknown }).defaultModel, 'string');
+        assert.equal(typeof (body.streamingBatch as { enabled?: unknown }).enabled, 'boolean');
         const serialized = JSON.stringify(body);
+        for (const key of ['channelQueue', 'channelRouting', 'channelRecovery', 'providerManifests', 'channels']) {
+            assert.equal(serialized.includes(key), false, `未授权视图不应包含 ${key}`);
+        }
         assert.equal(serialized.includes('private-channel'), false);
         assert.equal(serialized.includes('private-key'), false);
 
@@ -120,9 +116,11 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         );
         const authorizedBody = (await authorizedResponse.json()) as {
             channelRouting: { requestModesByChannel: Array<{ channelId: string }> };
+            channelQueue: { credentials: unknown[] };
         };
         assert.equal(authorizedResponse.status, 200);
         assert.equal(authorizedBody.channelRouting.requestModesByChannel[0]?.channelId, 'private-channel');
+        assert.ok(authorizedBody.channelQueue);
     });
 
     it('exposes streaming batch capability by default without the removed env gate', async () => {
@@ -137,17 +135,17 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         assert.equal(typeof body.streamingBatch.recommendedConcurrency, 'number');
     });
 
-    it('redacts direct internal calls when deployment authentication is configured', async () => {
+    it('keeps the public summary for direct internal calls when deployment authentication is configured', async () => {
         process.env.AGENT_API_TOKEN = 'runtime-capabilities-token';
         process.env.OPENAI_CHANNEL_1_ID = 'private-channel';
         process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://private.example/v1';
         process.env.OPENAI_CHANNEL_1_API_KEYS = 'private-key';
         const { GET } = await import('./route');
 
-        const body = (await (await GET()).json()) as {
-            channelRouting: { requestModesByChannel: Array<{ channelId: string }> };
-        };
-        assert.equal(body.channelRouting.requestModesByChannel[0]?.channelId, 'channel-1');
+        // 没有 request 对象就证明不了身份，即使进程内调用也只拿公共摘要。
+        const body = (await (await GET()).json()) as Record<string, unknown>;
+        assert.deepEqual(Object.keys(body).sort(), ['imageModel', 'streaming', 'streamingBatch']);
+        assert.equal(JSON.stringify(body).includes('private-channel'), false);
     });
 
     it('exposes the configured default image model without credentials', async () => {

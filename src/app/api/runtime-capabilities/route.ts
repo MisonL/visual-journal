@@ -1,4 +1,5 @@
 import { assertAgentAuthorized } from '@/lib/agent-auth';
+import { appLogger } from '@/lib/app-logger';
 import { CHANNEL_REQUEST_MODES, CHANNEL_REQUEST_MODE_ADMIN_CONTROL } from '@/lib/channel-request-mode';
 import { getChannelPoolSummary, toPublicChannelFailure } from '@/lib/channel-router';
 import { resolveDefaultImageModel } from '@/lib/image-request-utils';
@@ -148,11 +149,42 @@ export async function GET(request?: NextRequest) {
             }
         };
         return NextResponse.json(
-            isRuntimeCapabilitiesAuthorized(request) ? responseBody : redactRuntimeCapabilities(responseBody)
+            isRuntimeCapabilitiesAuthorized(request) ? responseBody : buildPublicRuntimeCapabilities(responseBody)
         );
     } catch (error) {
-        return NextResponse.json({ error: error instanceof Error ? error.message : '配置错误' }, { status: 500 });
+        const message = error instanceof Error ? error.message : '配置错误';
+        // 完整原因只给通过鉴权的调用方（运维排障要用），未授权一律回固定文案：
+        // 原始异常可能带环境变量名、文件路径或上游地址。
+        appLogger.error('读取运行态能力摘要失败。', { error: message });
+        return NextResponse.json(
+            isRuntimeCapabilitiesAuthorized(request)
+                ? { error: message, code: 'runtime_capabilities_failed' }
+                : { error: '读取运行态配置失败。', code: 'runtime_capabilities_failed' },
+            { status: 500 }
+        );
     }
+}
+
+/**
+ * 未授权调用方只需要知道默认模型和流式开关，不该看到渠道数量、健康度、队列容量和恢复探针状态。
+ * 完整摘要只给通过鉴权的页面与 Agent。
+ */
+function buildPublicRuntimeCapabilities(body: Record<string, unknown>): Record<string, unknown> {
+    const imageModel = asRecord(body.imageModel);
+    const streaming = asRecord(body.streaming);
+    const streamingBatch = asRecord(body.streamingBatch);
+    return {
+        imageModel: { defaultModel: imageModel?.defaultModel ?? null },
+        streaming: {
+            defaultBackend: streaming?.defaultBackend ?? null,
+            defaultMode: streaming?.defaultMode ?? null,
+            defaultStrategy: streaming?.defaultStrategy ?? null
+        },
+        streamingBatch: {
+            enabled: streamingBatch?.enabled === true,
+            recommendedConcurrency: streamingBatch?.recommendedConcurrency ?? null
+        }
+    };
 }
 
 function isRuntimeCapabilitiesAuthorized(request: NextRequest | undefined): boolean {
@@ -172,45 +204,6 @@ function isRuntimeCapabilitiesAuthorized(request: NextRequest | undefined): bool
         }
         return false;
     }
-}
-
-function redactRuntimeCapabilities(value: Record<string, unknown>): Record<string, unknown> {
-    const redacted = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
-    const channelQueue = asRecord(redacted.channelQueue);
-    if (channelQueue) channelQueue.credentials = [];
-
-    const channelRouting = asRecord(redacted.channelRouting);
-    if (channelRouting) {
-        channelRouting.upstreamProxyByChannel = [];
-        channelRouting.requestModesByChannel = redactChannelIds(channelRouting.requestModesByChannel);
-        channelRouting.effectiveRequestModesByChannel = redactChannelIds(channelRouting.effectiveRequestModesByChannel);
-    }
-
-    const channelRecovery = asRecord(redacted.channelRecovery);
-    const recoveryProbe = channelRecovery ? asRecord(channelRecovery.probe) : undefined;
-    const lastProbe = recoveryProbe ? asRecord(recoveryProbe.lastProbe) : undefined;
-    if (lastProbe) {
-        delete lastProbe.channelId;
-        delete lastProbe.credentialId;
-    }
-
-    const streamingBatch = asRecord(redacted.streamingBatch);
-    const lastFailure = streamingBatch ? asRecord(streamingBatch.lastFailure) : undefined;
-    if (lastFailure) delete lastFailure.requestId;
-
-    redacted.providerManifests = [];
-    return redacted;
-}
-
-function redactChannelIds(value: unknown): unknown[] {
-    if (!Array.isArray(value)) return [];
-    return value.map((entry, index) => {
-        const record = asRecord(entry);
-        if (!record) return { channelId: `channel-${index + 1}` };
-        const rest = { ...record };
-        delete rest.channelId;
-        return { ...rest, channelId: `channel-${index + 1}` };
-    });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
