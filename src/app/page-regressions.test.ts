@@ -705,4 +705,18 @@ describe('page state regressions', () => {
         assert.match(layoutSource, /<EntryAuthProvider passwordRequired=\{passwordRequired\}>/);
         assert.match(contextSource, /export function useServerPasswordRequired\(\): boolean \| null/);
     });
+
+    it('keeps the editing form out of the first screen until edit mode is opened', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 编辑表单带蒙版画布，常驻挂载会拖首屏：必须是按需加载，且只在编辑模式挂载。
+        assert.match(source, /const EditingForm = dynamic\(\(\) => import\('@\/components\/editing-form'\)/);
+        assert.match(source, /\{mode === 'edit' \? \(\s*<EditingForm/);
+        assert.doesNotMatch(source, /^import \{ EditingForm/m);
+        // 类型可以静态导入，运行时组件不行。
+        assert.match(
+            source,
+            /import type \{ EditingFormData, EditingReuseContext \} from '@\/components\/editing-form';/
+        );
+    });
 });
