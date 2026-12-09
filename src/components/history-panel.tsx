@@ -1243,7 +1243,7 @@ function HistoryPanelImpl({
                                                 {t('history.generatedAt')}
                                             </span>{' '}
                                             {formatStatusTime(item.timestamp)}
-                                            <span className='text-muted-foreground/70 px-1'>/</span>
+                                            <span className='text-muted-foreground/90 px-1'>/</span>
                                             {isFailedItem
                                                 ? t('history.statusFailedSummary', {
                                                       status: failureStatusLabel,
@@ -1265,22 +1265,22 @@ function HistoryPanelImpl({
                                             {getHistoryModelLabel(item, t)}
                                             {resolutionLabel !== '-' && (
                                                 <>
-                                                    <span className='text-muted-foreground/50 px-1'>·</span>
+                                                    <span className='text-muted-foreground/90 px-1'>·</span>
                                                     <span className='text-foreground font-medium'>
                                                         {t('history.resolution')}
                                                     </span>{' '}
                                                     {resolutionLabel}
                                                 </>
                                             )}
-                                            <span className='text-muted-foreground/50 px-1'>·</span>
+                                            <span className='text-muted-foreground/90 px-1'>·</span>
                                             <span className='text-foreground font-medium'>
                                                 {t('history.quality')}
                                             </span>{' '}
                                             {qualityLabel}
-                                            <span className='text-muted-foreground/50 px-1'>·</span>
+                                            <span className='text-muted-foreground/90 px-1'>·</span>
                                             <span className='text-foreground font-medium'>{t('history.bg')}</span>{' '}
                                             {backgroundLabel}
-                                            <span className='text-muted-foreground/50 px-1'>·</span>
+                                            <span className='text-muted-foreground/90 px-1'>·</span>
                                             <span className='text-foreground font-medium'>{t('history.mod')}</span>{' '}
                                             {moderationLabel}
                                         </p>
