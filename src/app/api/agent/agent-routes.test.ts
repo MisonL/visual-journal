@@ -4357,7 +4357,8 @@ describe(
                 const firstRequest = generateImage(
                     agentJsonRequest('pg-route-concurrent-key', { prompt: 'pg concurrent' })
                 );
-                await waitFor(() => upstreamCalls === 1);
+                // 第一条请求要先在新 schema 里跑完建表迁移，1 秒的预算在冷启动机器上不够。
+                await waitFor(() => upstreamCalls === 1, 500);
 
                 const second = await generateImage(
                     agentJsonRequest('pg-route-concurrent-key', { prompt: 'pg concurrent' })
@@ -4846,8 +4847,8 @@ async function listAgentStateFiles(): Promise<string[]> {
     }
 }
 
-async function waitFor(predicate: () => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 50; attempt += 1) {
+async function waitFor(predicate: () => boolean, maxAttempts = 50): Promise<void> {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (predicate()) return;
         await new Promise((resolve) => setTimeout(resolve, 20));
     }

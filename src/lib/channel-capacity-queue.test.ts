@@ -2,6 +2,21 @@ import { ChannelCapacityQueueError, createChannelCapacityQueue } from './channel
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+/**
+ * 队列的超时计时器是 unref 过的（排队中的等待不该拖住进程退出）。
+ * 于是 await 超时结果时，除了那个计时器没有别的 handle，Node 22 会判定
+ * 「事件循环已排空但 Promise 还挂着」并取消用例；这里自己挂一个短计时器
+ * 把循环撑住，用例结束立刻清掉。
+ */
+async function withEventLoopHold<T>(promise: Promise<T>, holdMs = 50): Promise<T> {
+    const hold = setTimeout(() => {}, holdMs);
+    try {
+        return await promise;
+    } finally {
+        clearTimeout(hold);
+    }
+}
+
 describe('capacity lease guard', () => {
     it('reclaims a lease whose response was never drained', async () => {
         const queue = createChannelCapacityQueue({
@@ -125,7 +140,7 @@ describe('createChannelCapacityQueue', () => {
 
         const first = await queue.acquire('credential-1');
         await assert.rejects(
-            queue.acquire('credential-1'),
+            withEventLoopHold(queue.acquire('credential-1')),
             (error) => error instanceof ChannelCapacityQueueError && error.code === 'channel_capacity_queue_timeout'
         );
         assert.equal(queue.summary().queued, 0);
@@ -146,7 +161,7 @@ describe('createChannelCapacityQueue', () => {
 
         abortController.abort();
         await assert.rejects(
-            secondPromise,
+            withEventLoopHold(secondPromise),
             (error) => error instanceof ChannelCapacityQueueError && error.code === 'channel_capacity_queue_aborted'
         );
         first.release();
