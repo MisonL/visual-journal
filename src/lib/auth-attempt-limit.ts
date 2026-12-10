@@ -14,7 +14,7 @@ function readPositiveInt(raw: string | undefined): number | undefined {
     const value = raw?.trim();
     if (!value) return undefined;
     const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+    if (!Number.isFinite(parsed) || parsed < 0) return undefined;
     return Math.floor(parsed);
 }
 
@@ -22,9 +22,11 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     max: number;
     windowMs: number;
 } {
+    // 0 表示显式关闭：共用出口 IP、或者就是不想被锁定的时候用。
+    const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX);
     return {
-        max: readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX) ?? DEFAULT_MAX_ATTEMPTS,
-        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) ?? DEFAULT_WINDOW_MS
+        max: max === undefined ? DEFAULT_MAX_ATTEMPTS : max,
+        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) || DEFAULT_WINDOW_MS
     };
 }
 
@@ -51,6 +53,7 @@ export function enforceAuthAttemptLimit(
     request: NextRequest,
     env: Record<string, string | undefined> = process.env
 ): NextResponse | null {
+    if (readAuthAttemptConfig(env).max === 0) return null;
     const window = getAuthAttemptWindow(env);
     if (!window) return null;
     const decision = window.wouldExceed(clientKeyOf(request, env));
@@ -72,6 +75,8 @@ export function enforceAuthAttemptLimit(
 
 /** 记一次失败尝试；成功路径不调用它。 */
 export function recordAuthFailure(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
+    // 关闭时不计数，避免白白攒窗口数据；以后打开也不会被历史失败立刻锁住。
+    if (readAuthAttemptConfig(env).max === 0) return;
     getAuthAttemptWindow(env)?.consume(clientKeyOf(request, env));
 }
 

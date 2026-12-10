@@ -94,4 +94,14 @@ describe('POST /api/auth-verify', () => {
         assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 401);
         assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 429);
     });
+
+    it('turns the limiter off when the limit is zero', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '0';
+
+        for (let index = 0; index < 12; index += 1) {
+            const response = await POST(verifyRequest({ passwordHash: '4'.repeat(64) }));
+            assert.equal(response.status, 401);
+        }
+    });
 });
