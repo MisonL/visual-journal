@@ -239,6 +239,8 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 
 `npm run verify` 会在内部依次跑测试、lint、格式检查与构建；如果机器较慢导致测试步骤超时，先用上面的变量确认测试本身是绿的，再单独运行 `npm run verify -- --quick` 作为提交前基线。
 
+依赖安装依赖 npm 11 及以上（`--strict-allow-scripts`）。Node 24 / 26 自带的 npm 满足；如果坚持用 Node 22，先 `npm install --global npm@11`，否则 `npm ci --strict-allow-scripts` 会直接报错。
+
 `npm run start`（standalone）默认只监听 `127.0.0.1`。要让局域网访问，显式设 `HOSTNAME=0.0.0.0`，此时必须同时设置 `APP_PASSWORD`，否则启动直接失败——和容器入口的策略保持一致。
 
 测试并发度按 CPU 数自动缩放（取一半核心数，夹在 2 到 4 之间），lint 与格式检查使用磁盘缓存。需要复现旧行为或排查时序相关问题时用 `VJ_TEST_CONCURRENCY` 固定并发度（会被清空缓存后的第一次运行放大，属正常）：

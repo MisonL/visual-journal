@@ -1,195 +1,200 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
+    pull_request:
+    push:
+        branches:
+            - main
+    workflow_dispatch:
 
 permissions:
-  contents: read
+    contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    group: ci-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
 
 jobs:
-  # package.json 声明 engines >=22.15.0，但其余任务和镜像都跑 26；
-  # 这里用声明的最低大版本真跑一遍，避免声明和实际支持脱节。
-  minimum-node:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-        with:
-          fetch-depth: 1
-          persist-credentials: false
+    # package.json 声明 engines >=22.15.0，但其余任务和镜像都跑 26；
+    # 这里用声明的最低大版本真跑一遍，避免声明和实际支持脱节。
+    minimum-node:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              env:
+                  GIT_CONFIG_COUNT: '1'
+                  GIT_CONFIG_KEY_0: init.defaultBranch
+                  GIT_CONFIG_VALUE_0: main
+              with:
+                  fetch-depth: 1
+                  persist-credentials: false
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          cache: npm
+            - name: Setup Node.js 22
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 22
+                  cache: npm
 
-      - name: Install dependencies
-        run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
+            # Node 22 自带 npm 10，不认识项目的 --strict-allow-scripts 安装策略；
+            # 装上和其它任务同代的 npm，再验证 22 运行时本身。
+            - name: Upgrade npm to 11
+              run: npm install --global npm@11
 
-      - name: Run tests on the declared minimum major
-        run: npm test -- --test-timeout=60000
+            - name: Install dependencies
+              run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
 
-  quality:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+            - name: Run tests on the declared minimum major
+              run: npm test -- --test-timeout=60000
 
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-          cache: npm
+    quality:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              env:
+                  GIT_CONFIG_COUNT: '1'
+                  GIT_CONFIG_KEY_0: init.defaultBranch
+                  GIT_CONFIG_VALUE_0: main
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
 
-      - name: Install dependencies
-        run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
+            - name: Setup Node.js
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26
+                  cache: npm
 
-      - name: Validate version metadata
-        run: npm run version:check
+            - name: Install dependencies
+              run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
 
-      - name: Audit dependency tree
-        run: npm audit
+            - name: Validate version metadata
+              run: npm run version:check
 
-      - name: Run tests
-        run: npm test -- --test-timeout=60000
+            - name: Audit dependency tree
+              run: npm audit
 
-      - name: Lint source files
-        run: npm run lint
+            - name: Run tests
+              run: npm test -- --test-timeout=60000
 
-      - name: Check source formatting
-        run: npm run format:check
+            - name: Lint source files
+              run: npm run lint
 
-      - name: Check script syntax
-        run: npm run lint:scripts
+            - name: Check source formatting
+              run: npm run format:check
 
-      - name: Build production bundle
-        run: npm run build
+            - name: Check script syntax
+              run: npm run lint:scripts
 
-      # 这条断言要求 .next 已存在，放在 build 之前会在干净检出上被静默 skip。
-      - name: Verify CSP policy reaches the server bundle
-        run: node --test scripts/middleware-manifest.test.mjs
+            - name: Build production bundle
+              run: npm run build
 
-      - name: Check committed whitespace
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$BASE_SHA" && "$BASE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file --quiet --verify "${BASE_SHA}^{commit}"; then
-            git diff --check "$BASE_SHA" "$HEAD_SHA"
-          else
-            # 历史重写后 push 事件的旧基准提交可能已不可达，此时检查当前提交。
-            git show --check --format= "$HEAD_SHA"
-          fi
+            # 这条断言要求 .next 已存在，放在 build 之前会在干净检出上被静默 skip。
+            - name: Verify CSP policy reaches the server bundle
+              run: node --test scripts/middleware-manifest.test.mjs
 
-      - name: Lint GitHub Actions workflows
-        run: docker run --rm --network none -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+            - name: Check committed whitespace
+              shell: bash
+              env:
+                  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+                  HEAD_SHA: ${{ github.sha }}
+              run: |
+                  set -euo pipefail
+                  if [[ -n "$BASE_SHA" && "$BASE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file --quiet --verify "${BASE_SHA}^{commit}"; then
+                    git diff --check "$BASE_SHA" "$HEAD_SHA"
+                  else
+                    # 历史重写后 push 事件的旧基准提交可能已不可达，此时检查当前提交。
+                    git show --check --format= "$HEAD_SHA"
+                  fi
 
-      - name: Validate Docker build definition
-        run: docker build --check .
+            - name: Lint GitHub Actions workflows
+              run: docker run --rm --network none -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
-      - name: Validate Compose configurations
-        run: |
-          docker compose config --quiet
-          docker compose -f docker-compose.yml -f docker-compose.memory.yml config --quiet
-          docker compose -f docker-compose.yml -f docker-compose.postgres.yml config --quiet
-          OPENAI_TUN_MODE=synthetic-dns docker compose -f docker-compose.yml -f docker-compose.tun.yml config --quiet
+            - name: Validate Docker build definition
+              run: docker build --check .
 
-  docker-runtime:
-    needs: quality
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-        with:
-          persist-credentials: false
+            - name: Validate Compose configurations
+              run: |
+                  docker compose config --quiet
+                  docker compose -f docker-compose.yml -f docker-compose.memory.yml config --quiet
+                  docker compose -f docker-compose.yml -f docker-compose.postgres.yml config --quiet
+                  OPENAI_TUN_MODE=synthetic-dns docker compose -f docker-compose.yml -f docker-compose.tun.yml config --quiet
 
-      - name: Build production image
-        run: docker build --build-arg VCS_REF="${GITHUB_SHA}" --tag visual-journal:ci .
+    docker-runtime:
+        needs: quality
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              env:
+                  GIT_CONFIG_COUNT: '1'
+                  GIT_CONFIG_KEY_0: init.defaultBranch
+                  GIT_CONFIG_VALUE_0: main
+              with:
+                  persist-credentials: false
 
-      - name: Start production container
-        run: >-
-          docker run --detach --name visual-journal-ci
-          --env VJ_COMPOSE_DEPLOYMENT=true --env VJ_BIND_HOST=127.0.0.1
-          --publish 127.0.0.1:4783:4783 visual-journal:ci
+            - name: Build production image
+              run: docker build --build-arg VCS_REF="${GITHUB_SHA}" --tag visual-journal:ci .
 
-      - name: Verify production endpoint
-        shell: bash
-        run: |
-          set -euo pipefail
-          for attempt in {1..120}; do
-            health_status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' visual-journal-ci)"
-            if [[ "$health_status" == "healthy" ]] && curl --fail --silent --max-time 5 http://127.0.0.1:4783/api/auth-status >/tmp/auth-status.json; then
-              node --input-type=module -e "import { readFileSync } from 'node:fs'; const response = JSON.parse(readFileSync('/tmp/auth-status.json', 'utf8')); if (response.passwordRequired !== false) throw new Error('Expected the CI container auth-status endpoint to report passwordRequired=false.');"
-              image_revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' visual-journal:ci)"
-              if [[ "$image_revision" != "$GITHUB_SHA" ]]; then
-                printf 'Image revision mismatch: expected %s, received %s\n' "$GITHUB_SHA" "$image_revision"
-                docker logs visual-journal-ci
-                exit 1
-              fi
-              exit 0
-            fi
-            printf 'Waiting for healthy production container and auth-status endpoint (attempt %s/120, health=%s)\n' "$attempt" "$health_status"
-            if (( attempt < 120 )); then
-              sleep 1
-            fi
-          done
-          docker logs visual-journal-ci
-          exit 1
+            - name: Start production container
+              run: >-
+                  docker run --detach --name visual-journal-ci
+                  --env VJ_COMPOSE_DEPLOYMENT=true --env VJ_BIND_HOST=127.0.0.1
+                  --publish 127.0.0.1:4783:4783 visual-journal:ci
 
-      - name: Stop production container
-        if: always()
-        run: docker rm --force visual-journal-ci || true
+            - name: Verify production endpoint
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  for attempt in {1..120}; do
+                    health_status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' visual-journal-ci)"
+                    if [[ "$health_status" == "healthy" ]] && curl --fail --silent --max-time 5 http://127.0.0.1:4783/api/auth-status >/tmp/auth-status.json; then
+                      node --input-type=module -e "import { readFileSync } from 'node:fs'; const response = JSON.parse(readFileSync('/tmp/auth-status.json', 'utf8')); if (response.passwordRequired !== false) throw new Error('Expected the CI container auth-status endpoint to report passwordRequired=false.');"
+                      image_revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' visual-journal:ci)"
+                      if [[ "$image_revision" != "$GITHUB_SHA" ]]; then
+                        printf 'Image revision mismatch: expected %s, received %s\n' "$GITHUB_SHA" "$image_revision"
+                        docker logs visual-journal-ci
+                        exit 1
+                      fi
+                      exit 0
+                    fi
+                    printf 'Waiting for healthy production container and auth-status endpoint (attempt %s/120, health=%s)\n' "$attempt" "$health_status"
+                    if (( attempt < 120 )); then
+                      sleep 1
+                    fi
+                  done
+                  docker logs visual-journal-ci
+                  exit 1
 
-  postgres-contract:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: init.defaultBranch
-          GIT_CONFIG_VALUE_0: main
-        with:
-          persist-credentials: false
+            - name: Stop production container
+              if: always()
+              run: docker rm --force visual-journal-ci || true
 
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-          cache: npm
+    postgres-contract:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              env:
+                  GIT_CONFIG_COUNT: '1'
+                  GIT_CONFIG_KEY_0: init.defaultBranch
+                  GIT_CONFIG_VALUE_0: main
+              with:
+                  persist-credentials: false
 
-      - name: Install dependencies
-        run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
+            - name: Setup Node.js
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26
+                  cache: npm
 
-      - name: Run PostgreSQL state contract
-        run: npm run test:postgres
+            - name: Install dependencies
+              run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
+
+            - name: Run PostgreSQL state contract
+              run: npm run test:postgres

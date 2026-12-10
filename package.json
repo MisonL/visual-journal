@@ -93,7 +93,8 @@
         "typescript": "^5"
     },
     "engines": {
-        "node": ">=22.15.0"
+        "node": ">=22.15.0",
+        "npm": ">=11"
     },
     "overrides": {
         "@humanfs/node": ">=0.16.8",
