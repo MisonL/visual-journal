@@ -15,6 +15,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # package.json 声明 engines >=22.15.0，但其余任务和镜像都跑 26；
+  # 这里用声明的最低大版本真跑一遍，避免声明和实际支持脱节。
+  minimum-node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
+
+      - name: Run tests on the declared minimum major
+        run: npm test -- --test-timeout=60000
+
   quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,6 +86,10 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      # 这条断言要求 .next 已存在，放在 build 之前会在干净检出上被静默 skip。
+      - name: Verify CSP policy reaches the server bundle
+        run: node --test scripts/middleware-manifest.test.mjs
 
       - name: Check committed whitespace
         shell: bash

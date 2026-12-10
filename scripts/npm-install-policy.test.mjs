@@ -52,7 +52,8 @@ describe('npm install script policy capability', () => {
         assert.match(dockerfile, /^ENV NODE_OPTIONS=--require=\/app\/scripts\/node-gyp-local-headers\.cjs$/m);
         assert.match(dockerfile, /^ENV NODE_OPTIONS=$/m);
         assert.match(dockerfile, /npm run npm-install-policy:check && npm ci --strict-allow-scripts/);
-        assert.equal((workflow.match(/npm run npm-install-policy:check && npm ci --strict-allow-scripts/g) || []).length, 2);
+        // 每个安装依赖的 CI 任务都要带这道门禁：quality、docker-runtime、minimum-node。
+        assert.equal((workflow.match(/npm run npm-install-policy:check && npm ci --strict-allow-scripts/g) || []).length, 3);
         assert.match(linuxLauncher, /node scripts\/npm-install-policy\.mjs/);
         assert.match(macosLauncher, /node scripts\/npm-install-policy\.mjs/);
         assert.match(windowsLauncher, /node scripts\\npm-install-policy\.mjs/);
