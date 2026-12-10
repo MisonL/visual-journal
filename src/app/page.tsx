@@ -114,6 +114,7 @@ import { resolveMobileCreationSheetGesture } from '@/lib/mobile-creation-sheet-g
 import { resolveMobilePrimaryDisabledReason } from '@/lib/mobile-primary-action-state';
 import { DEFAULT_MODEL_OPTIONS, resolveModelDirectoryOptions } from '@/lib/model-directory-options';
 import { hasPreservedDisplayedAuthError, isPagePasswordAuthErrorCode } from '@/lib/page-password-auth';
+import { type PasswordDialogContext, readPasswordDialogCopy } from '@/lib/password-dialog-copy';
 import { resolveResultActionState } from '@/lib/result-action-state';
 import { resolveRuntimeHealthStatus, type RuntimeHealthStatus } from '@/lib/runtime-health-status';
 import { saveBlob } from '@/lib/save-blob';
@@ -784,7 +785,7 @@ export default function HomePage() {
     const [isRuntimeCapabilitiesLoading, setIsRuntimeCapabilitiesLoading] = React.useState(true);
     const [loadedWebuiImageRetentionState, setLoadedWebuiImageRetentionState] =
         React.useState<LoadedWebuiImageRetentionState | null>(null);
-    const [passwordDialogContext, setPasswordDialogContext] = React.useState<'initial' | 'retry'>('initial');
+    const [passwordDialogContext, setPasswordDialogContext] = React.useState<PasswordDialogContext>('initial');
     const [lastApiCallArgs, setLastApiCallArgs] = React.useState<ApiCallRetryArgs | null>(null);
     const [skipDeleteConfirmation, setSkipDeleteConfirmation] = React.useState<boolean>(false);
     const [itemToDeleteConfirm, setItemToDeleteConfirm] = React.useState<HistoryMetadata | null>(null);
@@ -2648,7 +2649,7 @@ export default function HomePage() {
                     const message = t('error.passwordRequired');
                     setError(createErrorNotice(message));
                     setGenerationFailureMessage(message);
-                    setPasswordDialogContext('initial');
+                    setPasswordDialogContext('entry');
                     setIsPasswordDialogOpen(true);
                     return;
                 }
@@ -4435,12 +4436,7 @@ export default function HomePage() {
                 isOpen={isPasswordDialogOpen}
                 onOpenChange={setIsPasswordDialogOpen}
                 onSave={handleSavePassword}
-                title={passwordDialogContext === 'retry' ? t('password.required') : t('password.configure')}
-                description={
-                    passwordDialogContext === 'retry'
-                        ? t('password.retryDescription')
-                        : t('password.initialDescription')
-                }
+                {...readPasswordDialogCopy(passwordDialogContext, t)}
             />
             <ApiSettingsDialog
                 isOpen={isApiSettingsDialogOpen}
@@ -4497,7 +4493,7 @@ export default function HomePage() {
                         type='button'
                         onClick={() => {
                             setError(null);
-                            setPasswordDialogContext('initial');
+                            setPasswordDialogContext('entry');
                             setIsPasswordDialogOpen(true);
                         }}
                         className='px-6'>
