@@ -38,4 +38,33 @@ describe('same origin guard', () => {
             true
         );
     });
+
+    it('rejects another port on the same host', () => {
+        // 浏览器同源策略把端口算在内，只比主机名会让同主机别的端口页面混进来。
+        assert.equal(isCrossSiteRequest(request({ host: '127.0.0.1:4783', origin: 'http://127.0.0.1:3000' })), true);
+    });
+
+    it('rejects a scheme change when the proxy declares the scheme', () => {
+        assert.equal(
+            isCrossSiteRequest(
+                request({
+                    host: 'journal.example.com',
+                    'x-forwarded-host': 'journal.example.com',
+                    'x-forwarded-proto': 'https',
+                    origin: 'http://journal.example.com'
+                })
+            ),
+            true
+        );
+        assert.equal(
+            isCrossSiteRequest(
+                request({
+                    'x-forwarded-host': 'journal.example.com',
+                    'x-forwarded-proto': 'https',
+                    origin: 'https://journal.example.com'
+                })
+            ),
+            false
+        );
+    });
 });

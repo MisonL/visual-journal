@@ -7,7 +7,7 @@ app_port: 4783
 
 # 图像手记 / Visual Journal
 
-![版本](https://img.shields.io/badge/version-2.4.0-blue)
+![版本](https://img.shields.io/badge/version-2.5.0-blue)
 ![许可证](https://img.shields.io/badge/license-MIT-green)
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22.15.0-339933)
 
@@ -239,7 +239,9 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 
 `npm run verify` 会在内部依次跑测试、lint、格式检查与构建；如果机器较慢导致测试步骤超时，先用上面的变量确认测试本身是绿的，再单独运行 `npm run verify -- --quick` 作为提交前基线。
 
-测试并发度按 CPU 数自动缩放（取一半核心数，上限 8，下限 2），lint 与格式检查使用磁盘缓存。需要复现旧行为或排查时序相关问题时用 `VJ_TEST_CONCURRENCY` 固定并发度（会被清空缓存后的第一次运行放大，属正常）：
+`npm run start`（standalone）默认只监听 `127.0.0.1`。要让局域网访问，显式设 `HOSTNAME=0.0.0.0`，此时必须同时设置 `APP_PASSWORD`，否则启动直接失败——和容器入口的策略保持一致。
+
+测试并发度按 CPU 数自动缩放（取一半核心数，夹在 2 到 4 之间），lint 与格式检查使用磁盘缓存。需要复现旧行为或排查时序相关问题时用 `VJ_TEST_CONCURRENCY` 固定并发度（会被清空缓存后的第一次运行放大，属正常）：
 
 ```bash
 VJ_TEST_CONCURRENCY=2 npm test

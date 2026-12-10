@@ -1,4 +1,5 @@
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { verifyAccessToken } from '@/lib/server-runtime';
 import { isShareCreationAllowed, recordShareCreation, resolveShareCreationKey } from '@/lib/share-creation-limit';
 import { createImageShare } from '@/lib/share-store';
@@ -88,6 +89,12 @@ function verifyShareCreator(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+    // 分享是 multipart 简单请求，跨站页面不触发预检就能提交、往磁盘写 ≤30MB。
+    // 浏览器一定带 Origin，脚本和 Agent 不带，所以按来源拒绝不会影响脚本用法。
+    if (isCrossSiteRequest(request)) {
+        return jsonError('cross_site_blocked', '未授权：不允许跨站来源发起的分享。', 403);
+    }
+
     const authError = verifyShareCreator(request);
     if (authError) return authError;
 

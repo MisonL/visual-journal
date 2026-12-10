@@ -78,6 +78,25 @@ export class RequestRateWindow {
         return { allowed: true };
     }
 
+    /**
+     * 只读判断：这个客户端现在是否已经超限。给「先检查、失败才计数」的场景用，
+     * 避免把本应放行的正确请求也算进额度里。
+     */
+    wouldExceed(key: string): { blocked: false } | { blocked: true; retryAfterSeconds: number } {
+        const now = this.now();
+        const cutoff = now - this.config.windowMs;
+        const recent = (this.hits.get(key) ?? []).filter((timestamp) => timestamp > cutoff);
+        if (recent.length < this.config.max) return { blocked: false };
+        const earliest = recent[0] ?? now;
+        const retryAfterMs = Math.max(0, earliest + this.config.windowMs - now);
+        return { blocked: true, retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)) };
+    }
+
+    /** 清掉单个客户端的计数：成功登录后不该继续被失败次数牵连。 */
+    clear(key: string): void {
+        this.hits.delete(key);
+    }
+
     /** 清空计数，测试和配置热更新时使用。 */
     reset(): void {
         this.hits.clear();

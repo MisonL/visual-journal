@@ -75,3 +75,34 @@ describe('standalone 环境加载', () => {
         }
     });
 });
+
+describe('standalone 监听地址', () => {
+    async function resolveBindHost(env) {
+        const source = `
+        import { resolveBindHost } from ${JSON.stringify(scriptPath)};
+        try {
+          console.log(JSON.stringify({ host: resolveBindHost(${JSON.stringify(env)}) }));
+        } catch (error) {
+          console.log(JSON.stringify({ error: String(error.message) }));
+        }
+      `;
+        const result = await execFileAsync(process.execPath, ['--input-type=module', '--eval', source], {
+            env: { PATH: process.env.PATH }
+        });
+        return JSON.parse(result.stdout.trim());
+    }
+
+    it('默认只绑回环，避免局域网匿名使用服务端 key', async () => {
+        assert.deepEqual(await resolveBindHost({}), { host: '127.0.0.1' });
+        assert.deepEqual(await resolveBindHost({ HOSTNAME: '127.0.0.1' }), { host: '127.0.0.1' });
+    });
+
+    it('非回环但没有访问码时拒绝启动', async () => {
+        const result = await resolveBindHost({ HOSTNAME: '0.0.0.0' });
+        assert.match(result.error ?? '', /APP_PASSWORD/);
+    });
+
+    it('非回环且设了访问码时放行', async () => {
+        assert.deepEqual(await resolveBindHost({ HOSTNAME: '0.0.0.0', APP_PASSWORD: 'code-123' }), { host: '0.0.0.0' });
+    });
+});

@@ -511,4 +511,19 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         );
         assert.equal(response.status, 410);
     });
+
+    it('rejects cross-site share creation', async () => {
+        await withTempCwd();
+        const form = new FormData();
+        form.set('sourceFilename', 'result.png');
+        form.set('image', new Blob([VALID_PNG_BYTES], { type: 'image/png' }), 'result.png');
+
+        const headers = new Headers({ Origin: 'https://evil.example', Host: 'localhost' });
+        const request = new NextRequest('http://localhost/api/shares', { method: 'POST', headers, body: form });
+        const response = await POST(request);
+
+        assert.equal(response.status, 403);
+        const body = (await response.json()) as { error?: string };
+        assert.equal(body.error, '未授权：不允许跨站来源发起的分享。');
+    });
 });

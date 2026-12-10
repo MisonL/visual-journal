@@ -1,10 +1,13 @@
 import { POST } from './route';
+import { resetAuthAttemptLimitForTests } from '@/lib/auth-attempt-limit';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 
 const originalAppPassword = process.env.APP_PASSWORD;
+const originalMax = process.env.VJ_AUTH_ATTEMPT_MAX;
+const originalWindow = process.env.VJ_AUTH_ATTEMPT_WINDOW_MS;
 const PAGE_PASSWORD_FIXTURE = ['customer', 'access', 'code'].join('-');
 
 afterEach(() => {
@@ -13,18 +16,25 @@ afterEach(() => {
     } else {
         process.env.APP_PASSWORD = originalAppPassword;
     }
+    if (originalMax === undefined) delete process.env.VJ_AUTH_ATTEMPT_MAX;
+    else process.env.VJ_AUTH_ATTEMPT_MAX = originalMax;
+    if (originalWindow === undefined) delete process.env.VJ_AUTH_ATTEMPT_WINDOW_MS;
+    else process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = originalWindow;
+    resetAuthAttemptLimitForTests();
 });
+
+function verifyRequest(body: unknown, clientIp = '198.51.100.10'): NextRequest {
+    return new NextRequest('http://localhost/api/auth-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': clientIp },
+        body: JSON.stringify(body)
+    });
+}
 
 describe('POST /api/auth-verify', () => {
     it('treats blank APP_PASSWORD as disabled', async () => {
         process.env.APP_PASSWORD = '   ';
-        const request = new NextRequest('http://localhost/api/auth-verify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({})
-        });
-
-        const response = await POST(request);
+        const response = await POST(verifyRequest({}));
         const result = (await response.json()) as { authenticated?: boolean; passwordRequired?: boolean };
 
         assert.equal(response.status, 200);
@@ -33,16 +43,55 @@ describe('POST /api/auth-verify', () => {
 
     it('returns a page access code error code for invalid access-code hashes', async () => {
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
-        const request = new NextRequest('http://localhost/api/auth-verify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ passwordHash: '0'.repeat(64) })
-        });
-
-        const response = await POST(request);
-        const result = (await response.json()) as { code?: string };
+        const response = await POST(verifyRequest({ passwordHash: '0'.repeat(64) }));
+        const result = (await response.json()) as { authenticated?: boolean; code?: string };
 
         assert.equal(response.status, 401);
+        assert.equal(result.authenticated, false);
         assert.equal(result.code, PAGE_PASSWORD_AUTH_ERROR_CODES.invalid);
+    });
+
+    it('locks out an IP after too many failed attempts', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '3';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+
+        for (let index = 0; index < 3; index += 1) {
+            const response = await POST(verifyRequest({ passwordHash: '1'.repeat(64) }));
+            assert.equal(response.status, 401);
+        }
+
+        const limited = await POST(verifyRequest({ passwordHash: '1'.repeat(64) }));
+        assert.equal(limited.status, 429);
+        const body = (await limited.json()) as { code?: string; retry_after_seconds?: number };
+        assert.equal(body.code, 'auth_rate_limited');
+        assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+    });
+
+    it('does not lock a different IP out', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '1';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+
+        assert.equal((await POST(verifyRequest({ passwordHash: '2'.repeat(64) }, '203.0.113.1'))).status, 401);
+        assert.equal((await POST(verifyRequest({ passwordHash: '2'.repeat(64) }, '203.0.113.1'))).status, 429);
+        assert.equal((await POST(verifyRequest({ passwordHash: '2'.repeat(64) }, '203.0.113.2'))).status, 401);
+    });
+
+    it('clears the counter after a successful login', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '2';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+
+        // 客户端传的是 sha256(访问码) 的十六进制，服务端按同样规则比对。
+        const { createHash } = await import('node:crypto');
+        const correct = createHash('sha256').update(PAGE_PASSWORD_FIXTURE).digest('hex');
+
+        assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 401);
+        assert.equal((await POST(verifyRequest({ passwordHash: correct }))).status, 200);
+        // 成功之后计数归零：额度 2 又能完整用两次，第三次才被封。
+        assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 401);
+        assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 401);
+        assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 429);
     });
 });

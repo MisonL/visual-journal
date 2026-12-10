@@ -1,3 +1,4 @@
+import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { buildAccessCookie, verifyPasswordHash } from '@/lib/server-runtime';
 import { NextRequest, NextResponse } from 'next/server';
@@ -12,6 +13,10 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ authenticated: true, passwordRequired: false });
     }
 
+    // 共享口令只有一层 SHA-256，没有次数限制就能被字典刷开。
+    const rateLimited = enforceAuthAttemptLimit(request);
+    if (rateLimited) return rateLimited;
+
     let requestBody: AuthVerifyRequestBody;
     try {
         requestBody = (await request.json()) as AuthVerifyRequestBody;
@@ -21,6 +26,7 @@ export async function POST(request: NextRequest) {
 
     const clientPasswordHash = requestBody.passwordHash;
     if (!clientPasswordHash || !verifyPasswordHash(clientPasswordHash, appPassword)) {
+        recordAuthFailure(request);
         return NextResponse.json(
             {
                 authenticated: false,
@@ -31,6 +37,7 @@ export async function POST(request: NextRequest) {
         );
     }
 
+    clearAuthAttempts(request);
     const response = NextResponse.json({ authenticated: true, passwordRequired: true });
     const accessCookie = buildAccessCookie(appPassword, request.headers);
     response.cookies.set(accessCookie.name, accessCookie.value, accessCookie.options);

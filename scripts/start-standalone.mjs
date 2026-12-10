@@ -55,9 +55,30 @@ export async function startStandalone(root = process.cwd()) {
             AGENT_SQLITE_PATH:
                 process.env.AGENT_SQLITE_PATH || path.join(root, 'generated-images', '.agent-state', 'agent.sqlite'),
             PORT: process.env.PORT || '4783',
-            HOSTNAME: process.env.HOSTNAME || '0.0.0.0'
+            HOSTNAME: resolveBindHost(process.env)
         }
     });
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isLoopbackHost(value) {
+    const host = value?.trim().toLowerCase();
+    return Boolean(host) && (LOOPBACK_HOSTS.has(host) || /^127\./.test(host));
+}
+
+/**
+ * 默认只绑回环：以前默认 0.0.0.0，局域网里任何人都能匿名用掉服务端配置的 key，
+ * 而 Docker 那条路径已经有「非回环必须设访问码」的断言，这里补齐。
+ */
+export function resolveBindHost(env = process.env) {
+    const requested = env.HOSTNAME?.trim() || '127.0.0.1';
+    if (!isLoopbackHost(requested) && !env.APP_PASSWORD?.trim()) {
+        throw new Error(
+            `拒绝以非回环地址 ${requested} 启动：请先设置 APP_PASSWORD，或保持 HOSTNAME=127.0.0.1。`
+        );
+    }
+    return requested;
 }
 
 async function main() {
