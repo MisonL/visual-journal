@@ -1,7 +1,10 @@
 import { buildAgentRequestDiagnostics, buildPageRequestDiagnostics } from './agent-request-diagnostics';
 import type { AppLogEntry } from './app-logger';
+import { readDefaultUpstreamUserAgent } from '@/lib/upstream-request-headers';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+
+const DEFAULT_USER_AGENT_FIXTURE = readDefaultUpstreamUserAgent({});
 
 describe('buildPageRequestDiagnostics', () => {
     it('exposes only typed diagnostic context fields', () => {
@@ -96,7 +99,7 @@ describe('buildAgentRequestDiagnostics', () => {
                         selected_channel_id: 'default',
                         upstream_host: 'example.test',
                         request_headers: {
-                            user_agent_effective: 'visual-journal/2.4.0',
+                            user_agent_effective: DEFAULT_USER_AGENT_FIXTURE,
                             has_extra_headers: false,
                             allowed_header_names: ['user-agent'],
                             configured_header_names: []

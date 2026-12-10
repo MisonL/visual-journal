@@ -802,7 +802,15 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 - `artifact_not_found`
 - `job_not_found`
 - `job_expired`
+- `rate_limited`（服务端按来源 IP 的本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
 - `upstream_rate_limited`
 - `upstream_auth_failed`
 - `upstream_unavailable`
 - `unexpected_error`
+
+脚本参数的别名（不写也能跑，排障时更省事）：
+
+- `--output-format`：`convert-image-format.mjs`、`generate-image.mjs`、`edit-image.mjs`、`probe-upstream-image.mjs` 都接受，等价于各脚本的 `--format` 系列参数。
+- `--request-id`：`diagnose-request.mjs` 的别名，直接按请求 ID 查。
+- `--no-job`：`generate-image.mjs` 兼容别名，强制走同步 JSON 入口而不建 job。
+- `channel-capability-matrix.mjs` 另有 `--channel-index`、`--channel-id`（默认 1 和按 host 推导）与 `--overwrite`（默认拒绝覆盖已存在的私有配置，确认要覆盖时显式传）。

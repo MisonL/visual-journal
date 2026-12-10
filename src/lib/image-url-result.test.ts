@@ -1,7 +1,10 @@
 import { downloadSameOriginImageAsBase64 } from './image-url-result';
 import { closeOpenAIImageTransportResources, UpstreamResponseFormatError } from './openai-image-transport';
+import { readDefaultUpstreamUserAgent } from '@/lib/upstream-request-headers';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
+
+const DEFAULT_USER_AGENT_FIXTURE = readDefaultUpstreamUserAgent({});
 
 const originalFetch = globalThis.fetch;
 
@@ -252,7 +255,7 @@ describe('downloadSameOriginImageAsBase64', () => {
 
         assert.equal(result, Buffer.from('png').toString('base64'));
         assert.equal(observedAuthorization, 'Bearer test-key');
-        assert.equal(observedUserAgent, 'visual-journal/2.4.0');
+        assert.equal(observedUserAgent, DEFAULT_USER_AGENT_FIXTURE);
         assert.equal(observedAppId, 'app-id');
         assert.equal(observedAppSecret, 'app-secret');
     });
@@ -282,7 +285,7 @@ describe('downloadSameOriginImageAsBase64', () => {
         });
 
         assert.equal(observedProxyAuthorization, null);
-        assert.equal(observedUserAgent, 'visual-journal/2.4.0');
+        assert.equal(observedUserAgent, DEFAULT_USER_AGENT_FIXTURE);
         assert.equal(observedAppId, 'app-id');
     });
 

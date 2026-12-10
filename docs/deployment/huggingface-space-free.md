@@ -310,3 +310,22 @@ git diff --check
 4. 如有可用测试额度，再执行一次真实 Agent 生成。
 5. 重启 Space 后确认旧 Agent 回放状态和旧临时产物丢失符合预期。
 6. 如果未执行第 1 步和第 2 步，必须在门禁报告里明确标注残余外部门禁未验证。
+
+## 回滚
+
+部署脚本只往 Space 推当前 `HEAD`，没有「切回上一版」开关，所以回滚靠仓库里的提交本身完成。三种情况分开处理：
+
+1. **新版本已 RUNNING 但行为不对**：本地 `git revert <bad-sha>`（不要用 `reset`，远端已有部署记录），跑一遍 `npm run verify`，再 `npm run deploy:hf-space`。部署完用 `curl -s https://<space>/api/deploy-marker` 确认 `local_sha` 是新的回滚提交，然后 `npm run doctor:hf-space` 应为 14/14。
+2. **新版本起不来（BUILD_ERROR / RUNTIME_ERROR）**：Space 会保留上一版镜像继续服务，此时先看 Space 日志定位，修好再推；不要为了「让它起来」去删仓库文件或改 `app_port`。
+3. **数据层回滚**：`generated-images/`、`.agent-state/agent.sqlite`、`.shares/`、`.webui-state/` 都在持久卷上，回滚代码不会动它们。但已写入的分享记录、Agent 请求状态和新版写入的字段可能不被旧版识别；跨版本回滚前先备份这些目录（见下）。
+
+备份最小做法（服务运行中也能做，SQLite 先做一次 checkpoint）：
+
+```bash
+node -e "const {DatabaseSync}=require('node:sqlite');for(const p of ['generated-images/.agent-state/agent.sqlite','generated-images/.webui-state/webui-image-retention.sqlite']){try{const db=new DatabaseSync(p);db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close()}catch(e){}}"
+tar -czf backup-$(date +%Y%m%d-%H%M).tar.gz generated-images .shares 2>/dev/null
+```
+
+备份文件要放到 Space 卷之外（本地或对象存储），不要留在同一个持久卷上。恢复时停服务、解压覆盖、重启，再用 `npm run doctor:hf-space` 和一次页面打开确认。
+
+回滚不覆盖 `.env` / Space secrets：如果问题出在环境变量，改回 secret 后重启 Space 即可，不需要回滚代码。

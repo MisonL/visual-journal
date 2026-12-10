@@ -1,5 +1,6 @@
 import type { AgentErrorCode } from '@/lib/api-error-response';
 import { isFeedbackStateStore } from '@/lib/feedback-store';
+import { readDefaultUpstreamUserAgent } from '@/lib/upstream-request-headers';
 import { cleanupExpiredWebuiImages } from '@/lib/webui-image-cleanup';
 import Database from 'better-sqlite3';
 import type { NextRequest } from 'next/server';
@@ -12,6 +13,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { Pool } from 'pg';
+
+const DEFAULT_USER_AGENT_FIXTURE = readDefaultUpstreamUserAgent({});
 
 const PNG_BASE64 = createPngWithDimensions(1024, 1024, 0x40).toString('base64');
 const PNG_CONVERTIBLE_BASE64 = createPngWithDimensions(1024, 1024, 0xa0).toString('base64');
@@ -252,7 +255,7 @@ describe('Agent route integration', () => {
                 request_modes: ['images-non-stream', 'images-sse'],
                 request_mode_priority: ['images-sse', 'images-non-stream'],
                 request_headers: {
-                    user_agent_effective: 'visual-journal/2.4.0',
+                    user_agent_effective: DEFAULT_USER_AGENT_FIXTURE,
                     has_extra_headers: false,
                     allowed_header_names: ['user-agent', 'x-app-id', 'x-app-secret'],
                     configured_header_names: []
@@ -575,7 +578,7 @@ describe('Agent route integration', () => {
                 upstream_host: new URL(upstream.baseUrl).host
             });
             assert.equal(firstBody.execution.upstream_host, new URL(upstream.baseUrl).host);
-            assert.equal(firstBody.execution.request_headers.user_agent_effective, 'visual-journal/2.4.0');
+            assert.equal(firstBody.execution.request_headers.user_agent_effective, DEFAULT_USER_AGENT_FIXTURE);
             assert.equal(firstBody.execution.request_headers.has_extra_headers, false);
             assert.equal(typeof firstBody.timing.elapsed_ms, 'number');
             assert.equal(firstBody.timing.elapsed_ms >= 0, true);

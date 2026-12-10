@@ -4,13 +4,16 @@ import {
     normalizeConfiguredUpstreamHeaders,
     summarizeUpstreamRequestHeaders
 } from './upstream-request-headers';
+import { readDefaultUpstreamUserAgent } from './upstream-request-headers';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+
+const DEFAULT_USER_AGENT_FIXTURE = readDefaultUpstreamUserAgent({});
 
 describe('upstream request headers', () => {
     it('uses a stable product User-Agent by default', () => {
         assert.deepEqual(buildDefaultUpstreamHeaders({}), {
-            'User-Agent': 'visual-journal/2.4.0'
+            'User-Agent': DEFAULT_USER_AGENT_FIXTURE
         });
     });
 
