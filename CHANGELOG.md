@@ -6,7 +6,9 @@
 
 ## [未发布]
 
-暂无变更。
+### 安全
+
+- 全局响应头补上 `Strict-Transport-Security` 和 `X-Robots-Tag: noindex`，并关掉 `X-Powered-By`。浏览器只在 HTTPS 响应上采纳 HSTS，本地 http 调试不受影响。
 
 ## [2.5.0] - 2026-12-10
 
