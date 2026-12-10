@@ -512,6 +512,8 @@ Authorization: Bearer <token>
 {"expires_in_minutes":1440,"access_code":"optional-code"}
 ```
 
+`expires_in_minutes` 省略时用服务端默认值（默认 7 天）；显式传 `null` 表示不过期；超过服务端上限（默认 30 天）会返回 `validation_error`。服务端可用 `AGENT_ARTIFACT_SHARE_DEFAULT_EXPIRES_MINUTES` 和 `AGENT_ARTIFACT_SHARE_MAX_EXPIRES_MINUTES` 调整这两个值。
+
 公开分享可直接打开返回的 `share_url` 或 `direct_content_url`。设置访问码的分享需要用户访问 `share_url` 并输入访问码；不要把访问码或 Agent Bearer token 拼进图片 URL。
 
 ## 结果反馈与诊断
