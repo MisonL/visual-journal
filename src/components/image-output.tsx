@@ -243,6 +243,8 @@ export function ImageOutput({
     const [logs, setLogs] = React.useState<LogEntry[]>([]);
     const [logConnectionState, setLogConnectionState] = React.useState<'idle' | 'connected' | 'error'>('idle');
     const [copiedLogScopeText, setCopiedLogScopeText] = React.useState<string | null>(null);
+    const [logScopeCopyFailed, setLogScopeCopyFailed] = React.useState(false);
+    const [failedImageFilenames, setFailedImageFilenames] = React.useState<string[]>([]);
     const [compareSelection, setCompareSelection] = React.useState<{
         imageBatch: ImageInfo[];
         selectedImageIndex: number;
@@ -349,7 +351,8 @@ export function ImageOutput({
             : null,
         isLoading ? (isStreamingRequest ? t('output.streaming') : t('output.progressGenerating')) : null
     ].filter((item): item is string => Boolean(item));
-    const canUseSelectedImageActions = !isLoading && !!selectedImage;
+    const canUseSelectedImageActions =
+        !isLoading && !!selectedImage && !failedImageFilenames.includes(selectedImage.filename);
     const canCompareImages = !isLoading && !!selectedImage && !isSelectedImageUnavailable && !!compareTargetImage;
     const isCompareView =
         !!compareSelection &&
@@ -406,6 +409,11 @@ export function ImageOutput({
         [compareTargetImage?.filename, imageBatch, selectedImage?.filename]
     );
 
+    const handleImageError = React.useCallback((filename: string) => {
+        // 文件被清理或 blob 失效时图片会加载失败：记下来，别让动作按钮对着空白画框照常可点。
+        setFailedImageFilenames((current) => (current.includes(filename) ? current : [...current, filename]));
+    }, []);
+
     const handleImageLoad = React.useCallback((filename: string, event: React.SyntheticEvent<HTMLImageElement>) => {
         const source = event.currentTarget.currentSrc || event.currentTarget.src;
         if (!source) return;
@@ -445,6 +453,8 @@ export function ImageOutput({
             }, 1500);
         } catch (error) {
             console.error('复制日志诊断范围失败。', error);
+            setLogScopeCopyFailed(true);
+            window.setTimeout(() => setLogScopeCopyFailed(false), 2500);
         }
     };
 
@@ -711,6 +721,7 @@ export function ImageOutput({
                                         className='image-edge rounded-md transition-transform duration-500 ease-out motion-safe:group-hover:scale-[1.03]'
                                         sizes='(max-width: 768px) 50vw, (max-width: 1024px) 33vw, 25vw'
                                         onLoad={(event) => handleImageLoad(img.filename, event)}
+                                        onError={() => handleImageError(img.filename)}
                                         unoptimized
                                     />
                                 </button>
@@ -726,11 +737,16 @@ export function ImageOutput({
                             )}>
                             <Image
                                 src={imageBatch[viewMode].path}
-                                alt={resolvedAltText}
+                                alt={
+                                    failedImageFilenames.includes(imageBatch[viewMode].filename)
+                                        ? t('output.error')
+                                        : resolvedAltText
+                                }
                                 fill
                                 sizes='(max-width: 768px) 92vw, (max-width: 1536px) 44vw, 860px'
                                 className='image-edge rounded-md object-contain'
                                 onLoad={(event) => handleImageLoad(imageBatch[viewMode].filename, event)}
+                                onError={() => handleImageError(imageBatch[viewMode].filename)}
                                 unoptimized
                             />
                         </div>
@@ -853,10 +869,12 @@ export function ImageOutput({
                             <Copy className='mr-2 h-4 w-4' />
                             {copiedLogScopeText === logScopeDiagnostics.copyText
                                 ? t('common.copied')
-                                : t('logs.copyScope')}
+                                : logScopeCopyFailed
+                                  ? t('common.copyFailed')
+                                  : t('logs.copyScope')}
                         </Button>
                     </div>
-                    <div className='literary-scrollbar bg-muted/30 border-border text-foreground/80 h-[420px] overflow-y-auto rounded-md border p-3 font-mono text-xs leading-5'>
+                    <div className='literary-scrollbar bg-muted/30 border-border text-foreground/80 h-[min(420px,60dvh)] overflow-y-auto rounded-md border p-3 font-mono text-xs leading-5'>
                         {visibleLogs.length === 0 ? (
                             <p className='text-muted-foreground'>{t(logScopeCopy.emptyKey)}</p>
                         ) : (

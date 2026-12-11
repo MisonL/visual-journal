@@ -421,6 +421,7 @@ export function EditingForm({
     const parallelBatchChecked = parallelBatchToggle.checked;
     const parallelBatchUnavailableKey = parallelBatchToggle.unavailableReasonKey;
 
+    const [editKeyboardCursor, setEditKeyboardCursor] = React.useState<{ x: number; y: number } | null>(null);
     const [isAdvancedOpen, setIsAdvancedOpen] = React.useState(initialAdvancedOpen);
     const [advancedTab, setAdvancedTab] = React.useState<AdvancedTab>(initialAdvancedTab);
     const effectiveImageBackend = resolveImageBackendSelection(editImageBackend, defaultImageBackend);
@@ -700,6 +701,34 @@ export function EditingForm({
     const stopDrawing = () => {
         isDrawing.current = false;
         lastPos.current = null;
+    };
+
+    const handleCanvasKeyDown = (event: React.KeyboardEvent<HTMLCanvasElement>) => {
+        // 画布只有指针事件，键盘和读屏用户没法落笔。这里用方向键移动虚拟画笔、
+        // 空格或回车落笔，位置通过 aria-live 播报。
+        const size = editOriginalImageSize;
+        if (!size) return;
+        const step = Math.max(8, Math.round(editBrushSize[0]));
+        const current = editKeyboardCursor ?? {
+            x: Math.round(size.width / 2),
+            y: Math.round(size.height / 2)
+        };
+        if (event.key === ' ' || event.key === 'Enter') {
+            event.preventDefault();
+            addPoint(current.x, current.y);
+            setEditKeyboardCursor(current);
+            return;
+        }
+        const moves: Record<string, { x: number; y: number }> = {
+            ArrowLeft: { x: Math.max(0, current.x - step), y: current.y },
+            ArrowRight: { x: Math.min(size.width, current.x + step), y: current.y },
+            ArrowUp: { x: current.x, y: Math.max(0, current.y - step) },
+            ArrowDown: { x: current.x, y: Math.min(size.height, current.y + step) }
+        };
+        const next = moves[event.key];
+        if (!next) return;
+        event.preventDefault();
+        setEditKeyboardCursor(next);
     };
 
     const handleClearMask = () => {
@@ -1169,7 +1198,13 @@ export function EditingForm({
                                         ref={canvasRef}
                                         width={editOriginalImageSize.width}
                                         height={editOriginalImageSize.height}
-                                        className='absolute top-0 left-0 h-full w-full cursor-crosshair'
+                                        className='focus-visible:ring-ring absolute top-0 left-0 h-full w-full cursor-crosshair focus-visible:ring-2 focus-visible:outline-none'
+                                        tabIndex={0}
+                                        role='application'
+                                        aria-label={t('edit.maskCanvasLabel')}
+                                        aria-describedby='edit-mask-keyboard-hint'
+                                        onKeyDown={handleCanvasKeyDown}
+                                        onBlur={() => setEditKeyboardCursor(null)}
                                         onMouseDown={startDrawing}
                                         onMouseMove={drawLine}
                                         onMouseUp={stopDrawing}
@@ -1178,6 +1213,17 @@ export function EditingForm({
                                         onTouchMove={drawLine}
                                         onTouchEnd={stopDrawing}
                                     />
+                                    <p id='edit-mask-keyboard-hint' className='sr-only'>
+                                        {t('edit.maskCanvasLabel')}
+                                    </p>
+                                    <p className='sr-only' aria-live='polite'>
+                                        {editKeyboardCursor
+                                            ? t('edit.maskCursorPosition', {
+                                                  x: editKeyboardCursor.x,
+                                                  y: editKeyboardCursor.y
+                                              })
+                                            : ''}
+                                    </p>
                                 </div>
                                 <div className='grid grid-cols-1 gap-4 pt-2'>
                                     <div className='space-y-2'>
@@ -1259,7 +1305,7 @@ export function EditingForm({
                                     </div>
                                 )}
                                 {editIsMaskSaved && !editMaskPreviewUrl && (
-                                    <p className='pt-1 text-center text-xs text-yellow-600 dark:text-yellow-400'>
+                                    <p className='pt-1 text-center text-xs text-amber-700 dark:text-amber-400'>
                                         {t('edit.maskPreviewLoading')}
                                     </p>
                                 )}
@@ -2007,12 +2053,15 @@ export function EditingForm({
                             </span>
                         </div>
                         {submitDisabledReason && (
-                            <p className='text-muted-foreground text-center text-xs'>{submitDisabledReason}</p>
+                            <p id='edit-submit-disabled-reason' className='text-muted-foreground text-center text-xs'>
+                                {submitDisabledReason}
+                            </p>
                         )}
                         <Button
                             type='button'
                             onClick={handleSubmit}
                             disabled={isLoading || !!submitDisabledReason}
+                            aria-describedby={submitDisabledReason ? 'edit-submit-disabled-reason' : undefined}
                             className='bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground disabled:bg-primary/60 disabled:text-primary-foreground flex min-h-11 w-full items-center justify-center gap-2 rounded-md border-0 shadow-sm disabled:opacity-100 disabled:shadow-none lg:min-h-9'>
                             {showLoadingState && <Loader2 className='h-4 w-4 animate-spin' />}
                             {showLoadingState ? t('edit.loading') : t('edit.submit')}

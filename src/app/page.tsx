@@ -712,7 +712,7 @@ const EditingForm = dynamic(() => import('@/components/editing-form').then((mod)
     loading: () => (
         <div
             aria-hidden
-            className='border-border/70 bg-muted/30 h-[19rem] w-full rounded-xl border motion-safe:animate-pulse'
+            className='border-border/70 bg-muted/30 min-h-[19rem] w-full rounded-xl border motion-safe:animate-pulse'
         />
     )
 });
@@ -4431,7 +4431,7 @@ export default function HomePage() {
     }
 
     return (
-        <main className='studio-paper text-foreground min-h-screen overflow-x-hidden pb-[calc(var(--mobile-action-dock-height)+env(safe-area-inset-bottom))] [--mobile-action-dock-height:6rem] xl:h-dvh xl:pb-0'>
+        <main className='studio-paper text-foreground min-h-screen overflow-x-hidden pb-[calc(var(--mobile-action-dock-height)+env(safe-area-inset-bottom))] [--mobile-action-dock-height:6rem] lg:pb-0 xl:h-dvh'>
             <PasswordDialog
                 isOpen={isPasswordDialogOpen}
                 onOpenChange={setIsPasswordDialogOpen}
@@ -4467,11 +4467,11 @@ export default function HomePage() {
                 </p>
             ) : null}
             {showEntryLock ? (
-                <div className='mx-auto flex min-h-screen w-full max-w-md flex-col items-center justify-center gap-6 px-4 text-center'>
+                <div className='relative mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center gap-6 px-4 text-center'>
                     <div className='absolute top-3 right-4'>
                         <LanguageSelector />
                     </div>
-                    <div className='absolute top-3 right-40'>
+                    <div className='absolute top-3 right-32'>
                         <ThemeToggle />
                     </div>
                     <div className='bg-primary text-primary-foreground border-primary/20 flex size-14 items-center justify-center rounded-full border shadow-sm'>
@@ -4975,6 +4975,9 @@ export default function HomePage() {
                                     type='button'
                                     onClick={handleMobilePrimaryAction}
                                     disabled={mobilePrimaryDisabled}
+                                    aria-describedby={
+                                        mobilePrimaryDisabledReason ? 'mobile-primary-disabled-reason' : undefined
+                                    }
                                     className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary/60 disabled:text-primary-foreground min-h-11 min-w-0 flex-1 disabled:opacity-100 disabled:shadow-none'>
                                     {(isLoading || isSendingToEdit) && (
                                         <Loader2 className='mr-2 h-4 w-4 animate-spin' />
@@ -5027,7 +5030,11 @@ export default function HomePage() {
                                 )}
                             </div>
                             {mobilePrimaryDisabledReason && (
-                                <p className='text-muted-foreground mx-auto mt-2 max-w-screen-sm text-center text-xs leading-4'>
+                                <p
+                                    id='mobile-primary-disabled-reason'
+                                    role='status'
+                                    aria-live='polite'
+                                    className='text-muted-foreground mx-auto mt-2 max-w-screen-sm text-center text-xs leading-4'>
                                     {mobilePrimaryDisabledReason}
                                 </p>
                             )}

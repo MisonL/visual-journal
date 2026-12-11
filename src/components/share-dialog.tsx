@@ -122,7 +122,7 @@ export function ShareLinkField(props: {
                 </Button>
             </div>
             {copyResult === 'copied' ? (
-                <p aria-live='polite' className='text-sm text-emerald-600'>
+                <p aria-live='polite' className='text-sm text-emerald-700 dark:text-emerald-400'>
                     {t('common.copied')}
                 </p>
             ) : null}
@@ -164,6 +164,8 @@ export function ShareDialog({ open, onOpenChange, isCreating, shareUrl, error, o
                         <Label htmlFor='share-access-code'>{t('share.accessCode')}</Label>
                         <Input
                             id='share-access-code'
+                            aria-invalid={accessCodeError ? true : undefined}
+                            aria-describedby={accessCodeError ? 'share-access-code-error' : undefined}
                             name='shareAccessCode'
                             value={accessCode}
                             onChange={(event) => setAccessCode(event.target.value)}
@@ -175,7 +177,11 @@ export function ShareDialog({ open, onOpenChange, isCreating, shareUrl, error, o
                         <p className='text-muted-foreground text-xs'>{t('share.publicRiskHint')}</p>
                     </div>
                     <ShareExpiryField expiry={expiry} onExpiryChange={setExpiry} />
-                    {accessCodeError ? <p className='text-destructive text-sm'>{accessCodeError}</p> : null}
+                    {accessCodeError ? (
+                        <p id='share-access-code-error' role='alert' className='text-destructive text-sm'>
+                            {accessCodeError}
+                        </p>
+                    ) : null}
                     {error ? (
                         <p aria-live='polite' className='text-destructive text-sm'>
                             {error}

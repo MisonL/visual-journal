@@ -338,6 +338,7 @@ function HistoryPanelImpl({
     const [openCostDialogId, setOpenCostDialogId] = React.useState<string | null>(null);
     const [isTotalCostDialogOpen, setIsTotalCostDialogOpen] = React.useState(false);
     const [copiedHistoryId, setCopiedHistoryId] = React.useState<string | null>(null);
+    const [copyFailedHistoryId, setCopyFailedHistoryId] = React.useState<string | null>(null);
     const [imageResolutions, setImageResolutions] = React.useState<Record<string, string>>({});
     // 历史条目变化时重试缩略图：运行目录被清理过后，重试能立刻恢复，
     // 而不是把「预览不可用」永久钉在这一批文件名上。
@@ -469,7 +470,11 @@ function HistoryPanelImpl({
             setCopiedHistoryId(historyId);
             setTimeout(() => setCopiedHistoryId(null), 1500);
         } catch (err) {
+            // 局域网 http 部署下 navigator.clipboard 直接是 undefined，
+            // 只写控制台等于用户点了没反应。
             console.error('复制文本失败：', err);
+            setCopyFailedHistoryId(historyId);
+            setTimeout(() => setCopyFailedHistoryId(null), 2500);
         }
     };
     const formatTimestamp = React.useCallback(
@@ -1778,9 +1783,16 @@ function HistoryPanelImpl({
                                                             ) : (
                                                                 <Copy className='mr-2 h-4 w-4' />
                                                             )}
+                                                            <span role='status' aria-live='polite' className='sr-only'>
+                                                                {copyFailedHistoryId === itemKey
+                                                                    ? t('common.copyFailed')
+                                                                    : ''}
+                                                            </span>
                                                             {copiedHistoryId === itemKey
                                                                 ? t('common.copied')
-                                                                : t('common.copy')}
+                                                                : copyFailedHistoryId === itemKey
+                                                                  ? t('common.copyFailed')
+                                                                  : t('common.copy')}
                                                         </Button>
                                                         <DialogClose asChild>
                                                             <Button
@@ -1804,7 +1816,7 @@ function HistoryPanelImpl({
                                                 }}>
                                                 <DialogTrigger asChild>
                                                     <Button
-                                                        className='bg-destructive hover:bg-destructive/90 min-h-11 min-w-11 text-white lg:h-7 lg:min-h-7 lg:w-7 lg:min-w-7'
+                                                        className='bg-destructive hover:bg-destructive/90 text-destructive-foreground min-h-11 min-w-11 lg:h-7 lg:min-h-7 lg:w-7 lg:min-w-7'
                                                         onClick={(e) => {
                                                             e.stopPropagation();
                                                             onDeleteItemRequest(item);

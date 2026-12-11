@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { useI18n } from '@/lib/i18n';
 import { resolveShareApiErrorMessage } from '@/lib/share-api-error';
 import { buildShareApiPath } from '@/lib/share-route-paths';
+import { Loader2 } from 'lucide-react';
 import Image from 'next/image';
 import * as React from 'react';
 
@@ -128,15 +129,27 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
     }, [accessCode, t, token]);
 
     return (
-        <main className='bg-background text-foreground flex min-h-screen items-center justify-center p-6'>
+        <main className='bg-background text-foreground flex min-h-dvh items-center justify-center p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]'>
             <section className='w-full max-w-3xl space-y-4'>
                 <div>
                     <h1 className='text-2xl font-semibold'>{t('share.pageTitle')}</h1>
                     {metadata ? <p className='text-muted-foreground mt-2 text-sm'>{metadata.sourceFilename}</p> : null}
                 </div>
-                {isLoading ? <p className='text-muted-foreground'>{t('share.loading')}</p> : null}
-                {error ? <p className='text-destructive text-sm'>{error}</p> : null}
-                {metadata?.expired ? <p className='text-destructive text-sm'>{t('share.expired')}</p> : null}
+                {isLoading ? (
+                    <p role='status' aria-live='polite' className='text-muted-foreground'>
+                        {t('share.loading')}
+                    </p>
+                ) : null}
+                {error ? (
+                    <p role='alert' className='text-destructive text-sm'>
+                        {error}
+                    </p>
+                ) : null}
+                {metadata?.expired ? (
+                    <p role='alert' className='text-destructive text-sm'>
+                        {t('share.expired')}
+                    </p>
+                ) : null}
                 {metadata && metadata.accessCodeRequired && !imageUrl && !metadata.expired ? (
                     <form
                         className='max-w-sm space-y-2'
@@ -166,6 +179,7 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
                                 type='submit'
                                 className='min-h-11 sm:min-h-9'
                                 disabled={isUnlocking || accessCode.trim().length === 0}>
+                                {isUnlocking ? <Loader2 aria-hidden='true' className='animate-spin' /> : null}
                                 {t('share.unlock')}
                             </Button>
                         </div>

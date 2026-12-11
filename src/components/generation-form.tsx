@@ -1648,13 +1648,20 @@ export function GenerationForm({
                             <span className='min-w-0 truncate'>{requestSummaryLabel}</span>
                         </p>
                         {submitDisabledReason && (
-                            <p className='text-muted-foreground text-center text-xs'>{submitDisabledReason}</p>
+                            <p
+                                id='generation-submit-disabled-reason'
+                                className='text-muted-foreground text-center text-xs'>
+                                {submitDisabledReason}
+                            </p>
                         )}
                         <div className='grid gap-2 sm:grid-cols-[1fr_auto]'>
                             <Button
                                 type='button'
                                 onClick={handleSubmit}
                                 disabled={isLoading || !!submitDisabledReason}
+                                aria-describedby={
+                                    submitDisabledReason ? 'generation-submit-disabled-reason' : undefined
+                                }
                                 className='bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground disabled:bg-primary/60 disabled:text-primary-foreground flex min-h-11 w-full items-center justify-center gap-2 border-0 shadow-sm disabled:opacity-100 disabled:shadow-none lg:min-h-9'>
                                 {showLoadingState && <Loader2 className='h-4 w-4 animate-spin' />}
                                 {showLoadingState ? t('generate.loading') : t('generate.submit')}

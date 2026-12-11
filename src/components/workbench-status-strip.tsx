@@ -104,13 +104,13 @@ export function WorkbenchStatusStrip({
     return (
         <div
             data-slot='workbench-status-strip'
-            aria-live='polite'
             className={cn(
                 'text-muted-foreground ui-stat relative flex w-full min-w-0 flex-wrap items-center gap-1.5 text-xs sm:w-auto sm:text-sm',
                 className
             )}>
             <span
                 data-slot='status-chip'
+                aria-live='polite'
                 className='border-border bg-card inline-flex min-h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 whitespace-nowrap sm:min-h-7 sm:gap-2 sm:px-2.5 sm:py-1'>
                 <RuntimeStatusIcon
                     className={cn(

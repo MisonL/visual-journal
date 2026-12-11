@@ -494,7 +494,10 @@ describe('page state regressions', () => {
         assert.match(source, /Boolean\(latestImageBatch\)/);
         assert.match(source, /Boolean\(outputFailureMessage\)/);
         assert.match(source, /mode === 'edit' && Boolean\(editSourceImagePreviewUrls\[0\]\)/);
-        assert.match(source, /xl:h-dvh xl:pb-0/);
+        assert.match(source, /xl:h-dvh/);
+        assert.match(source, /lg:pb-0/);
+        // 底部操作条在 lg 就隐藏，占位也必须在 lg 撤掉，否则 1024–1279px 白吃一段高度。
+        assert.match(source, /min-h-\[var\(--mobile-action-dock-height\)\][^\n]*lg:hidden/);
         assert.match(source, /xl:h-full xl:min-h-0/);
         assert.match(source, /className='workbench-layout grid min-h-0 flex-1 grid-cols-1 gap-4/);
         assert.match(source, /workbench-history-column order-3 min-h-\[17\.5rem\] min-w-0 lg:col-span-2/);

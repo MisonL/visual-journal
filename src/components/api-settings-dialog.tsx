@@ -155,6 +155,8 @@ export function ApiSettingsDialog({
                             <Label htmlFor='api-base-url-input'>{t('api.url')}</Label>
                             <Input
                                 id='api-base-url-input'
+                                aria-invalid={saveStatus === 'error' ? true : undefined}
+                                aria-describedby={saveStatus === 'error' ? 'api-save-status' : undefined}
                                 name='baseUrl'
                                 type='url'
                                 inputMode='url'
@@ -181,7 +183,10 @@ export function ApiSettingsDialog({
                             </p>
                         )}
                         {saveStatus === 'error' && (
-                            <p className='text-destructive mr-auto self-center text-sm' aria-live='polite'>
+                            <p
+                                id='api-save-status'
+                                className='text-destructive mr-auto self-center text-sm'
+                                aria-live='assertive'>
                                 {validationMessage ?? t('api.saveFailed')}
                             </p>
                         )}
