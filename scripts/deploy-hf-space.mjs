@@ -392,10 +392,33 @@ async function verifyDeployMarker(expectedMarker) {
     return assertDeployMarkerMatches(marker, expectedMarker);
 }
 
+const PUBLIC_ENDPOINT_ATTEMPTS = 6;
+const PUBLIC_ENDPOINT_RETRY_DELAY_MS = 5_000;
+
+async function fetchJsonWithRetry(path) {
+    let lastError;
+    for (let attempt = 1; attempt <= PUBLIC_ENDPOINT_ATTEMPTS; attempt += 1) {
+        try {
+            return await fetchJson(path);
+        } catch (error) {
+            lastError = error;
+            if (attempt === PUBLIC_ENDPOINT_ATTEMPTS) break;
+            // 冷启动、边缘代理偶发 502 都很常见：单次失败不代表部署没成功。
+            await new Promise((resolve) => setTimeout(resolve, PUBLIC_ENDPOINT_RETRY_DELAY_MS));
+        }
+    }
+    throw lastError;
+}
+
 async function verifyPublicEndpoints() {
-    const authStatus = await fetchJson('/api/auth-status');
-    const capabilities = await fetchJson('/api/agent/capabilities');
-    const runtime = await fetchJson('/api/runtime-capabilities');
+    const health = await fetchJsonWithRetry('/api/health');
+    const authStatus = await fetchJsonWithRetry('/api/auth-status');
+    const capabilities = await fetchJsonWithRetry('/api/agent/capabilities');
+    const runtime = await fetchJsonWithRetry('/api/runtime-capabilities');
+
+    if (health.status !== 'ok') {
+        throw new Error(`/api/health reported degraded (${health.reason ?? 'unknown'}).`);
+    }
 
     if (authStatus.passwordRequired !== true) {
         throw new Error('/api/auth-status did not report passwordRequired=true.');
@@ -407,6 +430,7 @@ async function verifyPublicEndpoints() {
         throw new Error('/api/agent/capabilities did not report image_storage_mode=indexeddb.');
     }
     return {
+        health: health.status,
         passwordRequired: authStatus.passwordRequired,
         agentAuth: capabilities.auth,
         stateBackend: capabilities.defaults.state_backend,

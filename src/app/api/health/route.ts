@@ -19,8 +19,12 @@ export async function GET() {
         const probe = path.join(outputDir, '.health-probe');
         await fs.writeFile(probe, 'ok', { flag: 'w' });
         await fs.unlink(probe);
-        return NextResponse.json({ status: 'ok' });
+        // 探针结果不能被边缘缓存复用，否则故障期间仍可能拿到旧的 ok。
+        return NextResponse.json({ status: 'ok' }, { headers: { 'Cache-Control': 'no-store' } });
     } catch {
-        return NextResponse.json({ status: 'degraded', reason: 'output_dir_unwritable' }, { status: 503 });
+        return NextResponse.json(
+            { status: 'degraded', reason: 'output_dir_unwritable' },
+            { status: 503, headers: { 'Cache-Control': 'no-store' } }
+        );
     }
 }

@@ -5,7 +5,9 @@ import { validateSpaceUrl } from './hf-space-doctor-utils.mjs';
 
 const DEFAULT_SPACE_URL = 'https://misonl-visual-journal.hf.space';
 const KEEPALIVE_USER_AGENT = 'visual-journal-keepalive/1.0';
-const DEFAULT_KEEPALIVE_PATH = '/api/auth-status';
+// 探 /api/health：它会真的写一次输出目录，磁盘满/权限错位这类故障才能被发现。
+// /api/auth-status 只读一个环境变量，进程活着就返回 200，看不出这些故障。
+const DEFAULT_KEEPALIVE_PATH = '/api/health';
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_ATTEMPTS = 1;
 const DEFAULT_RETRY_DELAY_MS = 5_000;
@@ -100,6 +102,11 @@ async function pingKeepaliveEndpointOnce(config, attemptLabel) {
         if (result.bodyType === 'non-json') {
             throw new Error(`Keepalive endpoint returned non-JSON body (${result.contentType})`);
         }
+        // 探到 /api/health 时要求 body 明确报告 ok；503 已经由 !response.ok 拦下，
+        // 这里再挡一次「200 但自述 degraded」的降级情况。
+        if (result.bodyType === 'json' && typeof result.body?.status === 'string' && result.body.status !== 'ok') {
+            throw new Error(`keepalive health status is ${result.body.status}`);
+        }
         if (
             config.expectedPasswordRequired !== undefined &&
             result.body?.passwordRequired !== config.expectedPasswordRequired
@@ -117,6 +124,7 @@ async function pingKeepaliveEndpointOnce(config, attemptLabel) {
                     status: response.status,
                     elapsedMs,
                     contentType: result.contentType,
+                    healthStatus: result.body?.status,
                     passwordRequired: result.body?.passwordRequired,
                     attempt: attemptLabel
                 },
@@ -140,8 +148,7 @@ async function pingKeepaliveEndpoint() {
             return;
         } catch (error) {
             lastError = error;
-            const nextRetryDelayMs =
-                attempt < config.maxAttempts ? getRetryDelayMs(config, attempt) : undefined;
+            const nextRetryDelayMs = attempt < config.maxAttempts ? getRetryDelayMs(config, attempt) : undefined;
             console.error(
                 JSON.stringify(
                     {
