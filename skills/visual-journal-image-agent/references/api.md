@@ -483,7 +483,7 @@ Content-Type: multipart/form-data
 - `streaming_strategy`：可选，`off`、`auto`、`openai-sse`、`newapi-keepalive-sse`、`responses-sse` 或 `force-sse`。
 - `partial_images`：可选，范围以 `GET /api/agent/capabilities` 的 `limits.partial_images` 为准。Agent edit 不接受 `image_backend`；需要 Responses backend edit 字段时必须使用页面端 `/api/images` form-data SSE 路径。
 - `image_0..image_N`：源图片，`N = limits.upload_images.max - 1`。超出当前 profile 上限、跳号、`image_01` 或 `image_foo` 的图片字段会被显式拒绝。
-- `mask`：可选 PNG 遮罩。
+- `mask`：可选 PNG 遮罩，透明像素表示要编辑的区域。本服务只校验 PNG 格式、存在透明像素、尺寸与源图一致，然后把文件原样放进上游 `images.edit` 的 `mask` 参数；遮罩是否真正限制改动范围由上游渠道决定，部分 OpenAI-compatible 代理会忽略该字段、整图重绘。需要局部结果时，先用小图确认渠道是否生效，不要假定遮罩一定被尊重。
 
 Agent edit 不接收 `image_backend`、`output_format` 或 `output_compression`。也不接受 `imageBackend`、`outputFormat`、`format`、`outputCompression`、`responses_model`/`responsesModel`、`background` 或 `moderation`。强制 Agent edit 时编辑输出格式固定为 WebP；默认 WebP 或显式页面输出字段使用页面端 `/api/images` form-data SSE。Responses image_generation 后端仅在页面 SSE `/api/images` 中支持编辑功能，Agent JSON 端点暂不支持。
 
