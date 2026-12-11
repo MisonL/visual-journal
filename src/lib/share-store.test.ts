@@ -1,6 +1,6 @@
 import { resetAgentStateStoreForTests } from './agent-state-runtime';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -224,6 +224,10 @@ describe('image share store', { concurrency: false }, () => {
         const orphanPath = path.join(shareDir, `${'a'.repeat(24)}.png`);
         const activePath = path.join(shareDir, active.contentFilename);
         await writeFile(orphanPath, 'orphan-image');
+        // 孤儿扫描默认有 10 分钟宽限期，测试里把文件时间推到窗口之外
+        // （相对于用例传入的 now，而不是真实时间）。
+        const past = new Date('2026-05-14T06:00:00.000Z');
+        await utimes(orphanPath, past, past);
 
         const purged = await purgeExpiredImageShares(new Date('2026-05-14T08:02:00.000Z'));
 

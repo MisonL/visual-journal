@@ -185,7 +185,7 @@ export async function recoverAgentStateOnStartup(
             if (cached.disposing) throw new Error('Agent state store is closing.');
             const recovered = await cached.store.recoverExpiredRequests();
             await cached.store.purgeExpiredRequests();
-            await purgeExpiredImageSharesForStore(cached.store, new Date(), { purgeOrphanFiles: false });
+            await purgeExpiredImageSharesForStore(cached.store, new Date());
             cached.lastRecoveryAtMs = Date.now();
             return recovered;
         })();
@@ -219,7 +219,9 @@ async function recoverAgentStateIfDue(
         try {
             await cached.store.recoverExpiredRequests(now);
             await cached.store.purgeExpiredRequests(now);
-            await purgeExpiredImageSharesForStore(cached.store, now, { purgeOrphanFiles: false });
+            // 带上宽限窗口的孤儿扫描：创建分享是「先落文件再写记录」，
+            // 只清理比窗口更旧的无主文件，既兜住删除失败也避免误删刚写的文件。
+            await purgeExpiredImageSharesForStore(cached.store, now);
             cached.lastRecoveryAtMs = nowMs;
             return 0;
         } finally {

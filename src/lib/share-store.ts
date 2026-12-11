@@ -1,5 +1,6 @@
 import { deleteFileIfExists, writeFileAtomic } from './agent-file-utils';
 import { ensureAgentStateStoreReady } from './agent-state-runtime';
+import { appLogger } from './app-logger';
 import { resolveWorkbenchRoot } from './server-runtime';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -156,18 +157,43 @@ export async function purgeExpiredImageShares(now = new Date()): Promise<number>
 export async function purgeExpiredImageSharesForStore(
     store: unknown,
     now = new Date(),
-    options: { purgeOrphanFiles?: boolean } = {}
+    options: { purgeOrphanFiles?: boolean; orphanGraceMs?: number } = {}
 ): Promise<number> {
     if (!isImageShareCleanupStore(store)) return 0;
     await fs.mkdir(shareDir(), { recursive: true });
     const expiredRecords = await store.deleteExpiredImageShareRecords(now.toISOString());
-    await Promise.allSettled(
+    const fileResults = await Promise.allSettled(
         expiredRecords.map((record) => deleteFileIfExists(assertShareContentPathAllowed(record.contentFilename)))
     );
+    fileResults.forEach((result, index) => {
+        if (result.status === 'rejected') {
+            // 记录已经删了，文件删不掉就只能靠下面的孤儿扫描兜底；至少要留下痕迹。
+            appLogger.warn('删除过期分享文件失败，等待孤儿扫描重试。', {
+                filename: expiredRecords[index]?.contentFilename
+            });
+        }
+    });
     if (options.purgeOrphanFiles ?? true) {
-        await purgeOrphanedShareFiles(await store.listImageShareRecords());
+        await purgeOrphanedShareFiles(
+            await store.listImageShareRecords(),
+            now.getTime(),
+            options.orphanGraceMs ?? readShareOrphanGraceMs()
+        );
     }
     return expiredRecords.length;
+}
+
+/**
+ * 孤儿扫描的宽限窗口。
+ *
+ * 创建分享时先落文件、再写记录，中间有几毫秒的空窗。扫描如果按「不在记录里」
+ * 就直接删，会误删刚写好的文件，所以只清理比宽限期更旧的。
+ */
+function readShareOrphanGraceMs(env: Record<string, string | undefined> = process.env): number {
+    const raw = env.SHARE_ORPHAN_GRACE_MS?.trim();
+    if (!raw) return 10 * 60_000;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 10 * 60_000;
 }
 
 export function verifyImageShareAccess(record: ImageShareRecord, accessCode?: string): boolean {
@@ -222,15 +248,26 @@ function isImageShareCleanupStore(
     );
 }
 
-async function purgeOrphanedShareFiles(records: ImageShareRecord[]): Promise<void> {
+async function purgeOrphanedShareFiles(
+    records: ImageShareRecord[],
+    nowMs = Date.now(),
+    graceMs = readShareOrphanGraceMs()
+): Promise<void> {
     const activeFilenames = new Set(records.map((record) => record.contentFilename));
     const entries = await fs.readdir(shareDir(), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
         throw error;
     });
+    const candidates = entries.filter((entry) => entry.isFile() && !activeFilenames.has(entry.name));
     await Promise.allSettled(
-        entries
-            .filter((entry) => entry.isFile() && !activeFilenames.has(entry.name))
-            .map((entry) => deleteFileIfExists(assertShareContentPathAllowed(entry.name)))
+        candidates.map(async (entry) => {
+            const safePath = assertShareContentPathAllowed(entry.name);
+            if (graceMs > 0) {
+                const stat = await fs.stat(safePath).catch(() => undefined);
+                if (!stat) return;
+                if (nowMs - stat.mtimeMs < graceMs) return;
+            }
+            await deleteFileIfExists(safePath);
+        })
     );
 }

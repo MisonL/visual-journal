@@ -1154,10 +1154,10 @@ export async function POST(request: NextRequest) {
                 ...(errorCode ? { code: errorCode } : {}),
                 // 渠道冷却会自己恢复，是可重试的；上游额度耗尽则不是。
                 ...(errorCode === 'upstream_quota_exhausted' ? { retryable: false } : {}),
-                ...(errorCode === 'channel_unavailable' ? { retryable: true } : {}),
-                ...(errorCode === 'channel_unavailable' && retryAfterSeconds !== undefined
-                    ? { retry_after_seconds: retryAfterSeconds }
+                ...(errorCode === 'channel_unavailable' || String(errorCode ?? '').startsWith('channel_capacity_queue')
+                    ? { retryable: true }
                     : {}),
+                ...(retryAfterSeconds !== undefined ? { retry_after_seconds: retryAfterSeconds } : {}),
                 ...(upstreamDiagnostics ? { diagnostics: upstreamDiagnostics } : {})
             },
             { status }

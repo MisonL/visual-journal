@@ -1,3 +1,4 @@
+import { readTrustedProxyHops, resolveClientKey } from '@/lib/request-rate-limit';
 import {
     isImageShareExpired,
     readImageShare,
@@ -23,6 +24,15 @@ const accessFailures = new Map<string, AccessFailureState>();
 
 function jsonError(code: string, message: string, status: number) {
     return NextResponse.json({ error: message, code }, { status });
+}
+
+/**
+ * 失败计数按「分享 + 来源」分桶。
+ *
+ * 只按 token 计数的话，任何人试错 10 次就能让合法访问者被锁在门外 15 分钟。
+ */
+function accessFailureKey(request: Request, token: string): string {
+    return `${token}|${resolveClientKey(request.headers, readTrustedProxyHops())}`;
 }
 
 function isAccessBlocked(token: string, now: number): boolean {
@@ -127,7 +137,8 @@ async function serveShareContent(
     }
 
     const now = Date.now();
-    if (isAccessBlocked(token, now)) {
+    const failureKey = accessFailureKey(request, token);
+    if (isAccessBlocked(failureKey, now)) {
         return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
     }
 
@@ -137,10 +148,10 @@ async function serveShareContent(
 
     const accessCode = options.publicOnly ? undefined : await readAccessCode(request);
     if (!verifyImageShareAccess(record, accessCode)) {
-        recordAccessFailure(token, now);
+        recordAccessFailure(failureKey, now);
         return jsonError('share_access_denied', '访问码无效。', 401);
     }
-    clearAccessFailure(token);
+    clearAccessFailure(failureKey);
 
     // 分享图片上限 30MB，整份读进内存再回传，几个人同时打开就成倍放大。
     // 这里改为流式回传，只占一个文件描述符。

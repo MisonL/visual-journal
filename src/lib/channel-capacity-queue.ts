@@ -122,6 +122,8 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
                 signal: acquireOptions.signal
             };
             waiter.timer = setTimeout(() => {
+                // 位置要在出队之前取：removeWaiter 之后 getWaiterPosition 恒为 0。
+                const position = getWaiterPosition(waiter);
                 removeWaiter(waiter);
                 reject(
                     createQueueError({
@@ -129,7 +131,7 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
                         message: '渠道凭证并发队列等待超时，请稍后重试。',
                         key,
                         queuedAtMs,
-                        position: getWaiterPosition(waiter),
+                        position,
                         status: 429,
                         retryable: true
                     })
@@ -154,6 +156,7 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
                     return;
                 }
                 waiter.abortListener = () => {
+                    const position = getWaiterPosition(waiter);
                     removeWaiter(waiter);
                     reject(
                         createQueueError({
@@ -161,7 +164,7 @@ export function createChannelCapacityQueue(options: ChannelCapacityQueueOptions)
                             message: '渠道凭证并发队列等待已取消。',
                             key,
                             queuedAtMs,
-                            position: getWaiterPosition(waiter),
+                            position,
                             status: 429,
                             retryable: false
                         })
