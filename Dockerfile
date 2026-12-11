@@ -1,4 +1,6 @@
-FROM node:26-alpine AS deps
+# 固定到具体补丁版本：同一 commit 在不同时间重建会拿到不同 Node 补丁版。
+# 升级时改这里并跑一次 CI 的 docker-runtime 作业。
+FROM node:26.15.0-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache python3 make g++ pkgconfig
 COPY package.json package-lock.json ./
@@ -15,7 +17,7 @@ ENV NEXT_PUBLIC_IMAGE_STORAGE_MODE=${NEXT_PUBLIC_IMAGE_STORAGE_MODE}
 COPY . .
 RUN npm run build
 
-FROM node:26-alpine AS runner
+FROM node:26.15.0-alpine AS runner
 WORKDIR /app
 ARG NEXT_PUBLIC_IMAGE_STORAGE_MODE=fs
 ARG VCS_REF=unknown
