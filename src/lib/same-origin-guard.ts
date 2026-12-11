@@ -46,3 +46,16 @@ export function isCrossSiteRequest(request: Request): boolean {
 
     return false;
 }
+
+/**
+ * 不带请求体的状态变更接口（删除、保留标记）只要一个 JSON 对象，
+ * 因此按 Content-Length 先行拒绝明显超限的请求，避免把整段 body 读进内存。
+ */
+export const MAX_MUTATION_JSON_BODY_BYTES = 1024 * 1024;
+
+export function isOversizedJsonRequest(request: Request, limitBytes = MAX_MUTATION_JSON_BODY_BYTES): boolean {
+    const raw = request.headers.get('content-length');
+    if (!raw) return false;
+    const declared = Number(raw);
+    return Number.isFinite(declared) && declared > limitBytes;
+}

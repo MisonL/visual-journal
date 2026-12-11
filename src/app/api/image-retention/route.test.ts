@@ -219,6 +219,21 @@ describe('GET and POST /api/image-retention', { concurrency: false }, () => {
         );
         assert.equal(authorizedGet.status, 200);
     });
+    it('rejects a cross-site retention update even when no access code is configured', async () => {
+        const response = await POST(
+            new NextRequest('http://localhost/api/image-retention', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    host: 'localhost',
+                    origin: 'http://evil.example.com'
+                },
+                body: JSON.stringify({ action: 'preserve', filenames: [validFilename] })
+            })
+        );
+
+        assert.equal(response.status, 403);
+    });
 });
 
 function jsonRequest(body: unknown): NextRequest {

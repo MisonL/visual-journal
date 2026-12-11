@@ -1,6 +1,8 @@
 import { appLogger } from '@/lib/app-logger';
+import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import { isGeneratedImageFilename } from '@/lib/image-request-utils';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { isCrossSiteRequest, isOversizedJsonRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyAccessToken, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLocks } from '@/lib/webui-image-retention-lock';
 import { getWebuiImageRetentionStore, type WebuiImageRetentionAction } from '@/lib/webui-image-retention-store';
@@ -36,6 +38,15 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+    // 保护标记决定清理任务删不删文件，跨站页面同样不许改。
+    if (isCrossSiteRequest(request)) {
+        appLogger.warn('拒绝跨站来源的图片保留标记请求。');
+        return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
+    }
+    if (isOversizedJsonRequest(request)) {
+        return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+    }
+
     let body: RetentionRequestBody;
     try {
         body = readRetentionRequest(await request.json());
@@ -44,7 +55,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: message }, { status: 400 });
     }
 
-    const authorizationError = verifyRetentionWriter(body.passwordHash);
+    const rateLimited = process.env.APP_PASSWORD?.trim() ? enforceAuthAttemptLimit(request) : null;
+    if (rateLimited) return rateLimited;
+    const authorizationError = verifyRetentionWriter(body.passwordHash, request);
     if (authorizationError) return authorizationError;
 
     try {
@@ -70,15 +83,18 @@ function verifyRetentionReader(request: NextRequest): NextResponse | undefined {
     );
 }
 
-function verifyRetentionWriter(passwordHash: string | undefined): NextResponse | undefined {
+function verifyRetentionWriter(passwordHash: string | undefined, request: NextRequest): NextResponse | undefined {
     const appPassword = process.env.APP_PASSWORD?.trim();
     if (!appPassword) return undefined;
     if (!passwordHash) {
         return NextResponse.json({ error: '未授权：缺少访问码哈希。' }, { status: 401 });
     }
     if (!verifyPasswordHash(passwordHash, appPassword)) {
+        // 与登录接口共用失败计数，避免从这里无限试码。
+        recordAuthFailure(request);
         return NextResponse.json({ error: '未授权：访问码无效。' }, { status: 401 });
     }
+    clearAuthAttempts(request);
     return undefined;
 }
 

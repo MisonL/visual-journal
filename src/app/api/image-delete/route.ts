@@ -1,5 +1,7 @@
 import { appLogger } from '@/lib/app-logger';
+import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import { isGeneratedImageFilename, isValidImageFilename } from '@/lib/image-request-utils';
+import { isCrossSiteRequest, isOversizedJsonRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLock } from '@/lib/webui-image-retention-lock';
 import { getWebuiImageRetentionStore } from '@/lib/webui-image-retention-store';
@@ -21,13 +23,29 @@ type FileDeletionResult = {
     error?: string;
 };
 
+export const MAX_DELETE_BATCH_SIZE = 100;
+
 export async function POST(request: NextRequest) {
+    // 删除不可恢复：任何其它站点的页面都不许触发，即使当前没设访问码。
+    // 未设访问码时本机端口对任意网页开放，跨站简单请求不触发预检。
+    if (isCrossSiteRequest(request)) {
+        appLogger.warn('拒绝跨站来源的图片删除请求。');
+        return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
+    }
+    if (isOversizedJsonRequest(request)) {
+        return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+    }
+
     let requestBody: DeleteRequestBody;
     try {
         requestBody = await request.json();
 
         const appPassword = process.env.APP_PASSWORD?.trim();
         if (appPassword) {
+            // 访问码是共享口令、只有一层 SHA-256：所有校验入口都要计失败次数，
+            // 否则换个接口就能无限次试码。
+            const rateLimited = enforceAuthAttemptLimit(request);
+            if (rateLimited) return rateLimited;
             const clientPasswordHash = requestBody.passwordHash;
 
             if (!clientPasswordHash) {
@@ -35,9 +53,11 @@ export async function POST(request: NextRequest) {
                 return NextResponse.json({ error: '未授权：缺少访问码哈希。' }, { status: 401 });
             }
             if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
+                recordAuthFailure(request);
                 appLogger.error('删除操作的访问码哈希无效。');
                 return NextResponse.json({ error: '未授权：访问码无效。' }, { status: 401 });
             }
+            clearAuthAttempts(request);
         }
     } catch (e) {
         appLogger.error('解析 /api/image-delete 请求正文失败：', e);
@@ -48,6 +68,13 @@ export async function POST(request: NextRequest) {
 
     if (!Array.isArray(filenames) || filenames.some((fn) => typeof fn !== 'string')) {
         return NextResponse.json({ error: 'filenames 无效：必须是字符串数组。' }, { status: 400 });
+    }
+
+    if (filenames.length > MAX_DELETE_BATCH_SIZE) {
+        return NextResponse.json(
+            { error: `filenames 数量超过上限：单次最多删除 ${MAX_DELETE_BATCH_SIZE} 个文件。` },
+            { status: 400 }
+        );
     }
 
     if (filenames.length === 0) {

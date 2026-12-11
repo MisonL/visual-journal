@@ -29,6 +29,26 @@ describe('redactErrorText', () => {
         assert.match(redacted, /Bearer \*\*\*/);
     });
 
+    it('masks non-OpenAI key shapes that upstreams also echo', () => {
+        // 都是拼出来的假值，避免被密钥扫描当成真凭据。
+        const google = ['AIza', 'SyD', '0'.repeat(30)].join('');
+        const groq = ['gsk_', 'a'.repeat(48)].join('');
+        const hf = ['hf_', 'b'.repeat(34)].join('');
+        for (const fixture of [google, groq, hf]) {
+            const redacted = redactErrorText(`rejected key ${fixture} by upstream`);
+            assert.doesNotMatch(redacted, new RegExp(fixture));
+        }
+        assert.match(redactErrorText(`rejected key ${google} by upstream`), /AIza\*\*\*/);
+        assert.match(redactErrorText(`rejected key ${groq} by upstream`), /gsk_\*\*\*/);
+    });
+
+    it('removes bare absolute paths outside errno messages', () => {
+        const home = '/Users/' + 'someone/project/config.json';
+        const redacted = redactErrorText(`failed to load ${home}`);
+        assert.doesNotMatch(redacted, /someone\/project/);
+        assert.match(redacted, /<path>/);
+    });
+
     it('leaves ordinary upstream wording alone', () => {
         const message = 'The model gpt-image-2 does not support size 4096x4096.';
         assert.equal(redactErrorText(message), message);

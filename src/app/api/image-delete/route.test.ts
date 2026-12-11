@@ -1,4 +1,5 @@
 import { POST } from './route';
+import { resetAuthAttemptLimitForTests } from '@/lib/auth-attempt-limit';
 import { getWebuiImageRetentionStore, resetWebuiImageRetentionStoresForTests } from '@/lib/webui-image-retention-store';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
@@ -170,10 +171,51 @@ describe('POST /api/image-delete', { concurrency: false }, () => {
     });
 });
 
-function jsonRequest(body: unknown): NextRequest {
+it('rejects a cross-site delete request even when no access code is configured', async () => {
+    // 本机部署常见「没设访问码」。此时任何网页都能对 127.0.0.1 发简单请求，
+    // 把用户的图片批量删掉，而且删除不可恢复。
+    const filepath = await writeOutputFile(validFilename);
+
+    const response = await POST(crossSiteRequest({ filenames: [validFilename] }));
+
+    assert.equal(response.status, 403);
+    await assert.doesNotReject(() => access(filepath));
+});
+
+it('counts failed access-code attempts so the delete endpoint cannot be used to brute force', async () => {
+    process.env.APP_PASSWORD = 'correct-code';
+    resetAuthAttemptLimitForTests();
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+        const response = await POST(jsonRequest({ filenames: [validFilename], passwordHash: 'deadbeef' }));
+        statuses.push(response.status);
+    }
+
+    assert.deepEqual(statuses.slice(0, 10), new Array(10).fill(401));
+    assert.equal(statuses[10], 429);
+    assert.equal(statuses[11], 429);
+});
+
+it('rejects an oversized filenames batch', async () => {
+    const many = Array.from({ length: 200 }, (_, index) => `17815679990${index}-aaaaaaaaaaaaaaaa-0.png`);
+
+    const response = await POST(jsonRequest({ filenames: many }));
+
+    assert.equal(response.status, 400);
+    const body = (await response.json()) as { error?: string };
+    assert.match(body.error ?? '', /数量/);
+});
+
+it('rejects a request body that exceeds the JSON budget', async () => {
+    const response = await POST(jsonRequest({ filenames: [validFilename] }, { 'content-length': '10485760' }));
+
+    assert.equal(response.status, 413);
+});
+
+function jsonRequest(body: unknown, extraHeaders: Record<string, string> = {}): NextRequest {
     return new NextRequest('http://localhost/api/image-delete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...extraHeaders },
         body: JSON.stringify(body)
     });
 }
@@ -193,4 +235,12 @@ function restoreProcessEnv(snapshot: NodeJS.ProcessEnv): void {
     for (const [key, value] of Object.entries(snapshot)) {
         process.env[key] = value;
     }
+}
+
+function crossSiteRequest(body: unknown): NextRequest {
+    return new NextRequest('http://localhost/api/image-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', host: 'localhost', origin: 'http://evil.example.com' },
+        body: JSON.stringify(body)
+    });
 }

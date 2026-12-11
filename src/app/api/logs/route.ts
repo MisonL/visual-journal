@@ -1,4 +1,5 @@
 import { appLogger, readAppLogEntries, subscribeAppLogs, type AppLogEntry } from '@/lib/app-logger';
+import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import { verifyPasswordHash } from '@/lib/server-runtime';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -11,7 +12,11 @@ function isAuthorized(request: NextRequest): boolean {
     const authorization = request.headers.get('authorization') || '';
     const [scheme, passwordHash] = authorization.split(/\s+/, 2);
     if (scheme.toLowerCase() !== 'bearer') return false;
-    return typeof passwordHash === 'string' && verifyPasswordHash(passwordHash, appPassword);
+    const valid = typeof passwordHash === 'string' && verifyPasswordHash(passwordHash, appPassword);
+    // 日志接口同样接受访问码哈希，不能成为绕过登录限流的试码入口。
+    if (valid) clearAuthAttempts(request);
+    else recordAuthFailure(request);
+    return valid;
 }
 
 function encodeSseEvent(encoder: TextEncoder, entry: AppLogEntry): Uint8Array {
@@ -25,6 +30,14 @@ function encodeSseComment(encoder: TextEncoder, value: string): Uint8Array {
 export async function GET(request: NextRequest) {
     if (!process.env.APP_PASSWORD?.trim()) {
         return NextResponse.json({ error: '日志查看需要先配置 APP_PASSWORD。' }, { status: 403 });
+    }
+
+    const rateLimited = enforceAuthAttemptLimit(request);
+    if (rateLimited) {
+        return NextResponse.json(
+            { error: '尝试次数过多，请稍后再试。', code: 'auth_rate_limited' },
+            { status: 429, headers: rateLimited.headers }
+        );
     }
 
     if (!isAuthorized(request)) {

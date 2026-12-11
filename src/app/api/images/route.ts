@@ -1,6 +1,7 @@
 import { classifyApiErrorCode } from '@/lib/api-error-guidance';
 import { redactErrorText } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
+import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import type { ChannelCapacityLease } from '@/lib/channel-capacity-queue';
 import {
     getEffectiveChannelRequestModes,
@@ -671,6 +672,9 @@ export async function POST(request: NextRequest) {
             );
         }
         if (appPassword) {
+            // 访问码校验失败要计入登录限流，否则这里会成为无限试码的入口。
+            const authRateLimited = enforceAuthAttemptLimit(request);
+            if (authRateLimited) return authRateLimited;
             const clientPasswordHash = formData.get('passwordHash');
             if (typeof clientPasswordHash !== 'string' || !clientPasswordHash) {
                 appLogger.error('缺少访问码哈希。', requestLogContext);
@@ -680,12 +684,14 @@ export async function POST(request: NextRequest) {
                 );
             }
             if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
+                recordAuthFailure(request);
                 appLogger.error('访问码哈希无效。', requestLogContext);
                 return NextResponse.json(
                     { error: '未授权：访问码无效。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.invalid },
                     { status: 401 }
                 );
             }
+            clearAuthAttempts(request);
             accessCookie = buildAccessCookie(appPassword, request.headers);
         }
 
