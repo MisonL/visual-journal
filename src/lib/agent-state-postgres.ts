@@ -290,10 +290,11 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
+        const succeededCondition = input.releaseSucceededResult ? '' : " AND status <> 'succeeded'";
         const params: unknown[] = [input.error, isoDate(input.now ?? new Date()), input.requestId];
         if (input.ownerId) params.push(input.ownerId);
         await this.pool.query(
-            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2 WHERE request_id = $3${ownerCondition}`,
+            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2 WHERE request_id = $3${succeededCondition}${ownerCondition}`,
             params
         );
     }

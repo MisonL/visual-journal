@@ -79,6 +79,12 @@ export type FailAgentRequestInput = {
     error: AgentErrorBody;
     ownerId?: string;
     now?: Date;
+    /**
+     * 默认不允许把已成功的结果改成失败：执行链路后半段报错时会抹掉一次
+     * 真实成功（response_json 被清空，同一个幂等键只能回放失败）。
+     * 只有「结果本身已经不存在」这类调用（例如产物被删除）才显式置为 true。
+     */
+    releaseSucceededResult?: boolean;
 };
 
 export type RefreshAgentRequestLeaseInput = {

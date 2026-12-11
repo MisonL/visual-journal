@@ -306,7 +306,7 @@ GET /api/agent/models?probe=true
 - `agent_jobs.supported`：当前为 `true`，表示可使用任务轮询。
 - `agent_jobs.mode`：当前为 `job_polling`。
 - `agent_jobs.endpoints`：路径为 `POST /api/agent/jobs/images/generate`、`GET /api/agent/jobs/{id}`、`GET /api/agent/jobs/{id}/result`。
-- `agent_jobs.states`：状态机为 `queued`、`running`、`succeeded`、`failed`、`expired`。
+- `agent_jobs.states`：状态机为 `queued`、`running`、`succeeded`、`failed`、`expired`、`orphaned`。`orphaned` 表示执行被中断（进程重启或租约超时），记录仍可复用：用同一个 `Idempotency-Key` 重新发起会重新执行，不要换成新键（换键等于再扣一次上游费用）。
 - `agent_request_diagnostics`：Agent state 请求诊断能力。`endpoints.lookup` 支持 `request_id` 或 `idempotency_key` 查询参数；`endpoints.single` 支持按 `request_id` 路径查询；`retention.ttl_seconds` 与 Agent request TTL 一致。
 
 普通生成默认使用 `orchestration.endpoint`，不是客户端直接选择任务端点。`agent_jobs.supported=true` 且 `mode=job_polling` 表示服务端编排和显式 `--job` 诊断路径可使用同一套任务状态机。高分辨率编辑和复杂 UI 批量生产仍按页面/批量规则使用页面端 `/api/images` SSE；页面流式有问题时，先诊断再显式选择 Agent JSON、Agent 编辑或任务路径。当前任务轮询是同一服务实例内的后台任务，结果和错误写入 Agent 状态后端；它不是跨实例持久队列。

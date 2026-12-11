@@ -378,10 +378,11 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         const db = this.requireDb();
         const nowIso = isoDate(input.now ?? new Date());
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
+        const succeededCondition = input.releaseSucceededResult ? '' : " AND status <> 'succeeded'";
         const params: unknown[] = [serializeJson(input.error), nowIso, input.requestId];
         if (input.ownerId) params.push(input.ownerId);
         db.prepare(
-            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ? WHERE request_id = ?${ownerCondition}`
+            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ? WHERE request_id = ?${succeededCondition}${ownerCondition}`
         ).run(...(params as never[]));
     }
 

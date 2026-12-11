@@ -230,6 +230,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         const nowIso = isoDate(input.now ?? new Date());
         const current = await this.getRequest(input.requestId);
         if (!current || !ownsRequestLease(current, input.ownerId)) return;
+        // 与 SQL 后端一致：默认不许把已经成功的结果改写成失败。
+        if (current.status === 'succeeded' && !input.releaseSucceededResult) return;
         this.updateRequestById(input.requestId, (record) => ({
             ...record,
             status: 'failed',

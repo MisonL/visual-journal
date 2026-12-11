@@ -7,10 +7,14 @@ import {
     parseAgentGenerateRequest,
     readIdempotencyKey
 } from './agent-image-service';
+import { SqliteAgentStateStore } from './agent-state-sqlite';
 import type { AgentArtifactRecord, AgentRequestRecord, AgentStateStore } from './agent-state-store';
 import { RequestValidationError } from './image-request-utils';
 import { resetServerChannelStateForTests } from './server-channel-router';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
@@ -315,6 +319,48 @@ function createReplayStore(artifacts: AgentArtifactRecord[]): AgentStateStore {
         }
     };
 }
+
+describe('failRequest', () => {
+    it('does not let a late failure overwrite a succeeded result', async () => {
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'agent-fail-guard-'));
+        try {
+            const store = new SqliteAgentStateStore(path.join(directory, 'agent.sqlite'));
+            await store.init();
+            const began = await store.beginRequest({
+                idempotencyKey: 'guard-key',
+                requestHash: 'hash-a',
+                mode: 'generate',
+                requestJson: { prompt: 'guard' },
+                leaseMs: 60_000,
+                ttlSeconds: 60
+            });
+            assert.equal(began.type, 'acquired');
+            await store.completeRequest({
+                requestId: began.record.requestId,
+                response: { request_id: began.record.requestId, images: [], cached: false } as never,
+                artifacts: []
+            });
+
+            await store.failRequest({
+                requestId: began.record.requestId,
+                error: { error: { code: 'unknown_transport', message: '晚到的失败', retryable: false } } as never
+            });
+            const afterFailure = await store.getRequest(began.record.requestId);
+            assert.equal(afterFailure?.status, 'succeeded');
+            assert.notEqual(afterFailure?.responseJson, null);
+
+            await store.failRequest({
+                requestId: began.record.requestId,
+                releaseSucceededResult: true,
+                error: { error: { code: 'artifact_not_found', message: '产物已删除', retryable: false } } as never
+            });
+            const afterRelease = await store.getRequest(began.record.requestId);
+            assert.equal(afterRelease?.status, 'failed');
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('deleteAgentArtifactFiles', () => {
     it('keeps a multi-image request replayable when one artifact is deleted', async () => {

@@ -34,10 +34,11 @@ export function buildAgentJobStatusResponse(
             updated_at: record.updatedAt,
             expires_at: record.expiresAt,
             ...(state !== 'expired' ? { result_url: buildAgentJobResultPath(record.requestId) } : {}),
-            ...(state === 'running' || state === 'queued'
+            ...(state === 'running' || state === 'queued' || state === 'orphaned'
                 ? { retry_after_seconds: options.retryAfterSeconds ?? DEFAULT_JOB_RETRY_AFTER_SECONDS }
                 : {}),
-            ...(state === 'failed' && record.errorJson ? { error: summarizeJobError(record.errorJson) } : {})
+            ...(state === 'failed' && record.errorJson ? { error: summarizeJobError(record.errorJson) } : {}),
+            ...(state === 'orphaned' ? { error: { ...createOrphanedJobErrorBody(record.requestId).error } } : {})
         }
     };
 }
@@ -48,7 +49,21 @@ export function readAgentJobState(record: AgentRequestRecord, now = new Date()):
     if (record.status === 'running') return 'running';
     if (record.status === 'succeeded') return 'succeeded';
     if (record.status === 'failed') return 'failed';
+    // orphaned 不是「已过期」：记录还在、同一个幂等键可以重新执行。
+    // 报成 expired 会告诉客户端换个新键，结果就是重复扣一次上游费用。
+    if (record.status === 'orphaned') return 'orphaned';
     return 'expired';
+}
+
+export function createOrphanedJobErrorBody(requestId: string): AgentErrorBody {
+    return {
+        error: {
+            code: 'job_orphaned',
+            message: '任务执行被中断（进程重启或租约超时）。请用同一个 Idempotency-Key 重新发起。',
+            retryable: true,
+            request_id: requestId
+        }
+    };
 }
 
 export function assertReadableJobRecord(record: AgentRequestRecord | undefined, id: string): AgentRequestRecord {
@@ -82,6 +97,10 @@ export async function readJobResult(store: AgentStateStore, record: AgentRequest
     }
     if (record.status === 'failed' && record.errorJson) {
         return { type: 'stored_error', error: toTerminalJobErrorBody(record.errorJson) };
+    }
+    if (record.status === 'orphaned') {
+        // 结果已不存在，但记录可复用：回 409 + retryable，让客户端用同一个键重试。
+        return { type: 'stored_error', error: createOrphanedJobErrorBody(record.requestId) };
     }
     return { type: 'running' };
 }

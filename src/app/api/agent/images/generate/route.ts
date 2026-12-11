@@ -56,6 +56,8 @@ export async function POST(request: NextRequest) {
         }
 
         requestId = beginResult.record.requestId;
+        // 透传租约持有者：超租被接管后，旧执行不能再释放/改写新持有者的记录。
+        const ownerId = beginResult.record.leaseOwner;
         const execution = await executeAgentGenerate({
             request: imageRequest,
             headers: request.headers,
@@ -68,13 +70,13 @@ export async function POST(request: NextRequest) {
             if (isAgentRequestAborted(error, request.signal)) {
                 // 调用方取消：上游从没给出结果，把它记成失败会让同一个
                 // idempotency key 的重试直接回放这个失败。释放掉让重试能真打上游。
-                await store.releaseRequest({ requestId }).catch((releaseError) => {
+                await store.releaseRequest({ requestId, ownerId }).catch((releaseError) => {
                     appLogger.warn('释放已取消的 Agent 请求失败。', releaseError);
                 });
                 throw error;
             }
             const errorBody = errorToAgentErrorBody(error, requestId);
-            await store.failRequest({ requestId, error: errorBody });
+            await store.failRequest({ requestId, error: errorBody, ownerId });
             throw normalizeAgentError(error);
         });
         const headers: Record<string, string> = { 'X-Request-Id': requestId };
@@ -88,11 +90,15 @@ export async function POST(request: NextRequest) {
             } catch (cleanupError) {
                 appLogger.error('产物元数据保存失败后清理 Agent 生成文件失败。', cleanupError);
             }
-            await store.failRequest({ requestId, error: errorToAgentErrorBody(persistenceError, requestId) });
+            await store.failRequest({
+                requestId,
+                error: errorToAgentErrorBody(persistenceError, requestId),
+                ownerId
+            });
             throw persistenceError;
         }
         try {
-            await completeAgentExecutionState(store, execution);
+            await completeAgentExecutionState(store, execution, ownerId);
         } catch (error) {
             appLogger.error('保存 Agent 生成完成状态失败。', error);
             throw createCompletionPersistenceError();

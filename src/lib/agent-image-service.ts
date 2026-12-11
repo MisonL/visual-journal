@@ -1404,6 +1404,8 @@ export async function deleteAgentArtifactFiles(store: AgentStateStore, id: strin
     }
     await store.failRequest({
         requestId: artifact.requestId,
+        // 这是最后一张产物：结果本身已经不存在，才允许覆盖成功状态。
+        releaseSucceededResult: true,
         error: {
             error: {
                 code: 'artifact_not_found',

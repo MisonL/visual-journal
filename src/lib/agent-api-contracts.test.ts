@@ -1048,7 +1048,14 @@ describe('buildAgentCapabilities', () => {
             'long_running_upstream_when_page_sse_not_selected'
         ]);
         assert.equal(capabilities.agent_jobs.endpoints.create_generate_job, AGENT_JOB_ENDPOINTS.create_generate_job);
-        assert.deepEqual(capabilities.agent_jobs.states, ['queued', 'running', 'succeeded', 'failed', 'expired']);
+        assert.deepEqual(capabilities.agent_jobs.states, [
+            'queued',
+            'running',
+            'succeeded',
+            'failed',
+            'expired',
+            'orphaned'
+        ]);
         assert.match(capabilities.agent_jobs.current_guidance, /orchestration\.endpoint/);
         assert.match(capabilities.agent_jobs.current_guidance, /job/);
     });
