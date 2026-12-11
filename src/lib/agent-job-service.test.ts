@@ -1,4 +1,11 @@
-import { runAgentGenerateJob, startAgentJobLeaseHeartbeat } from './agent-job-service';
+import {
+    assertReadableJobRecord,
+    buildAgentJobStatusResponse,
+    readAgentJobState,
+    readJobResult,
+    runAgentGenerateJob,
+    startAgentJobLeaseHeartbeat
+} from './agent-job-service';
 import type { AgentStateStore } from './agent-state-store';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -150,5 +157,44 @@ describe('agent job lease loss', () => {
         assert.deepEqual(failed, ['req-held']);
         // 失败也带 owner：被接管之后这次写入应该被存储层忽略。
         assert.deepEqual(owners, ['owner-held']);
+    });
+});
+
+describe('orphaned job mapping', () => {
+    // 用真实时钟：assertReadableJobRecord 内部不传 now，会按当前时间判 TTL。
+    const now = new Date();
+    const record = {
+        requestId: 'req-orphan',
+        idempotencyKey: 'key-orphan',
+        mode: 'generate',
+        status: 'orphaned',
+        requestHash: 'hash',
+        responseJson: null,
+        errorJson: null,
+        attemptCount: 1,
+        leaseOwner: null,
+        lockedUntil: null,
+        createdAt: '2026-05-14T07:00:00.000Z',
+        updatedAt: '2026-05-14T07:30:00.000Z',
+        expiresAt: '2030-01-01T00:00:00.000Z'
+    };
+
+    it('does not tell the client the job expired when it can be resumed', () => {
+        assert.equal(readAgentJobState(record as never, now), 'orphaned');
+        assert.doesNotThrow(() => assertReadableJobRecord(record as never, 'req-orphan'));
+
+        const status = buildAgentJobStatusResponse(record as never, { now });
+        assert.equal(status.job.state, 'orphaned');
+        assert.equal(status.job.error?.code, 'job_orphaned');
+        assert.equal(status.job.error?.retryable, true);
+    });
+
+    it('serves the result endpoint with a retryable conflict, not a 410', async () => {
+        const result = await readJobResult({} as never, record as never);
+        assert.equal(result.type, 'stored_error');
+        if (result.type === 'stored_error') {
+            assert.equal(result.error.error.code, 'job_orphaned');
+            assert.equal(result.error.error.retryable, true);
+        }
     });
 });
