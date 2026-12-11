@@ -3,10 +3,11 @@ import {
     completeAgentExecutionState,
     hydrateAgentReplayResponse,
     prepareAgentEdit,
+    deleteAgentArtifactFiles,
     parseAgentGenerateRequest,
     readIdempotencyKey
 } from './agent-image-service';
-import type { AgentArtifactRecord, AgentStateStore } from './agent-state-store';
+import type { AgentArtifactRecord, AgentRequestRecord, AgentStateStore } from './agent-state-store';
 import { RequestValidationError } from './image-request-utils';
 import { resetServerChannelStateForTests } from './server-channel-router';
 import assert from 'node:assert/strict';
@@ -313,4 +314,108 @@ function createReplayStore(artifacts: AgentArtifactRecord[]): AgentStateStore {
             return false;
         }
     };
+}
+
+describe('deleteAgentArtifactFiles', () => {
+    it('keeps a multi-image request replayable when one artifact is deleted', async () => {
+        const first = makeArtifact('artifact-1', 'request-multi');
+        const second = makeArtifact('artifact-2', 'request-multi');
+        let artifacts = [first, second];
+        const failed: string[] = [];
+        const completed: string[] = [];
+        const store: AgentStateStore = {
+            ...createReplayStore([]),
+            async getArtifact(id) {
+                return artifacts.find((artifact) => artifact.id === id);
+            },
+            async deleteArtifact(id) {
+                artifacts = artifacts.filter((artifact) => artifact.id !== id);
+                return true;
+            },
+            async listArtifactsForRequest() {
+                return artifacts;
+            },
+            async getRequest() {
+                return { ...makeRequestRecord('request-multi') };
+            },
+            async failRequest(input) {
+                failed.push(input.requestId);
+            },
+            async completeRequest(input) {
+                completed.push(input.requestId);
+            }
+        };
+
+        const deleted = await deleteAgentArtifactFiles(store, first.id);
+
+        assert.equal(deleted, true);
+        assert.deepEqual(completed, ['request-multi']);
+        assert.deepEqual(failed, []);
+    });
+
+    it('marks the request failed once the last artifact is gone', async () => {
+        const only = makeArtifact('artifact-only', 'request-single');
+        let artifacts = [only];
+        const failed: string[] = [];
+        const store: AgentStateStore = {
+            ...createReplayStore([]),
+            async getArtifact(id) {
+                return artifacts.find((artifact) => artifact.id === id);
+            },
+            async deleteArtifact(id) {
+                artifacts = artifacts.filter((artifact) => artifact.id !== id);
+                return true;
+            },
+            async listArtifactsForRequest() {
+                return artifacts;
+            },
+            async getRequest() {
+                return { ...makeRequestRecord('request-single') };
+            },
+            async failRequest(input) {
+                failed.push(input.requestId);
+            }
+        };
+
+        await deleteAgentArtifactFiles(store, only.id);
+
+        assert.deepEqual(failed, ['request-single']);
+    });
+});
+
+function makeArtifact(id: string, requestId: string): AgentArtifactRecord {
+    return {
+        id,
+        requestId,
+        filename: `${id}.png`,
+        filepath: `${process.cwd()}/generated-images/${id}.png`,
+        contentUrl: `/api/agent/artifacts/${id}/content`,
+        metadataUrl: `/api/agent/artifacts/${id}`,
+        outputFormat: 'png',
+        mimeType: 'image/png',
+        sizeBytes: 1,
+        width: 1,
+        height: 1,
+        model: 'gpt-image-2',
+        promptHash: 'hash',
+        createdAt: '2026-05-12T00:00:00.000Z'
+    };
+}
+
+function makeRequestRecord(requestId: string): AgentRequestRecord {
+    return {
+        requestId,
+        idempotencyKey: requestId,
+        mode: 'generate',
+        status: 'succeeded',
+        requestHash: 'hash',
+        responseJson: null,
+        errorJson: null,
+        attemptCount: 1,
+        leaseOwner: null,
+        lockedUntil: null,
+        createdAt: '2026-05-12T00:00:00.000Z',
+        updatedAt: '2026-05-12T00:00:00.000Z',
+        expiresAt: '2026-05-13T00:00:00.000Z'
+    } as unknown as AgentRequestRecord;
 }

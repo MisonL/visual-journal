@@ -2,8 +2,10 @@
  * 分享创建限流：单次请求最大 30MB 且每次落一个文件，没有配额就能被
  * 循环调用写爆磁盘。这里按「创建者」做滑动窗口，窗口内超过上限直接拒绝。
  *
- * 只统计创建次数，不记录内容；键默认取来源 IP，便于多用户部署时互不影响。
+ * 只统计创建次数，不记录内容；键按可信代理跳数取来源 IP，和生成限流用同一套
+ * 解析规则——直接把 X-Forwarded-For 最左值当身份，客户端换个头就换桶了。
  */
+import { readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
 
 export const SHARE_CREATION_WINDOW_MS = 10 * 60 * 1000;
 export const MAX_SHARE_CREATIONS_PER_WINDOW = 30;
@@ -27,10 +29,30 @@ function prune(now: number): void {
     }
 }
 
-export function resolveShareCreationKey(request: Request): string {
-    const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-    const realIp = request.headers.get('x-real-ip')?.trim();
-    return forwarded || realIp || 'local';
+export function resolveShareCreationKey(
+    request: Request,
+    env: Record<string, string | undefined> = process.env
+): string {
+    return resolveClientKey(request.headers, readTrustedProxyHops(env));
+}
+
+/**
+ * 判断并立刻占用一次配额。
+ *
+ * 先查后记的写法在 `await` 之间留了窗口：并发突发能全部通过同一个窗口。
+ * 这里把检查和记账合成一次同步调用，代价是后续失败也会占掉配额。
+ */
+export function tryConsumeShareCreation(key: string, now = Date.now()): boolean {
+    prune(now);
+    const state = creations.get(key);
+    if (!state || now - state.firstCreatedAt > SHARE_CREATION_WINDOW_MS) {
+        creations.set(key, { count: 1, firstCreatedAt: now });
+        return true;
+    }
+    if (state.count >= MAX_SHARE_CREATIONS_PER_WINDOW) return false;
+    state.count += 1;
+    creations.set(key, state);
+    return true;
 }
 
 /** 判断本次创建是否还有配额；不消耗配额。 */

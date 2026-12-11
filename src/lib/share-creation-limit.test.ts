@@ -4,7 +4,8 @@ import {
     isShareCreationAllowed,
     recordShareCreation,
     resetShareCreationLimitsForTests,
-    resolveShareCreationKey
+    resolveShareCreationKey,
+    tryConsumeShareCreation
 } from './share-creation-limit';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
@@ -40,11 +41,21 @@ describe('share creation limit', () => {
         assert.equal(isShareCreationAllowed('5.6.7.8', now), true);
     });
 
-    it('reads the forwarding headers in order and falls back to local', () => {
-        const request = new Request('http://localhost/api/shares', {
-            headers: { 'x-forwarded-for': '9.9.9.9, 10.0.0.1' }
+    it('takes the trusted hop instead of the client controlled leftmost value', () => {
+        // 客户端可以随便写最左边的 XFF：换一个就换一个桶，配额等于没有。
+        const spoofed = new Request('http://localhost/api/shares', {
+            headers: { 'x-forwarded-for': '1.1.1.1, 9.9.9.9' }
         });
-        assert.equal(resolveShareCreationKey(request), '9.9.9.9');
-        assert.equal(resolveShareCreationKey(new Request('http://localhost/api/shares')), 'local');
+        assert.equal(resolveShareCreationKey(spoofed, { VJ_TRUSTED_PROXY_HOPS: '1' }), '9.9.9.9');
+        // 没有转发头时统一归桶，避免靠伪造 header 绕开配额。
+        assert.equal(resolveShareCreationKey(new Request('http://localhost/api/shares'), {}), 'unknown');
+    });
+
+    it('consumes the slot at check time so a burst cannot slip through one window', () => {
+        const now = 1_700_000_000_000;
+        for (let index = 0; index < MAX_SHARE_CREATIONS_PER_WINDOW; index += 1) {
+            assert.equal(tryConsumeShareCreation('9.9.9.9', now), true, `第 ${index + 1} 次应放行`);
+        }
+        assert.equal(tryConsumeShareCreation('9.9.9.9', now), false);
     });
 });

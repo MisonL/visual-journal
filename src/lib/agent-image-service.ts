@@ -17,6 +17,7 @@ import { assertArtifactFilepathAllowed, deleteArtifactFileIfAllowed } from './ag
 import {
     artifactRecordToResponseItem,
     computeRetryAfterSeconds,
+    buildRecoveredResponse,
     createArtifactId,
     hashAgentPayload,
     hashText,
@@ -1387,6 +1388,20 @@ export async function deleteAgentArtifactFiles(store: AgentStateStore, id: strin
     if (!artifact) return false;
     await deleteArtifactFileIfAllowed(artifact.filepath);
     await store.deleteArtifact(id);
+    // 一个请求可能有多个产物：删掉其中一张不能把整次成功结果判死，
+    // 否则剩余产物还在、response_json 却被清空，同一个幂等键只能回放失败。
+    const remaining = await store.listArtifactsForRequest(artifact.requestId);
+    if (remaining.length > 0) {
+        const record = await store.getRequest(artifact.requestId);
+        if (record) {
+            await store.completeRequest({
+                requestId: record.requestId,
+                response: buildRecoveredResponse(record, remaining),
+                artifacts: []
+            });
+        }
+        return true;
+    }
     await store.failRequest({
         requestId: artifact.requestId,
         error: {

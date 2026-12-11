@@ -1,7 +1,7 @@
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { verifyAccessToken } from '@/lib/server-runtime';
-import { isShareCreationAllowed, recordShareCreation, resolveShareCreationKey } from '@/lib/share-creation-limit';
+import { resolveShareCreationKey, tryConsumeShareCreation } from '@/lib/share-creation-limit';
 import { createImageShare } from '@/lib/share-store';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
 
     // 每次分享会落一个最大 30MB 的文件，没有配额就能被循环调用写爆磁盘。
     const creationKey = resolveShareCreationKey(request);
-    if (!isShareCreationAllowed(creationKey)) {
+    if (!tryConsumeShareCreation(creationKey)) {
         return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
     }
 
@@ -148,8 +148,6 @@ export async function POST(request: NextRequest) {
         accessCode,
         expiresInMinutes
     });
-    recordShareCreation(creationKey);
-
     return NextResponse.json(
         {
             token: record.token,
