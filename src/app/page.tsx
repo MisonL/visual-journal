@@ -4468,10 +4468,8 @@ export default function HomePage() {
             ) : null}
             {showEntryLock ? (
                 <div className='relative mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center gap-6 px-4 text-center'>
-                    <div className='absolute top-3 right-4'>
+                    <div className='absolute top-3 right-3 flex items-center gap-2'>
                         <LanguageSelector />
-                    </div>
-                    <div className='absolute top-3 right-32'>
                         <ThemeToggle />
                     </div>
                     <div className='bg-primary text-primary-foreground border-primary/20 flex size-14 items-center justify-center rounded-full border shadow-sm'>

@@ -299,10 +299,13 @@ export function ImageOutput({
     const unavailableCompareFilenames =
         unavailableCompareImage?.imageBatch === imageBatch ? unavailableCompareImage.filenames : [];
     const isSelectedImageUnavailable =
-        selectedImage !== null && unavailableCompareFilenames.includes(selectedImage.filename);
+        selectedImage !== null &&
+        (unavailableCompareFilenames.includes(selectedImage.filename) ||
+            failedImageFilenames.includes(selectedImage.filename));
     const isCandidateCompareTargetUnavailable =
         candidateCompareTargetImage !== null &&
-        unavailableCompareFilenames.includes(candidateCompareTargetImage.filename);
+        (unavailableCompareFilenames.includes(candidateCompareTargetImage.filename) ||
+            failedImageFilenames.includes(candidateCompareTargetImage.filename));
     const compareTargetImage =
         candidateCompareTargetImage && !isCandidateCompareTargetUnavailable ? candidateCompareTargetImage : null;
     const compareError =
@@ -351,8 +354,8 @@ export function ImageOutput({
             : null,
         isLoading ? (isStreamingRequest ? t('output.streaming') : t('output.progressGenerating')) : null
     ].filter((item): item is string => Boolean(item));
-    const canUseSelectedImageActions =
-        !isLoading && !!selectedImage && !failedImageFilenames.includes(selectedImage.filename);
+    // 动作按钮与对比视图共用同一张不可用清单：加载失败或对比失效都不给可点状态。
+    const canUseSelectedImageActions = !isLoading && !!selectedImage && !isSelectedImageUnavailable;
     const canCompareImages = !isLoading && !!selectedImage && !isSelectedImageUnavailable && !!compareTargetImage;
     const isCompareView =
         !!compareSelection &&
@@ -415,6 +418,11 @@ export function ImageOutput({
     }, []);
 
     const handleImageLoad = React.useCallback((filename: string, event: React.SyntheticEvent<HTMLImageElement>) => {
+        // 上一次的失败可能是瞬时的（dev server 重启、blob 刷新）：真正加载成功就解除锁定，
+        // 否则一张图会永久停留在「失败」状态，下载/送编辑全部不可点。
+        setFailedImageFilenames((current) =>
+            current.includes(filename) ? current.filter((item) => item !== filename) : current
+        );
         const source = event.currentTarget.currentSrc || event.currentTarget.src;
         if (!source) return;
 
@@ -712,10 +720,18 @@ export function ImageOutput({
                                             ? 'ring-ring ring-offset-background ring-2 ring-offset-2'
                                             : 'focus-visible:ring-ring focus-visible:ring-offset-background focus-visible:ring-2 focus-visible:ring-offset-2'
                                     )}
-                                    aria-label={t('output.selectImage', { index: index + 1 })}>
+                                    aria-label={
+                                        failedImageFilenames.includes(img.filename)
+                                            ? t('output.error')
+                                            : t('output.selectImage', { index: index + 1 })
+                                    }>
                                     <Image
                                         src={img.path}
-                                        alt={t('output.generatedImage', { index: index + 1 })}
+                                        alt={
+                                            failedImageFilenames.includes(img.filename)
+                                                ? t('output.error')
+                                                : t('output.generatedImage', { index: index + 1 })
+                                        }
                                         fill
                                         style={{ objectFit: 'contain' }}
                                         className='image-edge rounded-md transition-transform duration-500 ease-out motion-safe:group-hover:scale-[1.03]'
@@ -872,6 +888,9 @@ export function ImageOutput({
                                 : logScopeCopyFailed
                                   ? t('common.copyFailed')
                                   : t('logs.copyScope')}
+                            <span role='status' aria-live='polite' className='sr-only'>
+                                {logScopeCopyFailed ? t('common.copyFailed') : ''}
+                            </span>
                         </Button>
                     </div>
                     <div className='literary-scrollbar bg-muted/30 border-border text-foreground/80 h-[min(420px,60dvh)] overflow-y-auto rounded-md border p-3 font-mono text-xs leading-5'>

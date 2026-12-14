@@ -179,7 +179,7 @@ export default function SharePage({ params }: { params: Promise<{ token: string 
                                 type='submit'
                                 className='min-h-11 sm:min-h-9'
                                 disabled={isUnlocking || accessCode.trim().length === 0}>
-                                {isUnlocking ? <Loader2 aria-hidden='true' className='animate-spin' /> : null}
+                                {isUnlocking ? <Loader2 aria-hidden='true' className='h-4 w-4 animate-spin' /> : null}
                                 {t('share.unlock')}
                             </Button>
                         </div>

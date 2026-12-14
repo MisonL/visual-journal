@@ -10,7 +10,7 @@ describe('page state regressions', () => {
         assert.equal((source.match(/<LanguageSelector \/>/g) ?? []).length, 2);
         assert.match(
             source,
-            /\{showEntryLock \? \(\s*<div[^>]*>\s*<div className='absolute top-3 right-4'>\s*<LanguageSelector \/>/
+            /\{showEntryLock \? \(\s*<div[^>]*>\s*<div className='absolute top-3 right-3 flex items-center gap-2'>\s*<LanguageSelector \/>/
         );
         assert.match(source, /<WorkbenchStatusStrip[\s\S]*?<LanguageSelector \/>/);
     });

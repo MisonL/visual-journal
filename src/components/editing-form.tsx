@@ -708,11 +708,18 @@ export function EditingForm({
         // 空格或回车落笔，位置通过 aria-live 播报。
         const size = editOriginalImageSize;
         if (!size) return;
-        const step = Math.max(8, Math.round(editBrushSize[0]));
-        const current = editKeyboardCursor ?? {
-            x: Math.round(size.width / 2),
-            y: Math.round(size.height / 2)
-        };
+        // 步长跟画笔直径解耦：100px 大刷子横穿 2048px 宽图要 20 多次方向键。
+        const step = Math.max(16, Math.round(size.width / 64));
+        // 换图后旧游标可能落在新图范围外：落笔和移动都先夹取到有效范围。
+        const current = editKeyboardCursor
+            ? {
+                  x: Math.min(Math.max(0, editKeyboardCursor.x), size.width),
+                  y: Math.min(Math.max(0, editKeyboardCursor.y), size.height)
+              }
+            : {
+                  x: Math.round(size.width / 2),
+                  y: Math.round(size.height / 2)
+              };
         if (event.key === ' ' || event.key === 'Enter') {
             event.preventDefault();
             addPoint(current.x, current.y);
@@ -1198,13 +1205,12 @@ export function EditingForm({
                                         ref={canvasRef}
                                         width={editOriginalImageSize.width}
                                         height={editOriginalImageSize.height}
-                                        className='focus-visible:ring-ring absolute top-0 left-0 h-full w-full cursor-crosshair focus-visible:ring-2 focus-visible:outline-none'
+                                        className='focus-visible:ring-ring absolute top-0 left-0 h-full w-full cursor-crosshair focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
                                         tabIndex={0}
                                         role='application'
                                         aria-label={t('edit.maskCanvasLabel')}
                                         aria-describedby='edit-mask-keyboard-hint'
                                         onKeyDown={handleCanvasKeyDown}
-                                        onBlur={() => setEditKeyboardCursor(null)}
                                         onMouseDown={startDrawing}
                                         onMouseMove={drawLine}
                                         onMouseUp={stopDrawing}
@@ -1214,7 +1220,7 @@ export function EditingForm({
                                         onTouchEnd={stopDrawing}
                                     />
                                     <p id='edit-mask-keyboard-hint' className='sr-only'>
-                                        {t('edit.maskCanvasLabel')}
+                                        {t('edit.maskCanvasHint')}
                                     </p>
                                     <p className='sr-only' aria-live='polite'>
                                         {editKeyboardCursor

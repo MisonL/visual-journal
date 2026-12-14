@@ -1,11 +1,11 @@
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
-import { describe, it } from 'node:test';
 import { GIT_DEPLOY_AUTHOR_EMAIL, GIT_DEPLOY_AUTHOR_NAME } from './deploy-hf-space.mjs';
 import { HF_SPACE_ID, HF_SPACE_URL } from './hf-space-doctor-utils.mjs';
 import { FORMAL_PRODUCT_NAME } from './status.mjs';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -31,19 +31,13 @@ describe('product branding', () => {
     it('offers an isolated private Hugging Face Space copy without sharing production credentials', () => {
         const readme = readRepositoryText('README.md');
 
-        assert.match(
-            readme,
-            /https:\/\/huggingface\.co\/new-space\?duplicate=misonL%2Fvisual-journal/
-        );
+        assert.match(readme, /https:\/\/huggingface\.co\/new-space\?duplicate=misonL%2Fvisual-journal/);
         assert.match(readme, /登录 Hugging Face 后，创建页会预填本 Space 作为复制来源。请在创建页选择 Private；/);
-        assert.match(
-            readme,
-            /`npm run deploy:space` 不会自动定位或更新该私人副本。/
-        );
+        assert.match(readme, /`npm run deploy:space` 不会自动定位或更新该私人副本。/);
     });
 
     it('uses the formal product name in access-code guidance and history downloads', () => {
-// 词典已搬到 i18n-locale.ts（服务端模块），品牌文案跟着词典走。
+        // 词典已搬到 i18n-locale.ts（服务端模块），品牌文案跟着词典走。
         const translations = readRepositoryText('src/lib/i18n-locale.ts');
         const page = readRepositoryText('src/app/page.tsx');
 

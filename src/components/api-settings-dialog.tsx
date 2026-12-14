@@ -155,7 +155,9 @@ export function ApiSettingsDialog({
                             <Label htmlFor='api-base-url-input'>{t('api.url')}</Label>
                             <Input
                                 id='api-base-url-input'
-                                aria-invalid={saveStatus === 'error' ? true : undefined}
+                                // 只有字段级校验错误才标 invalid；保存请求失败（validationMessage
+                                // 为空）时 URL 本身可能合法，读屏不该播「无效数据」。
+                                aria-invalid={validationMessage ? true : undefined}
                                 aria-describedby={saveStatus === 'error' ? 'api-save-status' : undefined}
                                 name='baseUrl'
                                 type='url'
@@ -177,7 +179,7 @@ export function ApiSettingsDialog({
                     <DialogFooter>
                         {saveStatus === 'saved' && (
                             <p
-                                className='mr-auto self-center text-sm text-emerald-600 dark:text-emerald-400'
+                                className='mr-auto self-center text-sm text-emerald-700 dark:text-emerald-400'
                                 aria-live='polite'>
                                 {t('api.saved')}
                             </p>

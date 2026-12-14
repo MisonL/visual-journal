@@ -178,12 +178,14 @@ export function ShareDialog({ open, onOpenChange, isCreating, shareUrl, error, o
                     </div>
                     <ShareExpiryField expiry={expiry} onExpiryChange={setExpiry} />
                     {accessCodeError ? (
-                        <p id='share-access-code-error' role='alert' className='text-destructive text-sm'>
+                        // 逐键重算的校验用 polite：assertive 会打断读屏正在读的按键回显。
+                        <p id='share-access-code-error' role='status' className='text-destructive text-sm'>
                             {accessCodeError}
                         </p>
                     ) : null}
                     {error ? (
-                        <p aria-live='polite' className='text-destructive text-sm'>
+                        // 提交失败才是真正需要立即打断的事件。
+                        <p role='alert' className='text-destructive text-sm'>
                             {error}
                         </p>
                     ) : null}
