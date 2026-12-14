@@ -99,11 +99,12 @@ export function resolveTestTimeoutMs(environment = process.env) {
  * 这里按 CPU 数放宽默认值，同时保留 VJ_TEST_CONCURRENCY 让慢机器或
  * 依赖端口/时序的排查场景能退回串行。
  *
- * 上限压在 4 是按实测定的：16 核机器上并发 8 跑全量时，路由测试里有
- * 12 个用例撞到 60s/120s 超时（含一条 400!==200 的连带断言失败），
- * 而单独跑 route.test.ts 是 26/26、该用例 1.26s 通过。这批用例会起
- * 本地假上游并 spawn 子进程，并发 8 时互相抢 CPU 和端口。并发 4 下
- * 全量稳定全绿。
+ * 上限按实测收敛：并发 8 时路由测试 12 个用例撞 60s/120s 超时（单独跑
+ * route.test.ts 是 26/26、该用例 1.26s 通过）——这批用例会起本地假上游并
+ * spawn 子进程，并发一高就互相抢 CPU 和端口。并发 4 后来也出现同类抖动
+ * （心跳计时断言恰好 1 次、上游全链路 97s 超时、批量并发窗口超时，均单独
+ * 重跑即绿），2026-12-14 收紧到 2：计时敏感用例只有在不与其他文件抢 CPU
+ * 时才能保证时序断言；需要更快的本地循环用 VJ_TEST_CONCURRENCY 调回。
  */
 export function resolveTestConcurrency(environment = process.env, cpuCount = os.cpus().length) {
     const raw = environment.VJ_TEST_CONCURRENCY;
@@ -114,7 +115,7 @@ export function resolveTestConcurrency(environment = process.env, cpuCount = os.
         }
         return parsed;
     }
-    return Math.max(DEFAULT_TEST_CONCURRENCY, Math.min(4, Math.floor(cpuCount / 2) || DEFAULT_TEST_CONCURRENCY));
+    return Math.max(DEFAULT_TEST_CONCURRENCY, Math.min(2, Math.floor(cpuCount / 2) || DEFAULT_TEST_CONCURRENCY));
 }
 
 export function buildTestArguments(
