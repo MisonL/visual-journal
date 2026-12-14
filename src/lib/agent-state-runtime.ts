@@ -185,7 +185,11 @@ export async function recoverAgentStateOnStartup(
             if (cached.disposing) throw new Error('Agent state store is closing.');
             const recovered = await cached.store.recoverExpiredRequests();
             await cached.store.purgeExpiredRequests();
-            await purgeExpiredImageSharesForStore(cached.store, new Date());
+            // memory 后端的分享记录不落盘：进程重启后记录全空，孤儿扫描会把
+            // .shares/ 里还挂在新进程里的文件当成无主文件清掉。
+            await purgeExpiredImageSharesForStore(cached.store, new Date(), {
+                purgeOrphanFiles: cached.backend !== 'memory'
+            });
             cached.lastRecoveryAtMs = Date.now();
             return recovered;
         })();
@@ -219,9 +223,10 @@ async function recoverAgentStateIfDue(
         try {
             await cached.store.recoverExpiredRequests(now);
             await cached.store.purgeExpiredRequests(now);
-            // 带上宽限窗口的孤儿扫描：创建分享是「先落文件再写记录」，
-            // 只清理比窗口更旧的无主文件，既兜住删除失败也避免误删刚写的文件。
-            await purgeExpiredImageSharesForStore(cached.store, now);
+            // 同上：memory 后端不跑孤儿扫描。
+            await purgeExpiredImageSharesForStore(cached.store, now, {
+                purgeOrphanFiles: cached.backend !== 'memory'
+            });
             cached.lastRecoveryAtMs = nowMs;
             return 0;
         } finally {
