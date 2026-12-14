@@ -2,7 +2,7 @@ import { classifyApiErrorCode } from '@/lib/api-error-guidance';
 import { redactErrorText } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
-import type { ChannelCapacityLease } from '@/lib/channel-capacity-queue';
+import { ChannelCapacityLease, ChannelCapacityQueueError } from '@/lib/channel-capacity-queue';
 import {
     getEffectiveChannelRequestModes,
     isStreamingChannelRequestMode,
@@ -1154,10 +1154,18 @@ export async function POST(request: NextRequest) {
                 ...(errorCode ? { code: errorCode } : {}),
                 // 渠道冷却会自己恢复，是可重试的；上游额度耗尽则不是。
                 ...(errorCode === 'upstream_quota_exhausted' ? { retryable: false } : {}),
+                // 队列错误以错误对象自带的 retryable 为准：超时可重试，客户端主动取消不可重试。
                 ...(errorCode === 'channel_unavailable' || String(errorCode ?? '').startsWith('channel_capacity_queue')
-                    ? { retryable: true }
+                    ? { retryable: error instanceof ChannelCapacityQueueError ? error.retryable : true }
                     : {}),
-                ...(retryAfterSeconds !== undefined ? { retry_after_seconds: retryAfterSeconds } : {}),
+                // retry_after_seconds 只配对可重试的错误：不可重试的错误给等待头
+                // 会让客户端白白等完再重试一次注定失败的请求。
+                ...(retryAfterSeconds !== undefined &&
+                (errorCode === 'channel_unavailable' ||
+                    String(errorCode ?? '').startsWith('channel_capacity_queue') ||
+                    errorCode === 'upstream_rate_limited')
+                    ? { retry_after_seconds: retryAfterSeconds }
+                    : {}),
                 ...(upstreamDiagnostics ? { diagnostics: upstreamDiagnostics } : {})
             },
             { status }
