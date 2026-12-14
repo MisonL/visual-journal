@@ -640,7 +640,29 @@ export function EditingForm({
         displayCtx.globalAlpha = 0.5;
         displayCtx.drawImage(feedbackCanvas, 0, 0, displayCanvas.width, displayCanvas.height);
         displayCtx.restore();
-    }, [editDrawnPoints, editOriginalImageSize]);
+
+        if (editKeyboardCursor) {
+            // 键盘虚拟画笔的可视化：双描边圆环（亮暗底都可见）+ 十字准星，
+            // 让键盘用户不用只靠 aria 播报就能判断落笔位置。
+            const drawCursorRing = (radius: number, color: string) => {
+                displayCtx.strokeStyle = color;
+                displayCtx.lineWidth = 2;
+                displayCtx.beginPath();
+                displayCtx.arc(editKeyboardCursor.x, editKeyboardCursor.y, radius, 0, Math.PI * 2);
+                displayCtx.stroke();
+            };
+            drawCursorRing(editBrushSize[0] + 1, 'rgba(0,0,0,0.65)');
+            drawCursorRing(editBrushSize[0], 'rgba(255,255,255,0.95)');
+            const arm = Math.max(6, Math.round(editBrushSize[0] / 3));
+            displayCtx.strokeStyle = 'rgba(255,255,255,0.95)';
+            displayCtx.beginPath();
+            displayCtx.moveTo(editKeyboardCursor.x - arm, editKeyboardCursor.y);
+            displayCtx.lineTo(editKeyboardCursor.x + arm, editKeyboardCursor.y);
+            displayCtx.moveTo(editKeyboardCursor.x, editKeyboardCursor.y - arm);
+            displayCtx.lineTo(editKeyboardCursor.x, editKeyboardCursor.y + arm);
+            displayCtx.stroke();
+        }
+    }, [editBrushSize, editDrawnPoints, editKeyboardCursor, editOriginalImageSize]);
 
     const getMousePos = (e: React.MouseEvent | React.TouchEvent) => {
         const canvas = canvasRef.current;
