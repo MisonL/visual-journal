@@ -46,6 +46,7 @@ import {
     type PartialImagesCount
 } from '@/lib/image-upstream-profile';
 import type { ImageGenerationBackend, ImageStreamMode, ImageStreamingStrategy } from '@/lib/image-upstream-strategy';
+import { paintMaskKeyboardCursor } from '@/lib/mask-cursor-canvas';
 import { DEFAULT_MODEL_OPTIONS } from '@/lib/model-directory-options';
 import {
     getPresetTooltip,
@@ -617,6 +618,8 @@ export function EditingForm({
         setEditShowMaskEditor
     ]);
 
+    const cursorCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+
     React.useEffect(() => {
         const displayCtx = canvasRef.current?.getContext('2d');
         const displayCanvas = canvasRef.current;
@@ -640,29 +643,20 @@ export function EditingForm({
         displayCtx.globalAlpha = 0.5;
         displayCtx.drawImage(feedbackCanvas, 0, 0, displayCanvas.width, displayCanvas.height);
         displayCtx.restore();
-
-        if (editKeyboardCursor) {
-            // 键盘虚拟画笔的可视化：双描边圆环（亮暗底都可见）+ 十字准星，
-            // 让键盘用户不用只靠 aria 播报就能判断落笔位置。
-            const drawCursorRing = (radius: number, color: string) => {
-                displayCtx.strokeStyle = color;
-                displayCtx.lineWidth = 2;
-                displayCtx.beginPath();
-                displayCtx.arc(editKeyboardCursor.x, editKeyboardCursor.y, radius, 0, Math.PI * 2);
-                displayCtx.stroke();
-            };
-            drawCursorRing(editBrushSize[0] + 1, 'rgba(0,0,0,0.65)');
-            drawCursorRing(editBrushSize[0], 'rgba(255,255,255,0.95)');
-            const arm = Math.max(6, Math.round(editBrushSize[0] / 3));
-            displayCtx.strokeStyle = 'rgba(255,255,255,0.95)';
-            displayCtx.beginPath();
-            displayCtx.moveTo(editKeyboardCursor.x - arm, editKeyboardCursor.y);
-            displayCtx.lineTo(editKeyboardCursor.x + arm, editKeyboardCursor.y);
-            displayCtx.moveTo(editKeyboardCursor.x, editKeyboardCursor.y - arm);
-            displayCtx.lineTo(editKeyboardCursor.x, editKeyboardCursor.y + arm);
-            displayCtx.stroke();
+    }, [editDrawnPoints, editOriginalImageSize]);
+    // 键盘光标画在独立的 overlay canvas 上：拖动笔刷滑块或落笔都只重绘这一层
+    // 轻量矢量，不再把整幅笔迹位图清空重画一遍。
+    React.useEffect(() => {
+        const cursorCtx = cursorCanvasRef.current?.getContext('2d');
+        const cursorCanvas = cursorCanvasRef.current;
+        if (!cursorCtx || !cursorCanvas || !editOriginalImageSize) return;
+        cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
+        // 编辑器关闭再打开时 canvas 重新挂载，依赖里带 editShowMaskEditor
+        // 保证重开后光标（和提示）不会一直空白。
+        if (editKeyboardCursor && editShowMaskEditor) {
+            paintMaskKeyboardCursor(cursorCtx, editKeyboardCursor, editBrushSize[0]);
         }
-    }, [editBrushSize, editDrawnPoints, editKeyboardCursor, editOriginalImageSize]);
+    }, [editBrushSize, editKeyboardCursor, editOriginalImageSize, editShowMaskEditor]);
 
     const getMousePos = (e: React.MouseEvent | React.TouchEvent) => {
         const canvas = canvasRef.current;
@@ -1240,6 +1234,13 @@ export function EditingForm({
                                         onTouchStart={startDrawing}
                                         onTouchMove={drawLine}
                                         onTouchEnd={stopDrawing}
+                                    />
+                                    <canvas
+                                        ref={cursorCanvasRef}
+                                        width={editOriginalImageSize.width}
+                                        height={editOriginalImageSize.height}
+                                        aria-hidden='true'
+                                        className='pointer-events-none absolute top-0 left-0 h-full w-full'
                                     />
                                     <p id='edit-mask-keyboard-hint' className='sr-only'>
                                         {t('edit.maskCanvasHint')}
