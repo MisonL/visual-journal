@@ -6,7 +6,8 @@ import ts from 'typescript';
 
 const repositoryRoot = path.resolve(import.meta.dirname, '..', '..');
 const sourceRoot = path.join(repositoryRoot, 'src');
-const catalogPath = path.join(sourceRoot, 'lib', 'i18n.tsx');
+// 词典住在 i18n-locale.ts（不带 'use client'，服务端也能读），不是 i18n.tsx。
+const catalogPath = path.join(sourceRoot, 'lib', 'i18n-locale.ts');
 const webUiRoots = [path.join(sourceRoot, 'app'), path.join(sourceRoot, 'components')];
 const localeNames = ['zh-CN', 'en-US'] as const;
 const userVisibleAttributeNames = new Set([
@@ -55,7 +56,11 @@ describe('WebUI translation contract', () => {
     });
 
     it('updates browser metadata through localized catalog entries', async () => {
-        const [catalogs, source] = await Promise.all([readCatalogs(), readFile(catalogPath, 'utf8')]);
+        // 词典在 i18n-locale.ts，浏览器元数据的同步逻辑在 i18n.tsx，两处都要看。
+        const [catalogs, source] = await Promise.all([
+            readCatalogs(),
+            readFile(path.join(sourceRoot, 'lib', 'i18n.tsx'), 'utf8')
+        ]);
 
         for (const locale of localeNames) {
             assert.ok(catalogs[locale]['meta.title'], `missing ${locale} metadata title`);

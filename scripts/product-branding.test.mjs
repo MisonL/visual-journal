@@ -43,7 +43,8 @@ describe('product branding', () => {
     });
 
     it('uses the formal product name in access-code guidance and history downloads', () => {
-        const translations = readRepositoryText('src/lib/i18n.tsx');
+// 词典已搬到 i18n-locale.ts（服务端模块），品牌文案跟着词典走。
+        const translations = readRepositoryText('src/lib/i18n-locale.ts');
         const page = readRepositoryText('src/app/page.tsx');
 
         assert.match(translations, /'password\.entryDescription': '请输入访问码以使用图像手记服务。'/);
