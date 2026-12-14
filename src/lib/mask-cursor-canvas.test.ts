@@ -47,9 +47,7 @@ describe('paintMaskKeyboardCursor', () => {
         assert.equal(arcs.length, 2);
         assert.deepEqual(arcs[0].args, [80, 64, 21, 0, Math.PI * 2]); // 外圈 = 刷子 + 1
         assert.deepEqual(arcs[1].args, [80, 64, 20, 0, Math.PI * 2]); // 内圈 = 刷子
-        const styles = ops
-            .filter((entry) => entry.op === 'strokeStyle')
-            .map((entry) => String(entry.args[0]));
+        const styles = ops.filter((entry) => entry.op === 'strokeStyle').map((entry) => String(entry.args[0]));
         assert.match(styles[0], /rgba\(0,0,0/);
         assert.match(styles[1], /rgba\(255,255,255/);
     });
