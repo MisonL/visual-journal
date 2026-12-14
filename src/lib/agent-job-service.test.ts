@@ -191,10 +191,12 @@ describe('orphaned job mapping', () => {
 
     it('serves the result endpoint with a retryable conflict, not a 410', async () => {
         const result = await readJobResult({} as never, record as never);
-        assert.equal(result.type, 'stored_error');
-        if (result.type === 'stored_error') {
-            assert.equal(result.error.error.code, 'job_orphaned');
-            assert.equal(result.error.error.retryable, true);
+        // orphaned 走独立的 orphaned_retry 分支：如果被并进 stored_error，
+        // 路由层的终态转换会把 retryable 改写成 false，客户端就不敢同键重试了。
+        assert.equal(result.type, 'orphaned_retry');
+        if (result.type === 'orphaned_retry') {
+            assert.equal(typeof result.retryAfterSeconds, 'number');
+            assert.ok(result.retryAfterSeconds > 0);
         }
     });
 });

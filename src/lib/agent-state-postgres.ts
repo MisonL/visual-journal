@@ -274,10 +274,21 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         }
     }
 
-    async saveArtifacts(artifacts: AgentArtifactRecord[]): Promise<void> {
+    async saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void> {
+        if (artifacts.length === 0) return;
         const client = await this.pool.connect();
         try {
             await client.query('BEGIN');
+            if (ownerId) {
+                const ownership = await client.query('SELECT lease_owner FROM agent_requests WHERE request_id = $1', [
+                    artifacts[0].requestId
+                ]);
+                const owner: string | null = ownership.rows[0]?.lease_owner ?? null;
+                if (owner && owner !== ownerId) {
+                    await client.query('ROLLBACK');
+                    return;
+                }
+            }
             await this.insertArtifacts(client, artifacts);
             await client.query('COMMIT');
         } catch (error) {

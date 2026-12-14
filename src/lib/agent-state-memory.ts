@@ -207,7 +207,14 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         return refreshed;
     }
 
-    async saveArtifacts(artifacts: AgentArtifactRecord[]): Promise<void> {
+    async saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void> {
+        if (artifacts.length === 0) return;
+        if (ownerId) {
+            const record = [...this.requestsByIdempotencyKey.values()].find(
+                (candidate) => candidate.requestId === artifacts[0].requestId
+            );
+            if (record && record.leaseOwner && record.leaseOwner !== ownerId) return;
+        }
         this.insertArtifacts(artifacts);
     }
 

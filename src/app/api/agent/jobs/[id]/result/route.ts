@@ -1,5 +1,10 @@
 import { assertAgentAuthorized } from '@/lib/agent-auth';
-import { assertReadableJobRecord, readAgentJobState, readJobResult } from '@/lib/agent-job-service';
+import {
+    assertReadableJobRecord,
+    createOrphanedJobErrorBody,
+    readAgentJobState,
+    readJobResult
+} from '@/lib/agent-job-service';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { computeRetryAfterSeconds, createRequestId } from '@/lib/agent-state-store';
 import {
@@ -25,6 +30,17 @@ export async function GET(request: NextRequest, context: RouteContext) {
         const result = await readJobResult(store, record);
         if (result.type === 'response') {
             return NextResponse.json(result.response, { headers: { 'X-Request-Id': requestId } });
+        }
+        if (result.type === 'orphaned_retry') {
+            // 可重试的中断：agentErrorResponse 会带上 retryable:true 与 Retry-After 头。
+            // storedAgentErrorResponse 是给终态错误用的，会把 retryable 改写成 false。
+            throw new AgentApiError({
+                code: 'job_orphaned',
+                message: createOrphanedJobErrorBody(requestId).error.message,
+                status: 409,
+                retryable: true,
+                retryAfterSeconds: result.retryAfterSeconds
+            });
         }
         if (result.type === 'stored_error') {
             return storedAgentErrorResponse(result.error);

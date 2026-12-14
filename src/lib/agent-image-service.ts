@@ -1430,9 +1430,11 @@ export async function deleteAgentExecutionFiles(execution: AgentRequestExecution
 
 export async function saveAgentExecutionArtifacts(
     store: AgentStateStore,
-    execution: AgentRequestExecutionResult
+    execution: AgentRequestExecutionResult,
+    ownerId?: string
 ): Promise<void> {
-    await store.saveArtifacts(execution.artifacts);
+    // 透传租约持有者：被接管的旧执行不能往新执行的请求里混写产物行。
+    await store.saveArtifacts(execution.artifacts, ownerId);
 }
 
 export async function completeAgentExecutionState(

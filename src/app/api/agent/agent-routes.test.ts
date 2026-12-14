@@ -2739,6 +2739,72 @@ describe('Agent route integration', () => {
         assert.equal(expired.status, 410);
         assert.equal((await expired.json()).error.code, 'job_expired');
     });
+    it('returns a retryable conflict for an interrupted job instead of telling the client to restart', async () => {
+        const { getJobResult } = await loadAgentRoutes();
+        const { resetAgentStateStoreForTests, setAgentStateStoreFactoryForTests } =
+            await import('@/lib/agent-state-runtime');
+
+        setAgentStateStoreFactoryForTests(() => ({
+            async init() {},
+            async recoverExpiredRequests() {
+                return 0;
+            },
+            async purgeExpiredRequests() {
+                return 0;
+            },
+            async beginRequest() {
+                throw new Error('not used');
+            },
+            async refreshRequestLease() {
+                return false;
+            },
+            async saveArtifacts() {},
+            async completeRequest() {},
+            async failRequest() {},
+            async releaseRequest() {},
+            async getRequest() {
+                return {
+                    requestId: 'orphaned-job',
+                    idempotencyKey: 'orphaned-key',
+                    requestHash: 'hash',
+                    mode: 'generate',
+                    status: 'orphaned',
+                    requestJson: { prompt: 'orphaned' },
+                    createdAt: '2026-05-12T00:00:00.000Z',
+                    updatedAt: '2026-05-12T00:00:01.000Z',
+                    expiresAt: '2030-05-12T00:00:00.000Z'
+                };
+            },
+            async getRequestByIdempotencyKey() {
+                return undefined;
+            },
+            async getArtifact() {
+                return undefined;
+            },
+            async listArtifactsForRequest() {
+                return [];
+            },
+            async listArtifactFilepaths() {
+                return [];
+            },
+            async deleteArtifact() {
+                return false;
+            }
+        }));
+        await resetAgentStateStoreForTests();
+
+        const response = await getJobResult(new Request('http://localhost/api/agent/jobs/orphaned-job/result'), {
+            params: Promise.resolve({ id: 'orphaned-job' })
+        });
+        // 409 + retryable:true：客户端必须被引导「同键重试」而不是换新键重付上游。
+        // 这条用例守的是路由层——终态转换曾在这里把 retryable 改写成 false。
+        assert.equal(response.status, 409);
+        const body = await response.json();
+        assert.equal(body.error.code, 'job_orphaned');
+        assert.equal(body.error.retryable, true);
+        assert.ok(body.error.retry_after_seconds > 0);
+        assert.equal(response.headers.get('retry-after'), String(body.error.retry_after_seconds));
+    });
 
     it('edits through multipart input and replays the cached response for the same idempotency key', async () => {
         const { editImage } = await loadAgentRoutes();

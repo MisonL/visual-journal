@@ -102,7 +102,11 @@ export type AgentStateStore = {
     purgeExpiredRequests(now?: Date): Promise<number>;
     beginRequest(input: BeginAgentRequestInput): Promise<BeginAgentRequestResult>;
     refreshRequestLease(input: RefreshAgentRequestLeaseInput): Promise<boolean>;
-    saveArtifacts(artifacts: AgentArtifactRecord[]): Promise<void>;
+    /**
+     * 写入产物元数据。传入 ownerId 时先校验当前记录仍归该执行所有：
+     * 租约被接管的旧执行不能再往新执行的请求里混写产物行。
+     */
+    saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void>;
     completeRequest(input: CompleteAgentRequestInput): Promise<void>;
     failRequest(input: FailAgentRequestInput): Promise<void>;
     /**

@@ -369,9 +369,22 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         transaction();
     }
 
-    async saveArtifacts(artifacts: AgentArtifactRecord[]): Promise<void> {
-        const transaction = this.requireDb().transaction(() => this.insertArtifacts(artifacts));
+    async saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void> {
+        if (artifacts.length === 0) return;
+        const db = this.requireDb();
+        const transaction = db.transaction(() => {
+            if (ownerId && !this.leaseStillOurs(db, artifacts[0].requestId, ownerId)) return;
+            this.insertArtifacts(artifacts);
+        });
         transaction();
+    }
+
+    /** 记录仍在且没有别的执行持有租约时返回 true；记录不存在则放行（测试桩/已清理）。 */
+    private leaseStillOurs(db: Database.Database, requestId: string, ownerId: string): boolean {
+        const row = db.prepare('SELECT lease_owner FROM agent_requests WHERE request_id = ?').get(requestId) as
+            { lease_owner?: string | null } | undefined;
+        if (!row) return true;
+        return !row.lease_owner || row.lease_owner === ownerId;
     }
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {

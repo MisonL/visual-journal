@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
         });
         const headers: Record<string, string> = { 'X-Request-Id': requestId };
         try {
-            await saveAgentExecutionArtifacts(store, execution);
+            await saveAgentExecutionArtifacts(store, execution, ownerId);
         } catch (error) {
             appLogger.error('保存 Agent 编辑产物元数据失败。', error);
             const persistenceError = createArtifactPersistenceError();

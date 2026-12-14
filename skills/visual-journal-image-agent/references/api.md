@@ -355,7 +355,7 @@ GET /api/agent/jobs/{id}
 GET /api/agent/jobs/{id}/result
 ```
 
-`/result` 在运行中返回 `request_in_progress` 和 `Retry-After`；成功后返回标准 `AgentImageResponse`；失败时返回结构化 `AgentError`。失败 job 是终态，`error.retryable` 固定为 `false`，但保留原始错误的 `code`、`message`、`upstream_status` 和 `diagnostics` 用于排查。不存在返回 `job_not_found`，过期返回 `job_expired`。
+`/result` 在运行中返回 `request_in_progress` 和 `Retry-After`；成功后返回标准 `AgentImageResponse`；失败时返回结构化 `AgentError`。失败 job 是终态，`error.retryable` 固定为 `false`，但保留原始错误的 `code`、`message`、`upstream_status` 和 `diagnostics` 用于排查。不存在返回 `job_not_found`，过期返回 `job_expired`；执行被中断（进程重启或租约超时）返回 `409 job_orphaned`，`retryable=true` 且带 `Retry-After`：请用同一个 `Idempotency-Key` 重新发起，不要换新键（换键等于再付一次上游费用）。
 
 `GET /api/agent/jobs/{id}` 在 `state=failed` 时，`job.error` 也会返回 `retryable=false`，并携带同样的 `code`、`message`、`upstream_status` 和 `diagnostics` 排障字段；`request_id` 已在 `job.request_id` 中提供。
 
@@ -804,6 +804,7 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 - `artifact_not_found`
 - `job_not_found`
 - `job_expired`
+- `job_orphaned`（执行中断但记录可复用，`409` + `retryable=true` + `Retry-After`；同键重试）
 - `rate_limited`（服务端按来源 IP 的本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
 - `upstream_rate_limited`
 - `upstream_auth_failed`

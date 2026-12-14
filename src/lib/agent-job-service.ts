@@ -100,7 +100,9 @@ export async function readJobResult(store: AgentStateStore, record: AgentRequest
     }
     if (record.status === 'orphaned') {
         // 结果已不存在，但记录可复用：回 409 + retryable，让客户端用同一个键重试。
-        return { type: 'stored_error', error: createOrphanedJobErrorBody(record.requestId) };
+        // 不能走 stored_error 分支：路由层会把终态错误改写为 retryable:false，
+        // 恰好劝退「同键重试」，等于教客户端换键重付一次上游费用。
+        return { type: 'orphaned_retry', retryAfterSeconds: DEFAULT_JOB_RETRY_AFTER_SECONDS };
     }
     return { type: 'running' };
 }
@@ -122,7 +124,10 @@ export function startAgentGenerateJob(options: {
 }
 
 type ResponseReadyResult =
-    { type: 'response'; response: unknown } | { type: 'stored_error'; error: AgentErrorBody } | { type: 'running' };
+    | { type: 'response'; response: unknown }
+    | { type: 'stored_error'; error: AgentErrorBody }
+    | { type: 'orphaned_retry'; retryAfterSeconds: number }
+    | { type: 'running' };
 
 export async function runAgentGenerateJob(options: {
     store: AgentStateStore;
@@ -218,7 +223,7 @@ async function persistAgentJobSuccess(
     ownerId?: string
 ): Promise<void> {
     try {
-        await saveAgentExecutionArtifacts(store, execution);
+        await saveAgentExecutionArtifacts(store, execution, ownerId);
     } catch (error) {
         appLogger.error('保存 Agent job 产物元数据失败。', error);
         await cleanupFailedAgentJob(store, execution, requestId);
