@@ -450,6 +450,47 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(response.status, 429);
     });
 
+    it('still caps guessed codes per token when a direct client spoofs its IP per request', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('protected-image'),
+            sourceFilename: 'image.png',
+            mimeType: 'image/png',
+            accessCode: '12345678',
+            expiresInMinutes: null
+        });
+
+        // 直连部署（VJ_TRUSTED_PROXY_HOPS 默认 1 但没有真实反代）：每次请求带
+        // 不同的伪造 X-Forwarded-For，来源桶（10 次）永远打不满。token 全局桶
+        // 必须在第 100 次失败后兜底，否则在线猜码没有上限。
+        const spoofAttempt = (attempt: number) =>
+            getShareContent(
+                new Request(`http://localhost/api/shares/${record.token}/content`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        'x-forwarded-for': `203.0.113.${Math.floor(attempt / 256)}.${attempt % 256}`
+                    },
+                    body: JSON.stringify({ accessCode: 'bad-code' })
+                }),
+                params(record.token)
+            );
+
+        const midway = await spoofAttempt(50);
+        assert.equal(midway.status, 401);
+
+        let sawLimit = false;
+        for (let attempt = 1; attempt <= 101; attempt += 1) {
+            const response = await spoofAttempt(attempt);
+            if (response.status === 429) {
+                sawLimit = true;
+                assert.ok(attempt >= 100, `token bucket should only trip at 100 failures, tripped at ${attempt}`);
+                break;
+            }
+        }
+        assert.ok(sawLimit, 'spoofed requests must still hit the per-token cap');
+    });
+
     it('clears stale access failures when a token is retried after the window', async () => {
         await withTempCwd();
         const record = await createImageShare({

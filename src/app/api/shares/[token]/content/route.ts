@@ -13,6 +13,10 @@ import { Readable } from 'node:stream';
 const MAX_ACCESS_FAILURES = 10;
 const ACCESS_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_TRACKED_ACCESS_FAILURE_TOKENS = 1000;
+// token 全局桶：直连部署（无反代写 X-Forwarded-For）下客户端可以每请求换一个伪造 IP，
+// token|来源 桶拦不住；用 10 倍宽的全局上限兜底，同时把「锁死所有访问者」的
+// DoS 门槛从 10 次抬高到 100 次。
+const MAX_ACCESS_FAILURES_PER_TOKEN = 100;
 
 type AccessFailureState = {
     count: number;
@@ -21,6 +25,7 @@ type AccessFailureState = {
 };
 
 const accessFailures = new Map<string, AccessFailureState>();
+const tokenAccessFailures = new Map<string, AccessFailureState>();
 
 function jsonError(code: string, message: string, status: number) {
     return NextResponse.json({ error: message, code }, { status });
@@ -29,37 +34,58 @@ function jsonError(code: string, message: string, status: number) {
 /**
  * 失败计数按「分享 + 来源」分桶。
  *
- * 只按 token 计数的话，任何人试错 10 次就能让合法访问者被锁在门外 15 分钟。
+ * 只按 token 计数的话，任何人试错 10 次就能让合法访问者被锁在门外 15 分钟；
+ * 但只按来源计数的话，无反代部署下客户端可以伪造 X-Forwarded-For 每请求换桶。
+ * 所以两个桶都记：来源桶拦爆破，token 全局桶（宽 10 倍）兜底伪造。
  */
 function accessFailureKey(request: Request, token: string): string {
     return `${token}|${resolveClientKey(request.headers, readTrustedProxyHops())}`;
 }
 
-function isAccessBlocked(token: string, now: number): boolean {
+function isAccessBlocked(failureKey: string, token: string, now: number): boolean {
     pruneExpiredAccessFailures(now);
-    const state = accessFailures.get(token);
-    if (!state) return false;
-    if (state.blockedUntil && state.blockedUntil > now) return true;
-    if (state.blockedUntil && state.blockedUntil <= now) accessFailures.delete(token);
+    const clientState = accessFailures.get(failureKey);
+    if (clientState) {
+        if (clientState.blockedUntil && clientState.blockedUntil > now) return true;
+        if (clientState.blockedUntil && clientState.blockedUntil <= now) accessFailures.delete(failureKey);
+    }
+    const tokenState = tokenAccessFailures.get(token);
+    if (tokenState) {
+        if (tokenState.blockedUntil && tokenState.blockedUntil > now) return true;
+        if (tokenState.blockedUntil && tokenState.blockedUntil <= now) tokenAccessFailures.delete(token);
+    }
     return false;
 }
 
-function recordAccessFailure(token: string, now: number) {
-    pruneExpiredAccessFailures(now);
-    const current = accessFailures.get(token);
+function bumpFailureBucket(
+    bucket: Map<string, AccessFailureState>,
+    key: string,
+    now: number,
+    maxFailures: number,
+    evictOldest?: () => void
+) {
+    const current = bucket.get(key);
     const state =
         current && now - current.firstFailedAt <= ACCESS_FAILURE_WINDOW_MS ? current : { count: 0, firstFailedAt: now };
     state.count += 1;
-    if (state.count >= MAX_ACCESS_FAILURES) {
+    if (state.count >= maxFailures) {
         state.blockedUntil = now + ACCESS_FAILURE_WINDOW_MS;
     }
-    accessFailures.delete(token);
-    accessFailures.set(token, state);
-    trimAccessFailures();
+    bucket.delete(key);
+    bucket.set(key, state);
+    evictOldest?.();
 }
 
-function clearAccessFailure(token: string) {
-    accessFailures.delete(token);
+function recordAccessFailure(failureKey: string, token: string, now: number) {
+    pruneExpiredAccessFailures(now);
+    bumpFailureBucket(accessFailures, failureKey, now, MAX_ACCESS_FAILURES, trimAccessFailures);
+    bumpFailureBucket(tokenAccessFailures, token, now, MAX_ACCESS_FAILURES_PER_TOKEN);
+}
+
+function clearAccessFailure(failureKey: string) {
+    // 只清来源桶：token 全局桶如果也清，直连部署下攻击者可以「99 次失败后
+    // 用正确码成功一次」重置计数——正确码不外泄时这条路径不存在，保留累积更稳。
+    accessFailures.delete(failureKey);
 }
 
 function mimeExtension(mimeType: string): string {
@@ -90,11 +116,13 @@ function contentDispositionFilename(record: {
 }
 
 function pruneExpiredAccessFailures(now: number) {
-    for (const [token, state] of accessFailures) {
-        const blocked = Boolean(state.blockedUntil && state.blockedUntil > now);
-        const withinWindow = now - state.firstFailedAt <= ACCESS_FAILURE_WINDOW_MS;
-        if (!blocked && !withinWindow) {
-            accessFailures.delete(token);
+    for (const bucket of [accessFailures, tokenAccessFailures]) {
+        for (const [key, state] of bucket) {
+            const blocked = Boolean(state.blockedUntil && state.blockedUntil > now);
+            const withinWindow = now - state.firstFailedAt <= ACCESS_FAILURE_WINDOW_MS;
+            if (!blocked && !withinWindow) {
+                bucket.delete(key);
+            }
         }
     }
 }
@@ -138,7 +166,7 @@ async function serveShareContent(
 
     const now = Date.now();
     const failureKey = accessFailureKey(request, token);
-    if (isAccessBlocked(failureKey, now)) {
+    if (isAccessBlocked(failureKey, token, now)) {
         return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
     }
 
@@ -148,7 +176,7 @@ async function serveShareContent(
 
     const accessCode = options.publicOnly ? undefined : await readAccessCode(request);
     if (!verifyImageShareAccess(record, accessCode)) {
-        recordAccessFailure(failureKey, now);
+        recordAccessFailure(failureKey, token, now);
         return jsonError('share_access_denied', '访问码无效。', 401);
     }
     clearAccessFailure(failureKey);
