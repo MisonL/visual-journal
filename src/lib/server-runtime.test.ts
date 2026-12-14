@@ -241,3 +241,34 @@ describe('readPositiveIntegerEnv', () => {
         );
     });
 });
+
+describe('access token secret binding', () => {
+    it('refuses tokens issued under a different APP_TOKEN_SECRET', () => {
+        // 密码猜测可以离线转成 token 的老实现已经移除：签名密钥不再是密码。
+        // 这条断言保证换 secret 后旧 token 全部失效（比如怀疑泄露时轮换）。
+        const issuedAtMs = Date.parse('2026-05-14T08:00:00.000Z');
+        const original = process.env.APP_TOKEN_SECRET;
+        try {
+            process.env.APP_TOKEN_SECRET = 'secret-one';
+            const token = createAccessToken(ACCESS_CODE_FIXTURE, issuedAtMs);
+            assert.equal(verifyAccessToken(token, ACCESS_CODE_FIXTURE, issuedAtMs), true);
+
+            process.env.APP_TOKEN_SECRET = 'secret-two';
+            assert.equal(verifyAccessToken(token, ACCESS_CODE_FIXTURE, issuedAtMs), false);
+            const reissued = createAccessToken(ACCESS_CODE_FIXTURE, issuedAtMs);
+            assert.notEqual(reissued, token);
+            assert.equal(verifyAccessToken(reissued, ACCESS_CODE_FIXTURE, issuedAtMs), true);
+        } finally {
+            if (original === undefined) delete process.env.APP_TOKEN_SECRET;
+            else process.env.APP_TOKEN_SECRET = original;
+        }
+    });
+
+    it('keeps tokens bound to the password they were issued for', () => {
+        // 密码哈希仍在消息里：改密码（不改 secret）后旧 token 立即失效。
+        const issuedAtMs = Date.parse('2026-05-14T08:00:00.000Z');
+        const token = createAccessToken(ACCESS_CODE_FIXTURE, issuedAtMs);
+        assert.equal(verifyAccessToken(token, ACCESS_CODE_FIXTURE, issuedAtMs), true);
+        assert.equal(verifyAccessToken(token, DIFFERENT_ACCESS_CODE_FIXTURE, issuedAtMs), false);
+    });
+});

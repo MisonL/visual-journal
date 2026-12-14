@@ -196,6 +196,28 @@ it('counts failed access-code attempts so the delete endpoint cannot be used to 
     assert.equal(statuses[11], 429);
 });
 
+it('still caps guessed codes when a direct client spoofs its IP per request', async () => {
+    process.env.APP_PASSWORD = 'correct-code';
+    resetAuthAttemptLimitForTests();
+    // 直连部署下客户端可以每请求换一个伪造 X-Forwarded-For：来源桶（10 次）
+    // 永远打不满。全局兜底桶（10 倍 = 100 次/15 分钟）必须在第 100 次失败后拦下。
+    let sawLimit = false;
+    for (let attempt = 0; attempt < 105; attempt += 1) {
+        const response = await POST(
+            jsonRequest(
+                { filenames: [validFilename], passwordHash: 'deadbeef' },
+                { 'x-forwarded-for': `198.51.100.${Math.floor(attempt / 250)}.${attempt % 250}` }
+            )
+        );
+        if (response.status === 429) {
+            sawLimit = true;
+            assert.ok(attempt >= 99, `global bucket should only trip at 100 failures, tripped at ${attempt + 1}`);
+            break;
+        }
+    }
+    assert.ok(sawLimit, 'spoofed requests must still hit the global bucket');
+});
+
 it('rejects an oversized filenames batch', async () => {
     const many = Array.from({ length: 200 }, (_, index) => `17815679990${index}-aaaaaaaaaaaaaaaa-0.png`);
 
