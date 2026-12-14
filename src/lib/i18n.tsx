@@ -63,7 +63,19 @@ function emitLocale(nextLocale: Locale): void {
 }
 
 function syncLocaleFromStorage(): void {
-    emitLocale(readInitialLocale());
+    // storage 被清空时回落默认语言会让「cookie=en-US 但 storage 被浏览器驱逐」
+    // 的用户每次刷新都从英文闪回中文；此时应保留当前（来自 cookie 的）语言。
+    if (typeof window === 'undefined') return;
+    const stored = window.localStorage.getItem(localeStorageKey);
+    if (isLocale(stored)) emitLocale(stored);
+}
+
+/** 把语言偏好落进 cookie，挂载收敛和手动切换共用同一段属性。 */
+function writeLocaleCookie(locale: Locale): void {
+    // Secure 的判断跟访问 cookie（server-runtime.ts 的 isHttpsRequest）保持同一约定：
+    // HTTPS 下带上，局域网 http 部署不带，否则浏览器会拒收。
+    const securePart = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${LOCALE_COOKIE_NAME}=${locale}; path=/; max-age=${localeCookieMaxAgeSeconds}; SameSite=Lax${securePart}`;
 }
 
 export function I18nProvider({
@@ -137,15 +149,20 @@ export function I18nProvider({
     React.useEffect(() => {
         // 服务端按 cookie 渲染了 initialLocale，但模块级 currentLocale 还是默认值，
         // 不先对齐会多一次「先闪回中文再切英文」的重渲染。
-        // localStorage 仍是真相源：用户在这里切换比 cookie 更新，读它覆盖即可。
         emitLocale(initialLocale);
-        queueMicrotask(syncLocaleFromStorage);
+        queueMicrotask(() => {
+            syncLocaleFromStorage();
+            // 收敛：storage 与 cookie 最终都落在实际生效的语言上。只读不写的话，
+            // 「cookie=en-US 而 storage 被清」的用户每次刷新都会闪一次并且永不收敛。
+            const finalLocale = getLocaleSnapshot();
+            window.localStorage.setItem(localeStorageKey, finalLocale);
+            writeLocaleCookie(finalLocale);
+        });
     }, [initialLocale]);
 
     const setLocale = React.useCallback((nextLocale: Locale) => {
         window.localStorage.setItem(localeStorageKey, nextLocale);
-        // 同一份偏好同时落 cookie：服务端读不到 localStorage，没有它首屏永远是中文。
-        document.cookie = `${LOCALE_COOKIE_NAME}=${nextLocale}; path=/; max-age=${localeCookieMaxAgeSeconds}; SameSite=Lax`;
+        writeLocaleCookie(nextLocale);
         emitLocale(nextLocale);
     }, []);
 
