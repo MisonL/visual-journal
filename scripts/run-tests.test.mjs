@@ -129,10 +129,10 @@ describe('test runner arguments', () => {
 });
 
 describe('test runner timeout override', () => {
-    it('scales the default concurrency with the machine and honours an override', () => {
-        assert.equal(resolveTestConcurrency({}, 16), 2);
-        assert.equal(resolveTestConcurrency({}, 4), DEFAULT_TEST_CONCURRENCY);
-        assert.equal(resolveTestConcurrency({}, 1), DEFAULT_TEST_CONCURRENCY);
+    it('keeps the default concurrency fixed and honours an override', () => {
+        // 计时敏感用例不允许按 CPU 数自动放宽（见 run-tests.mjs 注释）。
+        assert.equal(resolveTestConcurrency({}), DEFAULT_TEST_CONCURRENCY);
+        assert.equal(resolveTestConcurrency({}, 64), DEFAULT_TEST_CONCURRENCY);
         assert.equal(resolveTestConcurrency({ VJ_TEST_CONCURRENCY: '3' }, 16), 3);
         assert.throws(() => resolveTestConcurrency({ VJ_TEST_CONCURRENCY: '0' }, 16), /VJ_TEST_CONCURRENCY/);
         assert.throws(() => resolveTestConcurrency({ VJ_TEST_CONCURRENCY: 'many' }, 16), /VJ_TEST_CONCURRENCY/);

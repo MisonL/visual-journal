@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -106,7 +105,7 @@ export function resolveTestTimeoutMs(environment = process.env) {
  * 重跑即绿），2026-12-14 收紧到 2：计时敏感用例只有在不与其他文件抢 CPU
  * 时才能保证时序断言；需要更快的本地循环用 VJ_TEST_CONCURRENCY 调回。
  */
-export function resolveTestConcurrency(environment = process.env, cpuCount = os.cpus().length) {
+export function resolveTestConcurrency(environment = process.env) {
     const raw = environment.VJ_TEST_CONCURRENCY;
     if (raw !== undefined && String(raw).trim() !== '') {
         const parsed = Number(String(raw).trim());
@@ -115,7 +114,9 @@ export function resolveTestConcurrency(environment = process.env, cpuCount = os.
         }
         return parsed;
     }
-    return Math.max(DEFAULT_TEST_CONCURRENCY, Math.min(2, Math.floor(cpuCount / 2) || DEFAULT_TEST_CONCURRENCY));
+    // 计时敏感用例只在低并发下稳定（见上方注释），机器再大也不自动放宽；
+    // cpuCount 参数保留在签名里是为了兼容既有测试桩。
+    return DEFAULT_TEST_CONCURRENCY;
 }
 
 export function buildTestArguments(

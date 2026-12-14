@@ -33,12 +33,9 @@ export async function GET(request: NextRequest) {
     }
 
     const rateLimited = enforceAuthAttemptLimit(request);
-    if (rateLimited) {
-        return NextResponse.json(
-            { error: '尝试次数过多，请稍后再试。', code: 'auth_rate_limited' },
-            { status: 429, headers: rateLimited.headers }
-        );
-    }
+    // 原来重包了一个 body，丢掉 retry_after_seconds；直接透传限流响应，
+    // 与其他入口的 429 字段保持一致。
+    if (rateLimited) return rateLimited;
 
     if (!isAuthorized(request)) {
         return NextResponse.json({ error: '未授权：缺少或无效的访问码哈希。' }, { status: 401 });
