@@ -28,6 +28,8 @@ export const MAX_DELETE_BATCH_SIZE = 100;
 export async function POST(request: NextRequest) {
     // 删除不可恢复：任何其它站点的页面都不许触发，即使当前没设访问码。
     // 未设访问码时本机端口对任意网页开放，跨站简单请求不触发预检。
+    // 跨站守卫比 /api/images 更严（那边只在未配置密码时拦）：删除不可恢复，
+    // 从严不误伤合法自建页面——本仓库自带页面全部同源调用。
     if (isCrossSiteRequest(request)) {
         appLogger.warn('拒绝跨站来源的图片删除请求。');
         return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
