@@ -114,8 +114,7 @@ export function resolveTestConcurrency(environment = process.env) {
         }
         return parsed;
     }
-    // 计时敏感用例只在低并发下稳定（见上方注释），机器再大也不自动放宽；
-    // cpuCount 参数保留在签名里是为了兼容既有测试桩。
+    // 计时敏感用例只在低并发下稳定（见上方注释），机器再大也不自动放宽。
     return DEFAULT_TEST_CONCURRENCY;
 }
 
