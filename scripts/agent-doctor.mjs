@@ -741,20 +741,6 @@ function readPositiveInteger(value, name) {
     return parsed;
 }
 
-function normalizeBaseUrl(value) {
-    const normalized = String(value || '')
-        .trim()
-        .replace(/\/+$/, '');
-    const parsed = new URL(normalized);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error('base URL must use http or https.');
-    }
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-        throw new Error('base URL must not include credentials, query parameters, or fragments.');
-    }
-    return normalized;
-}
-
 function safePathname(url) {
     try {
         return new URL(url).pathname;
