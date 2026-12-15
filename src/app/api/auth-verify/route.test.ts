@@ -125,6 +125,47 @@ describe('POST /api/auth-verify', () => {
         assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 429);
     });
 
+    it('clears the global fallback bucket on a successful login', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '2';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+        const { createHash } = await import('node:crypto');
+        const correct = createHash('sha256').update(PAGE_PASSWORD_FIXTURE).digest('hex');
+
+        // 全局桶容量 = max × 10 = 20。先用 12 个伪造来源各失败一次（来源桶各 1，
+        // 全局 12），登录一次成功后全局桶应清空；之后再有 12 次伪造失败仍不该被封
+        //（不清空的话 12 + 12 = 24 > 20 会提前触发 429）。
+        for (let index = 0; index < 12; index += 1) {
+            assert.equal(
+                (await POST(verifyRequest({ passwordHash: '5'.repeat(64) }, `203.0.113.${index}`))).status,
+                401
+            );
+        }
+        assert.equal((await POST(verifyRequest({ passwordHash: correct }, '203.0.113.250'))).status, 200);
+        for (let index = 0; index < 12; index += 1) {
+            assert.equal(
+                (await POST(verifyRequest({ passwordHash: '5'.repeat(64) }, `198.51.100.${index}`))).status,
+                401
+            );
+        }
+    });
+
+    it('does not reuse old failures after the limiter is disabled and re-enabled', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '2';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+
+        assert.equal((await POST(verifyRequest({ passwordHash: '6'.repeat(64) }))).status, 401);
+        assert.equal((await POST(verifyRequest({ passwordHash: '6'.repeat(64) }))).status, 401);
+        assert.equal((await POST(verifyRequest({ passwordHash: '6'.repeat(64) }))).status, 429);
+
+        // 关闭期间应丢弃旧窗口：重新打开后不能沿用关闭前的失败计数。
+        process.env.VJ_AUTH_ATTEMPT_MAX = '0';
+        assert.equal((await POST(verifyRequest({ passwordHash: '6'.repeat(64) }))).status, 401);
+        process.env.VJ_AUTH_ATTEMPT_MAX = '2';
+        assert.equal((await POST(verifyRequest({ passwordHash: '6'.repeat(64) }))).status, 401);
+    });
+
     it('turns the limiter off when the limit is zero', async () => {
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
         process.env.VJ_AUTH_ATTEMPT_MAX = '0';

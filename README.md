@@ -87,6 +87,7 @@ Windows、macOS 和 Linux 也可分别使用 `start-windows.bat`、`start-macos.
 | 上游代理           | `OPENAI_UPSTREAM_PROXY_URL`、`OPENAI_CHANNEL_N_PROXY_URL`        | 仅代理服务端到图片上游的 HTTP(S) 请求。                                                                           |
 | 主机 TUN/fake DNS  | `OPENAI_TUN_MODE`、`OPENAI_ALLOW_SYNTHETIC_DNS_IPS`              | 默认关闭；TUN 主机可使用 `OPENAI_TUN_MODE=synthetic-dns`，仅放行明确受限的合成 DNS 地址。                         |
 | 页面访问码         | `APP_PASSWORD`                                                   | 设置后，页面生图和受保护图片需要访问码。公网部署建议开启。                                                        |
+| 会话签名密钥       | `APP_TOKEN_SECRET`                                               | 访问 token 的 HMAC 密钥；缺省为每进程随机（重启后需重新输入访问码）。多实例部署必须显式设置为同一随机值。        |
 | Agent 鉴权         | `AGENT_API_TOKEN`                                                | 设置后，`/api/agent/*` 需要 Bearer 令牌。                                                                         |
 | Agent 客户端 token | `GPT_IMAGE_AGENT_TOKEN`                                          | Skill 独立脚本使用的本机 token 别名；DSH 插件优先读取 `AGENT_API_TOKEN`，未设置时回退此变量。                     |
 | Agent 状态         | `AGENT_STATE_BACKEND`                                            | 支持 `memory`、`sqlite` 和 `postgres`；Compose 默认使用 SQLite。                                                  |

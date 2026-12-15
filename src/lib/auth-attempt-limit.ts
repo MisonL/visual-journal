@@ -66,6 +66,13 @@ function getGlobalAttemptWindow(env: Record<string, string | undefined>) {
     return cachedGlobalWindow;
 }
 
+function resetCachedWindows(): void {
+    cachedWindow = null;
+    cachedSignature = '';
+    cachedGlobalWindow = null;
+    cachedGlobalSignature = '';
+}
+
 function clientKeyOf(request: NextRequest, env: Record<string, string | undefined>): string {
     return `login:${resolveClientKey(request.headers, readTrustedProxyHops(env))}`;
 }
@@ -75,7 +82,11 @@ export function enforceAuthAttemptLimit(
     request: NextRequest,
     env: Record<string, string | undefined> = process.env
 ): NextResponse | null {
-    if (readAuthAttemptConfig(env).max === 0) return null;
+    if (readAuthAttemptConfig(env).max === 0) {
+        // 关闭期间把旧窗口丢掉：重新打开时不能复用关闭前的失败计数。
+        resetCachedWindows();
+        return null;
+    }
     const window = getAuthAttemptWindow(env);
     if (!window) return null;
     // 全局桶先查：伪造来源的攻击者在来源桶之外由它兜底。
@@ -100,22 +111,28 @@ export function enforceAuthAttemptLimit(
 /** 记一次失败尝试；成功路径不调用它。 */
 export function recordAuthFailure(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
     // 关闭时不计数，避免白白攒窗口数据；以后打开也不会被历史失败立刻锁住。
-    if (readAuthAttemptConfig(env).max === 0) return;
+    if (readAuthAttemptConfig(env).max === 0) {
+        resetCachedWindows();
+        return;
+    }
     getAuthAttemptWindow(env)?.consume(clientKeyOf(request, env));
-    // 全局桶只在失败时累加；成功路径不清它——否则「99 次失败后用正确码成功
-    // 一次」就能重置计数（正确码不外泄时这条路不存在，保留累积更稳）。
     getGlobalAttemptWindow(env)?.consume(GLOBAL_BUCKET_KEY);
 }
 
-/** 登录成功后清掉该来源的失败计数。 */
+/**
+ * 登录成功后清掉该来源和全局兜底桶的失败计数。
+ *
+ * 成功本身就证明请求方知道正确访问码（能成功的攻击者已经不需要猜），
+ * 所以成功清零不会给爆破开后门；反之不清零，正常用户的累积失败（改码后
+ * 缓存的旧 hash 还在重试等）迟早把所有人一起锁 15 分钟。
+ */
 export function clearAuthAttempts(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
-    getAuthAttemptWindow(env)?.clear(clientKeyOf(request, env));
+    const window = getAuthAttemptWindow(env);
+    window?.clear(clientKeyOf(request, env));
+    getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
 }
 
 /** 测试用：丢弃缓存的窗口实例。 */
 export function resetAuthAttemptLimitForTests(): void {
-    cachedWindow = null;
-    cachedSignature = '';
-    cachedGlobalWindow = null;
-    cachedGlobalSignature = '';
+    resetCachedWindows();
 }
