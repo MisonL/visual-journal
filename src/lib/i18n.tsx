@@ -28,12 +28,6 @@ const I18nContext = React.createContext<I18nContextValue | null>(null);
 let currentLocale: Locale = defaultLocale;
 const localeSubscribers = new Set<() => void>();
 
-function readInitialLocale(): Locale {
-    if (typeof window === 'undefined') return defaultLocale;
-    const stored = window.localStorage.getItem(localeStorageKey);
-    return isLocale(stored) ? stored : defaultLocale;
-}
-
 function subscribeToLocaleChanges(onStoreChange: () => void): () => void {
     if (typeof window === 'undefined') return () => {};
 
