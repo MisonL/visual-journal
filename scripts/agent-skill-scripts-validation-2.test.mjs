@@ -1,51 +1,27 @@
 import {
-    AGENT_ENDPOINTS,
     enrichFailureWithAgentDiagnostics,
     parseRetryAfterValue,
-    readCapabilitiesImageTransportTimeoutMs,
-    resolveAgentToken,
-    resolveSameOriginUrl,
     validateAgentEditRequestAgainstCapabilities,
     validateAgentGenerateRequestAgainstCapabilities,
-    SERVER_AGENT_ENDPOINTS,
     FIXTURE_IMAGE_BASE64,
     agentGenerateCapabilities,
     repoRoot,
     skillRoot,
-    skillScriptsRoot,
     localUpstreamProbeTimeoutMs,
     runSkillScript,
-    buildIsolatedSkillScriptEnv,
     listTextFiles,
     runSkillScriptAsync,
-    createDeferred,
-    waitWithTimeout,
     withServer,
     readRequestText,
-    escapeRegExp,
     serverOrigin,
     fakePngBuffer,
-    fakePngBase64,
-    validPngBuffer
+    fakePngBase64
 } from './agent-skill-test-helpers.mjs';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import {
-    cpSync,
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readFileSync,
-    readdirSync,
-    rmSync,
-    statSync,
-    writeFileSync
-} from 'node:fs';
-import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 describe('Agent skill script argument validation (2/4)', () => {
     it('lists declared models with JSON output and the configured Agent token', async () => {
@@ -2865,5 +2841,4 @@ describe('Agent skill script argument validation (2/4)', () => {
             }
         );
     });
-
 });
