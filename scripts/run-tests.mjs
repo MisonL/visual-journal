@@ -20,6 +20,10 @@ export function buildTestEnvironment(baseEnvironment = process.env) {
     // 限流对一个进程内跑几十上百个请求的测试没有意义，而且会掩盖真正的失败。
     // 默认放到很高；限流自己的测试用环境变量把额度压回来。
     environment.VJ_RATE_LIMIT_MAX = environment.VJ_RATE_LIMIT_MAX ?? '1000000';
+    // 上游「任务已受理」的默认重试等待是 5 秒，路由级测试走真实链路无法注入
+    // sleep；压到 50ms，重试语义（次数、幂等键复用）的断言不受影响。
+    environment.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS =
+        environment.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS ?? '50';
     delete environment.VJ_RATE_LIMIT_DISABLED;
     delete environment.OPENAI_ALLOW_SYNTHETIC_DNS_IPS;
     return environment;

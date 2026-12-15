@@ -19,6 +19,15 @@ export type { AcceptedImageTaskDetails } from './accepted-image-task';
 
 const DEFAULT_ACCEPTED_IMAGE_TASK_MAX_ATTEMPTS = 3;
 const DEFAULT_ACCEPTED_IMAGE_TASK_RETRY_DELAY_MS = 5_000;
+
+/** 测试场景用环境变量压低默认等待（路由级测试无法注入 sleep）；部署不设置时保持 5 秒。 */
+function readDefaultAcceptedImageTaskRetryDelayMs(env: Record<string, string | undefined> = process.env): number {
+    const raw = env.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS?.trim();
+    if (!raw) return DEFAULT_ACCEPTED_IMAGE_TASK_RETRY_DELAY_MS;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_ACCEPTED_IMAGE_TASK_RETRY_DELAY_MS;
+    return Math.min(parsed, MAX_ACCEPTED_IMAGE_TASK_RETRY_DELAY_MS);
+}
 const MAX_ACCEPTED_IMAGE_TASK_RETRY_DELAY_MS = 15_000;
 const MAX_ACCEPTED_IMAGE_TASK_RETRY_AFTER_SECONDS = 300;
 // Some upstreams round each output edge independently. Allow only the small
@@ -155,7 +164,7 @@ export async function resolveAcceptedImageTaskResponse<T extends OpenAI.Images.I
 
         const retryDelayMs = readAcceptedImageTaskRetryDelayMs(
             response?.headers.get('retry-after'),
-            options.retryDelayMs ?? DEFAULT_ACCEPTED_IMAGE_TASK_RETRY_DELAY_MS
+            options.retryDelayMs ?? readDefaultAcceptedImageTaskRetryDelayMs()
         );
         const error = new AcceptedImageTaskResponseError({
             ...acceptedTask,
