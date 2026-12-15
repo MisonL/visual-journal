@@ -37,6 +37,27 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const thumbnailDir = path.join(outputDir, '.thumbnails');
     const thumbnailPath = path.join(thumbnailDir, `${filename}.webp`);
 
+    const THUMBNAIL_GENERATION_CONCURRENCY = 2;
+    let activeThumbnailGenerations = 0;
+    const thumbnailGenerationWaiters: Array<() => void> = [];
+
+    /**
+     * 串行化 sharp 编码：历史列表首屏会同时请求几十张缩略图，2 vCPU 容器上
+     * 不加闸的话 sharp 会全部并行、挤占生成接口的 CPU。超出闸的请求排队。
+     */
+    async function withThumbnailGenerationSlot<T>(operation: () => Promise<T>): Promise<T> {
+        if (activeThumbnailGenerations >= THUMBNAIL_GENERATION_CONCURRENCY) {
+            await new Promise<void>((resolve) => thumbnailGenerationWaiters.push(resolve));
+        }
+        activeThumbnailGenerations += 1;
+        try {
+            return await operation();
+        } finally {
+            activeThumbnailGenerations -= 1;
+            thumbnailGenerationWaiters.shift()?.();
+        }
+    }
+
     try {
         const sourceStat = await fs.stat(sourcePath);
         if (!sourceStat.isFile()) {
@@ -55,15 +76,17 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             // 先写临时文件再改名：并发请求之间不会读到写了一半的缩略图。
             const tempPath = `${thumbnailPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
             try {
-                await sharp(sourcePath)
-                    .resize({
-                        width: THUMBNAIL_MAX_EDGE,
-                        height: THUMBNAIL_MAX_EDGE,
-                        fit: 'inside',
-                        withoutEnlargement: true
-                    })
-                    .webp({ quality: 82 })
-                    .toFile(tempPath);
+                await withThumbnailGenerationSlot(async () => {
+                    await sharp(sourcePath)
+                        .resize({
+                            width: THUMBNAIL_MAX_EDGE,
+                            height: THUMBNAIL_MAX_EDGE,
+                            fit: 'inside',
+                            withoutEnlargement: true
+                        })
+                        .webp({ quality: 82 })
+                        .toFile(tempPath);
+                });
                 await fs.rename(tempPath, thumbnailPath);
             } catch (error) {
                 await fs.rm(tempPath, { force: true }).catch(() => {});

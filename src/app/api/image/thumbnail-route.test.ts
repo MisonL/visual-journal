@@ -102,6 +102,20 @@ describe('GET /api/image/[filename]/thumbnail', () => {
         assert.equal(second.status, 304);
     });
 
+    it('serves every image when many thumbnails are requested concurrently', async () => {
+        // 并发闸（同时最多 2 个 sharp 编码）：8 张图并发请求，全部要拿到合法
+        // webp——闸的释放逻辑如果写错（排队后不唤醒），这组请求会挂死超时。
+        const names = ['t1.png', 't2.png', 't3.png', 't4.png', 't5.png', 't6.png', 't7.png', 't8.png'];
+        for (const name of names) await writeLargeImage(name);
+
+        const responses = await Promise.all(names.map((name) => callRoute(name)));
+        for (const response of responses) {
+            assert.equal(response.status, 200);
+            const metadata = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+            assert.equal(metadata.format, 'webp');
+        }
+    });
+
     it('answers 404 for a missing image and 400 for a bad filename', async () => {
         const missing = await callRoute('1700000000003-abcdef0123456789-0.png');
         assert.equal(missing.status, 404);
