@@ -263,7 +263,7 @@ async function purgeOrphanedShareFiles(
         candidates.map(async (entry) => {
             const safePath = assertShareContentPathAllowed(entry.name);
             if (graceMs > 0) {
-                const stat = await fs.stat(safePath).catch(() => undefined);
+                const stat = await fs.stat(/* turbopackIgnore: true */ safePath).catch(() => undefined);
                 if (!stat) return;
                 if (nowMs - stat.mtimeMs < graceMs) return;
             }
