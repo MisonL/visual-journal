@@ -244,7 +244,7 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 
 `npm run start`（standalone）默认只监听 `127.0.0.1`。要让局域网访问，显式设 `HOSTNAME=0.0.0.0`，此时必须同时设置 `APP_PASSWORD`，否则启动直接失败——和容器入口的策略保持一致。
 
-测试并发度按 CPU 数自动缩放（取一半核心数，夹在 2 到 4 之间），lint 与格式检查使用磁盘缓存。需要复现旧行为或排查时序相关问题时用 `VJ_TEST_CONCURRENCY` 固定并发度（会被清空缓存后的第一次运行放大，属正常）：
+测试并发度固定为 2（计时敏感用例要求低并发，机器再大也不自动放宽），lint 与格式检查使用磁盘缓存。想加快本地反馈用 `VJ_TEST_CONCURRENCY` 提高并发度（计时敏感用例在并发 4 下已知会抖动，风险自担）：
 
 ```bash
 VJ_TEST_CONCURRENCY=2 npm test
