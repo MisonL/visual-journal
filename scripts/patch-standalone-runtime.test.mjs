@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
-import { patchStandaloneRuntime, validateStandaloneSharpRuntime } from './patch-standalone-runtime.mjs';
+import {
+  patchStandaloneRuntime,
+  removeStandaloneTestSources,
+  validateStandaloneSharpRuntime
+} from './patch-standalone-runtime.mjs';
 
 const tempDirectories = [];
 const originalConsoleInfo = console.info;
@@ -19,6 +23,30 @@ after(() => {
   for (const directory of tempDirectories) {
     rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
   }
+});
+
+describe('removeStandaloneTestSources', () => {
+  it('删除 standalone 里的测试源码并清掉空目录，非测试文件保留', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'standalone-cleanup-'));
+    tempDirectories.push(root);
+    const sourceDir = join(root, '.next/standalone/src/lib');
+    mkdirSync(join(sourceDir, 'nested'), { recursive: true });
+    writeFileSync(join(sourceDir, 'channel-router.test.ts'), 'test');
+    writeFileSync(join(sourceDir, 'route.test.tsx'), 'test');
+    writeFileSync(join(sourceDir, 'nested/runtime.test.mjs'), 'test');
+    writeFileSync(join(sourceDir, 'nested/keep.test.js.bak'), 'not a test');
+    writeFileSync(join(sourceDir, 'real-implementation.ts'), 'code');
+
+    await removeStandaloneTestSources(root);
+
+    assert.equal(existsSync(join(sourceDir, 'channel-router.test.ts')), false);
+    assert.equal(existsSync(join(sourceDir, 'route.test.tsx')), false);
+    assert.equal(existsSync(join(sourceDir, 'nested/runtime.test.mjs')), false);
+    // 只剩 keep.test.js.bak 与 real-implementation.ts，nested 目录不能被整树删掉。
+    assert.equal(existsSync(join(sourceDir, 'nested/keep.test.js.bak')), true);
+    assert.equal(existsSync(join(sourceDir, 'real-implementation.ts')), true);
+    assert.equal(existsSync(sourceDir), true);
+  });
 });
 
 describe('standalone runtime patch', () => {

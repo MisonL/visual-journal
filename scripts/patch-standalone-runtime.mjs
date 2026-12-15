@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { copyFile, cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,6 +158,42 @@ export async function validateStandaloneSharpRuntime(rootDir = process.cwd()) {
   }
 }
 
+/**
+ * 把 standalone 里 tracing 进来的测试源码删掉。
+ *
+ * 动态 fs 调用（清理扫描、产物目录探测）会让 Turbopack 把整个 src 追踪进
+ * standalone——其中 93 个测试文件约 1.4MB，运行时永远不会被 require；
+ * outputFileTracingExcludes 对 Turbopack 构建不生效（实测 16.5.1 仍全量输出），
+ * 所以在产物层删。只删 *.test.* 文件，非测试源码保留原状。
+ */
+export async function removeStandaloneTestSources(rootDir = process.cwd()) {
+  const sourceDir = path.join(rootDir, '.next', 'standalone', 'src');
+  let removed = 0;
+  const walk = async (dir) => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(child);
+        const rest = await readdir(child).catch(() => []);
+        if (rest.length === 0) await rmdir(child).catch(() => undefined);
+        continue;
+      }
+      if (/\.test\.(?:ts|tsx|mjs|js)$/.test(entry.name)) {
+        await rm(child, { force: true });
+        removed += 1;
+      }
+    }
+  };
+  await walk(sourceDir);
+  console.info(`standalone 测试源码清理完成：删除 ${removed} 个文件。`);
+}
+
 export async function patchStandaloneRuntime(rootDir = process.cwd()) {
   const sourceDir = path.join(rootDir, 'node_modules', 'next', 'dist', 'compiled', 'next-server');
   const targetDir = path.join(
@@ -182,6 +218,7 @@ export async function patchStandaloneRuntime(rootDir = process.cwd()) {
   }
   await copySharpRuntime(rootDir);
   await validateStandaloneSharpRuntime(rootDir);
+  await removeStandaloneTestSources(rootDir);
   console.info('standalone runtime 文件补齐完成。');
 }
 
