@@ -193,22 +193,17 @@ describe('page state regressions', () => {
     it('cleans stale local request API overrides that only persisted a base URL', async () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
-        assert.match(
-            source,
-            /function normalizeStoredApiSettings\(settings: Partial<ApiSettings>\): StoredApiSettingsReadResult/
-        );
-        assert.match(
-            source,
-            /if \(!apiKey && baseUrl\) \{\s*return \{ settings: emptyApiSettings, shouldPersist: false, shouldRemove: true \};\s*\}/
-        );
+        // 规范化逻辑已抽到 src/lib/workbench-preferences.ts（有独立单测覆盖）；
+        // 这里只断言页面的调用与回写路径保持原状。
+        assert.match(source, /from '@\/lib\/workbench-preferences';/);
         assert.match(source, /const storedApiSettings = readStoredApiSettings\(\);/);
         assert.match(
             source,
-            /if \(storedApiSettings\.shouldRemove\) \{\s*window\.localStorage\.removeItem\(apiSettingsLocalStorageKey\);\s*\}/
+            /if \(storedApiSettings\.shouldRemove\) \{\s*window\.localStorage\.removeItem\(API_SETTINGS_LOCAL_STORAGE_KEY\);\s*\}/
         );
         assert.match(
             source,
-            /else if \(storedApiSettings\.shouldPersist\) \{\s*window\.localStorage\.setItem\(apiSettingsLocalStorageKey, JSON\.stringify\(storedApiSettings\.settings\)\);\s*\}/
+            /else if \(storedApiSettings\.shouldPersist\) \{\s*window\.localStorage\.setItem\(API_SETTINGS_LOCAL_STORAGE_KEY, JSON\.stringify\(storedApiSettings\.settings\)\);\s*\}/
         );
     });
 

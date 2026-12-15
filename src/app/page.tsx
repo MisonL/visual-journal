@@ -150,6 +150,17 @@ import {
     readWebuiImageRetentionFilenames,
     type WebuiImageRetentionAction
 } from '@/lib/webui-image-retention-client';
+import {
+    API_SETTINGS_LOCAL_STORAGE_KEY,
+    readLocalStorageValue,
+    EMPTY_API_SETTINGS,
+    INSPIRATIONS_LOCAL_STORAGE_KEY,
+    normalizeStoredApiSettings,
+    readStoredApiSettings,
+    readStoredDeletePreference,
+    readStoredInspirations,
+    type InspirationStorageItem
+} from '@/lib/workbench-preferences';
 import { createZipBlob } from '@/lib/zip-export';
 import { Activity, AlertTriangle, ArrowUp, Loader2, Lock, Pause, PenLine, Settings2, X } from 'lucide-react';
 import dynamic from 'next/dynamic';
@@ -166,11 +177,8 @@ type MobileDrawerPointerStart = {
     y: number;
 };
 
-const apiSettingsLocalStorageKey = 'openaiImageApiSettings';
-const inspirationsLocalStorageKey = 'openaiImageInspirations';
 const resultFeedbackSyncQueueLocalStorageKey = 'openaiImageResultFeedbackSyncQueue';
 const resultFeedbackDeleteQueueLocalStorageKey = 'openaiImageResultFeedbackDeleteQueue';
-const emptyApiSettings: ApiSettings = { apiKey: '', baseUrl: '' };
 const sseEventDelimiterPattern = /\r?\n\r?\n/;
 const feedbackApiTargetBatchSize = 20;
 const resultFeedbackSyncQueueMaxItems = 100;
@@ -258,11 +266,6 @@ function createClientRequestId(): string {
     return `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function readLocalStorageValue(key: string): string | null {
-    if (typeof window === 'undefined') return null;
-    return window.localStorage.getItem(key);
-}
-
 function readLegacyLocalStorageHistory(): HistoryMetadata[] | null {
     const storedHistory = readLocalStorageValue('openaiImageHistory');
     if (!storedHistory) return null;
@@ -299,78 +302,6 @@ async function readStoredHistory(): Promise<HistoryMetadata[]> {
         return migrated;
     }
     return stored;
-}
-
-function normalizeStoredApiSettings(settings: Partial<ApiSettings>): StoredApiSettingsReadResult {
-    const apiKey = typeof settings.apiKey === 'string' ? settings.apiKey.trim() : '';
-    const baseUrl = typeof settings.baseUrl === 'string' ? settings.baseUrl.trim() : '';
-    if (!apiKey && !baseUrl) {
-        return { settings: emptyApiSettings, shouldPersist: false, shouldRemove: true };
-    }
-    if (!apiKey && baseUrl) {
-        return { settings: emptyApiSettings, shouldPersist: false, shouldRemove: true };
-    }
-    const normalizedSettings: ApiSettings = { apiKey, baseUrl };
-    return {
-        settings: normalizedSettings,
-        shouldPersist: normalizedSettings.apiKey !== settings.apiKey || normalizedSettings.baseUrl !== settings.baseUrl,
-        shouldRemove: false
-    };
-}
-
-function readStoredApiSettings(): StoredApiSettingsReadResult {
-    const storedApiSettings = readLocalStorageValue(apiSettingsLocalStorageKey);
-    if (!storedApiSettings) {
-        return { settings: emptyApiSettings, shouldPersist: false, shouldRemove: false };
-    }
-    try {
-        const parsedSettings = JSON.parse(storedApiSettings) as Partial<ApiSettings>;
-        return normalizeStoredApiSettings(parsedSettings);
-    } catch (error) {
-        console.error('从 localStorage 加载 API 设置失败：', error);
-        window.localStorage.removeItem(apiSettingsLocalStorageKey);
-        return { settings: emptyApiSettings, shouldPersist: false, shouldRemove: false };
-    }
-}
-
-type StoredInspirationsReadResult = {
-    items: InspirationItem[];
-    shouldPersist: boolean;
-    shouldRemove: boolean;
-};
-
-function readStoredInspirations(): StoredInspirationsReadResult {
-    const storedInspirations = readLocalStorageValue(inspirationsLocalStorageKey);
-    if (!storedInspirations) {
-        return { items: [], shouldPersist: false, shouldRemove: false };
-    }
-    try {
-        const parsedInspirations: unknown = JSON.parse(storedInspirations);
-        if (!Array.isArray(parsedInspirations)) {
-            return { items: [], shouldPersist: false, shouldRemove: true };
-        }
-        const validInspirations = parsedInspirations.filter(
-            (item): item is InspirationItem =>
-                item !== null &&
-                typeof item === 'object' &&
-                typeof (item as InspirationItem).id === 'number' &&
-                typeof (item as InspirationItem).prompt === 'string' &&
-                typeof (item as InspirationItem).createdAt === 'number'
-        );
-        const migratedInspirations = validInspirations.filter((item) => !(item.id < 0 && item.createdAt === 0));
-        return {
-            items: migratedInspirations,
-            shouldPersist: migratedInspirations.length !== parsedInspirations.length,
-            shouldRemove: false
-        };
-    } catch (error) {
-        console.error('加载或解析灵感相册失败：', error);
-        return { items: [], shouldPersist: false, shouldRemove: true };
-    }
-}
-
-function readStoredDeletePreference(): boolean {
-    return readLocalStorageValue('imageGenSkipDeleteConfirm') === 'true';
 }
 
 /**
@@ -775,7 +706,7 @@ export default function HomePage() {
     const blobUrlCacheRef = React.useRef<Map<string, string>>(new Map());
     const [isPasswordDialogOpen, setIsPasswordDialogOpen] = React.useState(false);
     const [isApiSettingsDialogOpen, setIsApiSettingsDialogOpen] = React.useState(false);
-    const [apiSettings, setApiSettings] = React.useState<ApiSettings>(emptyApiSettings);
+    const [apiSettings, setApiSettings] = React.useState<ApiSettings>(EMPTY_API_SETTINGS);
     const [runtimeCapabilities, setRuntimeCapabilities] = React.useState<RuntimeCapabilities | null>(null);
     const [modelOptions, setModelOptions] = React.useState<string[]>([...DEFAULT_MODEL_OPTIONS]);
     const modelProbeKeysRef = React.useRef<Set<string>>(new Set());
@@ -1607,9 +1538,9 @@ export default function HomePage() {
             const storedInspirations = readStoredInspirations();
             setInspirations(storedInspirations.items);
             if (storedInspirations.shouldRemove) {
-                window.localStorage.removeItem(inspirationsLocalStorageKey);
+                window.localStorage.removeItem(INSPIRATIONS_LOCAL_STORAGE_KEY);
             } else if (storedInspirations.shouldPersist) {
-                window.localStorage.setItem(inspirationsLocalStorageKey, JSON.stringify(storedInspirations.items));
+                window.localStorage.setItem(INSPIRATIONS_LOCAL_STORAGE_KEY, JSON.stringify(storedInspirations.items));
             }
             hasLoadedStoredHistoryRef.current = true;
         })();
@@ -1740,9 +1671,9 @@ export default function HomePage() {
             const storedApiSettings = readStoredApiSettings();
             setApiSettings(storedApiSettings.settings);
             if (storedApiSettings.shouldRemove) {
-                window.localStorage.removeItem(apiSettingsLocalStorageKey);
+                window.localStorage.removeItem(API_SETTINGS_LOCAL_STORAGE_KEY);
             } else if (storedApiSettings.shouldPersist) {
-                window.localStorage.setItem(apiSettingsLocalStorageKey, JSON.stringify(storedApiSettings.settings));
+                window.localStorage.setItem(API_SETTINGS_LOCAL_STORAGE_KEY, JSON.stringify(storedApiSettings.settings));
             }
         });
     }, [createErrorNotice, t, verifyEntryPasswordHash]);
@@ -2037,7 +1968,7 @@ export default function HomePage() {
     React.useEffect(() => {
         if (!hasLoadedStoredHistoryRef.current) return;
         try {
-            localStorage.setItem(inspirationsLocalStorageKey, JSON.stringify(inspirations));
+            localStorage.setItem(INSPIRATIONS_LOCAL_STORAGE_KEY, JSON.stringify(inspirations));
         } catch (e) {
             console.error('保存灵感相册到 localStorage 失败：', e);
         }
@@ -2176,9 +2107,9 @@ export default function HomePage() {
         }
         setApiSettings(settings);
         if (settings.apiKey || settings.baseUrl) {
-            localStorage.setItem(apiSettingsLocalStorageKey, JSON.stringify(settings));
+            localStorage.setItem(API_SETTINGS_LOCAL_STORAGE_KEY, JSON.stringify(settings));
         } else {
-            localStorage.removeItem(apiSettingsLocalStorageKey);
+            localStorage.removeItem(API_SETTINGS_LOCAL_STORAGE_KEY);
         }
     };
 
