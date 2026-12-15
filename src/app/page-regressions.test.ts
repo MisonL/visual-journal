@@ -195,7 +195,7 @@ describe('page state regressions', () => {
 
         // 规范化逻辑已抽到 src/lib/workbench-preferences.ts（有独立单测覆盖）；
         // 这里只断言页面的调用与回写路径保持原状。
-        assert.match(source, /from '@\/lib\/workbench-preferences';/);
+        assert.match(source, /import \{[^}]*readStoredApiSettings[^}]*\} from '@\/lib\/workbench-preferences';/);
         assert.match(source, /const storedApiSettings = readStoredApiSettings\(\);/);
         assert.match(
             source,

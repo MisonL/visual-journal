@@ -12,12 +12,10 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useI18n } from '@/lib/i18n';
+import type { ApiSettings } from '@/lib/workbench-preferences';
 import * as React from 'react';
 
-export type ApiSettings = {
-    apiKey: string;
-    baseUrl: string;
-};
+export type { ApiSettings };
 
 type ApiSettingsDialogProps = {
     isOpen: boolean;

@@ -4,15 +4,19 @@
  * 从 page.tsx 抽出：这些纯函数不依赖 React，抽出来之后可以用真实的
  * localStorage 语义做单元测试，而不必在 5000 行的页面组件里改源码断言。
  */
-import type { ApiSettings } from '@/components/api-settings-dialog';
+export type ApiSettings = {
+    apiKey: string;
+    baseUrl: string;
+};
 
 export const API_SETTINGS_LOCAL_STORAGE_KEY = 'openaiImageApiSettings';
 export const INSPIRATIONS_LOCAL_STORAGE_KEY = 'openaiImageInspirations';
 
-export const EMPTY_API_SETTINGS: ApiSettings = { apiKey: '', baseUrl: '' };
+// 冻结：这是模块级共享对象，任何调用方原地修改都会污染所有「空设置」读取结果。
+export const EMPTY_API_SETTINGS: Readonly<ApiSettings> = Object.freeze({ apiKey: '', baseUrl: '' });
 
 export type StoredApiSettingsReadResult = {
-    settings: ApiSettings;
+    settings: Readonly<ApiSettings>;
     shouldPersist: boolean;
     shouldRemove: boolean;
 };

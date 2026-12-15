@@ -1,8 +1,10 @@
 import {
     API_SETTINGS_LOCAL_STORAGE_KEY,
     EMPTY_API_SETTINGS,
+    INSPIRATIONS_LOCAL_STORAGE_KEY,
     normalizeStoredApiSettings,
     readStoredApiSettings,
+    readStoredDeletePreference,
     readStoredInspirations
 } from './workbench-preferences';
 import { Window } from 'happy-dom';
@@ -64,8 +66,20 @@ describe('readStoredApiSettings', () => {
         const result = readStoredApiSettings();
         assert.deepEqual(result.settings, EMPTY_API_SETTINGS);
         assert.equal(result.shouldRemove, true);
-        // 移除是调用方的职责（page.tsx 的保存路径里做），读取函数不越权写 storage。
+        // 移除是调用方的职责（page.tsx 的初始化加载 effect 里做），读取函数不越权写 storage。
         assert.notEqual(window.localStorage.getItem(API_SETTINGS_LOCAL_STORAGE_KEY), null);
+    });
+
+    it('returns clean stored settings without asking for a rewrite', () => {
+        installFakeWindow();
+        window.localStorage.setItem(
+            API_SETTINGS_LOCAL_STORAGE_KEY,
+            JSON.stringify({ apiKey: 'sk-clean', baseUrl: 'https://api.example.test/v1' })
+        );
+        const result = readStoredApiSettings();
+        assert.deepEqual(result.settings, { apiKey: 'sk-clean', baseUrl: 'https://api.example.test/v1' });
+        assert.equal(result.shouldPersist, false);
+        assert.equal(result.shouldRemove, false);
     });
 
     it('drops an unparseable payload and reports defaults', () => {
@@ -74,6 +88,36 @@ describe('readStoredApiSettings', () => {
         const result = readStoredApiSettings();
         assert.deepEqual(result.settings, EMPTY_API_SETTINGS);
         assert.equal(window.localStorage.getItem(API_SETTINGS_LOCAL_STORAGE_KEY), null);
+    });
+});
+
+describe('readStoredInspirations error paths', () => {
+    it('marks a non-array payload for removal', () => {
+        installFakeWindow();
+        window.localStorage.setItem(INSPIRATIONS_LOCAL_STORAGE_KEY, JSON.stringify({ not: 'an array' }));
+        const result = readStoredInspirations();
+        assert.deepEqual(result.items, []);
+        assert.equal(result.shouldRemove, true);
+        assert.equal(result.shouldPersist, false);
+    });
+
+    it('marks an unparseable payload for removal', () => {
+        installFakeWindow();
+        window.localStorage.setItem(INSPIRATIONS_LOCAL_STORAGE_KEY, '{broken');
+        const result = readStoredInspirations();
+        assert.deepEqual(result.items, []);
+        assert.equal(result.shouldRemove, true);
+    });
+});
+
+describe('readStoredDeletePreference', () => {
+    it('reads the skip-confirmation flag only when it is exactly "true"', () => {
+        installFakeWindow();
+        assert.equal(readStoredDeletePreference(), false);
+        window.localStorage.setItem('imageGenSkipDeleteConfirm', '1');
+        assert.equal(readStoredDeletePreference(), false);
+        window.localStorage.setItem('imageGenSkipDeleteConfirm', 'true');
+        assert.equal(readStoredDeletePreference(), true);
     });
 });
 

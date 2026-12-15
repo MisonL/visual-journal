@@ -155,11 +155,9 @@ import {
     readLocalStorageValue,
     EMPTY_API_SETTINGS,
     INSPIRATIONS_LOCAL_STORAGE_KEY,
-    normalizeStoredApiSettings,
     readStoredApiSettings,
     readStoredDeletePreference,
-    readStoredInspirations,
-    type InspirationStorageItem
+    readStoredInspirations
 } from '@/lib/workbench-preferences';
 import { createZipBlob } from '@/lib/zip-export';
 import { Activity, AlertTriangle, ArrowUp, Loader2, Lock, Pause, PenLine, Settings2, X } from 'lucide-react';
@@ -208,12 +206,6 @@ type FeedbackSyncPayload = HistoryFeedbackSyncPayload;
 type FeedbackSyncScheduleOptions = {
     pruneQueuedTargets?: boolean;
 };
-type StoredApiSettingsReadResult = {
-    settings: ApiSettings;
-    shouldPersist: boolean;
-    shouldRemove: boolean;
-};
-
 function createFeedbackRequestSignal(signal: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), resultFeedbackRequestTimeoutMs);
