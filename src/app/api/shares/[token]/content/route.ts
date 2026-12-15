@@ -1,3 +1,4 @@
+import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { readTrustedProxyHops, resolveClientKey } from '@/lib/request-rate-limit';
 import {
     isImageShareExpired,
@@ -135,11 +136,16 @@ function trimAccessFailures() {
     }
 }
 
-async function readAccessCode(request: Request): Promise<string | undefined> {
+type AccessCodeReadResult = { accessCode?: string; tooLarge?: boolean };
+
+async function readAccessCode(request: Request): Promise<AccessCodeReadResult> {
     const contentType = request.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return undefined;
-    const body = (await request.json().catch(() => ({}))) as { accessCode?: unknown };
-    return typeof body.accessCode === 'string' ? body.accessCode : undefined;
+    if (!contentType.includes('application/json')) return {};
+    // 访问码 body 只有几十字节；无上限解析会让未鉴权的 POST 成为内存入口。
+    const body = await readBoundedJsonBody(request, 4096);
+    if (!body.ok) return body.reason === 'too_large' ? { tooLarge: true } : {};
+    const parsed = (body.value ?? {}) as { accessCode?: unknown };
+    return { accessCode: typeof parsed.accessCode === 'string' ? parsed.accessCode : undefined };
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
@@ -174,7 +180,11 @@ async function serveShareContent(
         return jsonError('share_access_code_required', '该分享需要访问码。', 401);
     }
 
-    const accessCode = options.publicOnly ? undefined : await readAccessCode(request);
+    const accessCodeResult = options.publicOnly ? {} : await readAccessCode(request);
+    if (accessCodeResult.tooLarge) {
+        return jsonError('request_too_large', '请求正文过大。', 413);
+    }
+    const accessCode = accessCodeResult.accessCode;
     if (!verifyImageShareAccess(record, accessCode)) {
         recordAccessFailure(failureKey, token, now);
         return jsonError('share_access_denied', '访问码无效。', 401);

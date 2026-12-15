@@ -5,7 +5,8 @@ const translationKeyByErrorCode: Record<string, string> = {
     share_expired: 'share.expired',
     share_access_code_required: 'share.accessCodeRequired',
     share_access_denied: 'share.accessCodeInvalid',
-    share_rate_limited: 'share.accessCodeRateLimited'
+    share_rate_limited: 'share.accessCodeRateLimited',
+    request_too_large: 'share.requestTooLarge'
 };
 
 export function resolveShareApiErrorMessage(value: unknown, t: Translate, fallbackKey: string): string {

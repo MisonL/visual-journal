@@ -218,6 +218,19 @@ it('still caps guessed codes when a direct client spoofs its IP per request', as
     assert.ok(sawLimit, 'spoofed requests must still hit the global bucket');
 });
 
+it('rejects a null JSON body with 400 instead of throwing', async () => {
+    // null 是合法 JSON：旧代码在配置访问码时会在 .passwordHash 上抛 TypeError（500）。
+    process.env.APP_PASSWORD = 'correct-code';
+    const response = await POST(
+        new NextRequest('http://localhost/api/image-delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: 'null'
+        })
+    );
+    assert.equal(response.status, 400);
+});
+
 it('rejects an oversized filenames batch', async () => {
     const many = Array.from({ length: 200 }, (_, index) => `17815679990${index}-aaaaaaaaaaaaaaaa-0.png`);
 
@@ -231,6 +244,31 @@ it('rejects an oversized filenames batch', async () => {
 it('rejects a request body that exceeds the JSON budget', async () => {
     const response = await POST(jsonRequest({ filenames: [validFilename] }, { 'content-length': '10485760' }));
 
+    assert.equal(response.status, 413);
+});
+
+it('rejects a chunked request body that exceeds the JSON budget', async () => {
+    // 没有 Content-Length 的流式请求不能绕过上限（旧的头检查放行，2MB 会进解析）。
+    // 删除接口的上限是 1MB：构造 6×256KB（约 1.5MB）的流。
+    const chunk = new Uint8Array(256 * 1024).fill(97);
+    const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+            controller.enqueue(chunk);
+            controller.enqueue(chunk);
+            controller.enqueue(chunk);
+            controller.enqueue(chunk);
+            controller.enqueue(chunk);
+            controller.enqueue(chunk);
+            controller.close();
+        }
+    });
+    const request = new NextRequest('http://localhost/api/image-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stream,
+        duplex: 'half'
+    } as never);
+    const response = await POST(request);
     assert.equal(response.status, 413);
 });
 

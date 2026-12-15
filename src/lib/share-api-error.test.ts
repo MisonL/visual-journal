@@ -26,6 +26,14 @@ describe('resolveShareApiErrorMessage', () => {
             ),
             'translated:share.accessCodeRateLimited'
         );
+        assert.equal(
+            resolveShareApiErrorMessage(
+                { code: 'request_too_large', error: '请求正文过大。' },
+                t,
+                'share.unlockFailed'
+            ),
+            'translated:share.requestTooLarge'
+        );
     });
 
     it('uses the localized fallback for malformed and unknown API errors', () => {

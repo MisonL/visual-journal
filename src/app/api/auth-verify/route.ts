@@ -1,6 +1,6 @@
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
+import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
-import { isOversizedJsonRequest } from '@/lib/same-origin-guard';
 import { buildAccessCookie, verifyPasswordHash } from '@/lib/server-runtime';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -20,14 +20,15 @@ export async function POST(request: NextRequest) {
 
     // 合法 body 只有 {passwordHash: <64 hex>}，约 80 字节；这里是无鉴权端点，
     // 不设上限的话前 10 次尝试的任意大 body 都会真的被解析进内存。
-    if (isOversizedJsonRequest(request, 4096)) {
-        return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+    const parsedBody = await readBoundedJsonBody(request, 4096);
+    if (!parsedBody.ok) {
+        if (parsedBody.reason === 'too_large') {
+            return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+        }
+        return NextResponse.json({ authenticated: false, error: 'Invalid request body.' }, { status: 400 });
     }
-
-    let requestBody: AuthVerifyRequestBody;
-    try {
-        requestBody = (await request.json()) as AuthVerifyRequestBody;
-    } catch {
+    const requestBody = parsedBody.value as AuthVerifyRequestBody;
+    if (requestBody === null || typeof requestBody !== 'object' || Array.isArray(requestBody)) {
         return NextResponse.json({ authenticated: false, error: 'Invalid request body.' }, { status: 400 });
     }
 

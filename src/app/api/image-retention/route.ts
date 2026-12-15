@@ -1,8 +1,9 @@
 import { appLogger } from '@/lib/app-logger';
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
+import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { isGeneratedImageFilename } from '@/lib/image-request-utils';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
-import { isCrossSiteRequest, isOversizedJsonRequest } from '@/lib/same-origin-guard';
+import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyAccessToken, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLocks } from '@/lib/webui-image-retention-lock';
 import { getWebuiImageRetentionStore, type WebuiImageRetentionAction } from '@/lib/webui-image-retention-store';
@@ -43,13 +44,17 @@ export async function POST(request: NextRequest) {
         appLogger.warn('拒绝跨站来源的图片保留标记请求。');
         return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
     }
-    if (isOversizedJsonRequest(request)) {
+    const parsedBody = await readBoundedJsonBody(request);
+    if (!parsedBody.ok && parsedBody.reason === 'too_large') {
         return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+    }
+    if (!parsedBody.ok) {
+        return NextResponse.json({ error: '保留请求无效。' }, { status: 400 });
     }
 
     let body: RetentionRequestBody;
     try {
-        body = readRetentionRequest(await request.json());
+        body = readRetentionRequest(parsedBody.value);
     } catch (error) {
         const message = error instanceof Error ? error.message : '保留请求无效。';
         return NextResponse.json({ error: message }, { status: 400 });

@@ -31,6 +31,24 @@ function verifyRequest(body: unknown, clientIp = '198.51.100.10'): NextRequest {
     });
 }
 
+describe('POST /api/auth-verify request budget', () => {
+    it('rejects a JSON body larger than the endpoint budget before parsing it', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        const response = await POST(
+            new NextRequest('http://localhost/api/auth-verify', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-forwarded-for': '198.51.100.20',
+                    'content-length': '2097152'
+                },
+                body: JSON.stringify({ passwordHash: 'x'.repeat(2000) })
+            })
+        );
+        assert.equal(response.status, 413);
+    });
+});
+
 describe('POST /api/auth-verify', () => {
     it('treats blank APP_PASSWORD as disabled', async () => {
         process.env.APP_PASSWORD = '   ';
@@ -39,6 +57,18 @@ describe('POST /api/auth-verify', () => {
 
         assert.equal(response.status, 200);
         assert.deepEqual(result, { authenticated: true, passwordRequired: false });
+    });
+
+    it('rejects a null JSON body with 400 instead of throwing', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        const response = await POST(
+            new NextRequest('http://localhost/api/auth-verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.30' },
+                body: 'null'
+            })
+        );
+        assert.equal(response.status, 400);
     });
 
     it('returns a page access code error code for invalid access-code hashes', async () => {

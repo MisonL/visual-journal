@@ -1,7 +1,8 @@
 import { appLogger } from '@/lib/app-logger';
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
+import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { isGeneratedImageFilename, isValidImageFilename } from '@/lib/image-request-utils';
-import { isCrossSiteRequest, isOversizedJsonRequest } from '@/lib/same-origin-guard';
+import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLock } from '@/lib/webui-image-retention-lock';
 import { getWebuiImageRetentionStore } from '@/lib/webui-image-retention-store';
@@ -34,36 +35,39 @@ export async function POST(request: NextRequest) {
         appLogger.warn('拒绝跨站来源的图片删除请求。');
         return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
     }
-    if (isOversizedJsonRequest(request)) {
-        return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+    const parsedBody = await readBoundedJsonBody(request);
+    if (!parsedBody.ok) {
+        if (parsedBody.reason === 'too_large') {
+            return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
+        }
+        appLogger.error('解析 /api/image-delete 请求正文失败。');
+        return NextResponse.json({ error: '请求正文无效：必须是 JSON。' }, { status: 400 });
+    }
+    const requestBody = parsedBody.value as DeleteRequestBody;
+    // null 是合法 JSON：不校验对象形状的话下面的 .passwordHash / 解构会抛 TypeError，
+    // 在配置了访问码的部署里由 400 退化成未捕获 500。
+    if (requestBody === null || typeof requestBody !== 'object' || Array.isArray(requestBody)) {
+        return NextResponse.json({ error: '请求正文无效：必须是 JSON 对象。' }, { status: 400 });
     }
 
-    let requestBody: DeleteRequestBody;
-    try {
-        requestBody = await request.json();
+    const appPassword = process.env.APP_PASSWORD?.trim();
+    if (appPassword) {
+        // 访问码是共享口令、只有一层 SHA-256：所有校验入口都要计失败次数，
+        // 否则换个接口就能无限次试码。
+        const rateLimited = enforceAuthAttemptLimit(request);
+        if (rateLimited) return rateLimited;
+        const clientPasswordHash = requestBody.passwordHash;
 
-        const appPassword = process.env.APP_PASSWORD?.trim();
-        if (appPassword) {
-            // 访问码是共享口令、只有一层 SHA-256：所有校验入口都要计失败次数，
-            // 否则换个接口就能无限次试码。
-            const rateLimited = enforceAuthAttemptLimit(request);
-            if (rateLimited) return rateLimited;
-            const clientPasswordHash = requestBody.passwordHash;
-
-            if (!clientPasswordHash) {
-                appLogger.error('删除操作缺少访问码哈希。');
-                return NextResponse.json({ error: '未授权：缺少访问码哈希。' }, { status: 401 });
-            }
-            if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
-                recordAuthFailure(request);
-                appLogger.error('删除操作的访问码哈希无效。');
-                return NextResponse.json({ error: '未授权：访问码无效。' }, { status: 401 });
-            }
-            clearAuthAttempts(request);
+        if (!clientPasswordHash) {
+            appLogger.error('删除操作缺少访问码哈希。');
+            return NextResponse.json({ error: '未授权：缺少访问码哈希。' }, { status: 401 });
         }
-    } catch (e) {
-        appLogger.error('解析 /api/image-delete 请求正文失败：', e);
-        return NextResponse.json({ error: '请求正文无效：必须是 JSON。' }, { status: 400 });
+        if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
+            recordAuthFailure(request);
+            appLogger.error('删除操作的访问码哈希无效。');
+            return NextResponse.json({ error: '未授权：访问码无效。' }, { status: 401 });
+        }
+        clearAuthAttempts(request);
     }
 
     const { filenames } = requestBody;
