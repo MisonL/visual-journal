@@ -643,7 +643,7 @@ export function EditingForm({
         displayCtx.globalAlpha = 0.5;
         displayCtx.drawImage(feedbackCanvas, 0, 0, displayCanvas.width, displayCanvas.height);
         displayCtx.restore();
-    }, [editDrawnPoints, editOriginalImageSize]);
+    }, [editDrawnPoints, editOriginalImageSize, editShowMaskEditor]);
     // 键盘光标画在独立的 overlay canvas 上：拖动笔刷滑块或落笔都只重绘这一层
     // 轻量矢量，不再把整幅笔迹位图清空重画一遍。
     React.useEffect(() => {
