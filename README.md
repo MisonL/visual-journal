@@ -221,7 +221,7 @@ node skills/visual-journal-image-agent/scripts/generate-image.mjs \
 | `npm run env:summary`                | 安全汇总环境变量来源，不输出密钥值。                 |
 | `npm run agent:doctor`               | 执行非计费 Agent 分层诊断。                          |
 | `npm test`                           | 运行单元测试和契约测试。                             |
-| `npm run lint`                       | 检查 `src/` 代码。                                   |
+| `npm run lint`                       | 检查 `src/` 与 `scripts/` 代码。                     |
 | `npm run format:check`               | 检查 TypeScript 和 TSX 格式。                        |
 | `npm run build`                      | 执行生产构建。                                       |
 | `npm run verify`                     | 运行提交前完整基线。                                 |

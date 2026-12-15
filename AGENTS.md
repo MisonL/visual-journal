@@ -11,7 +11,7 @@
 ```bash
 npm test                              # 全部单元与契约测试
 npm test -- src/lib/image-service.test.ts  # 定向测试
-npm run lint                          # ESLint 检查 src/
+npm run lint                          # ESLint 检查 src/ 与 scripts/
 npm run format:check                  # Prettier 检查
 npm run build                         # 生产构建
 npm run verify                        # 提交前完整基线
