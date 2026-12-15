@@ -127,8 +127,13 @@ export function recordAuthFailure(request: NextRequest, env: Record<string, stri
  * 缓存的旧 hash 还在重试等）迟早把所有人一起锁 15 分钟。
  */
 export function clearAuthAttempts(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
-    const window = getAuthAttemptWindow(env);
-    window?.clear(clientKeyOf(request, env));
+    // 与 enforce/record 同样的关闭语义：max=0 时丢弃缓存窗口，而不是
+    // 构造一个 max=0 的实例再去 clear。
+    if (readAuthAttemptConfig(env).max === 0) {
+        resetCachedWindows();
+        return;
+    }
+    getAuthAttemptWindow(env)?.clear(clientKeyOf(request, env));
     getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
 }
 
