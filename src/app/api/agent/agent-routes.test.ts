@@ -3614,12 +3614,12 @@ describe('Agent route integration', () => {
 
     it('rejects an oversized edit body before parsing the multipart form', async () => {
         const { editImage } = await loadAgentRoutes();
-        process.env.AGENT_API_TOKEN = 'size-token';
+        process.env.AGENT_API_TOKEN = 'size-token-0123456789';
         const response = await editImage(
             new Request('http://localhost/api/agent/images/edit', {
                 method: 'POST',
                 headers: {
-                    authorization: 'Bearer size-token',
+                    authorization: 'Bearer size-token-0123456789',
                     'content-type': 'multipart/form-data; boundary=x',
                     'content-length': String(200 * 1024 * 1024)
                 }
@@ -3627,7 +3627,7 @@ describe('Agent route integration', () => {
         );
         assert.equal(response.status, 413);
         const body = await response.json();
-        assert.equal(body.error.code, 'validation_error');
+        assert.equal(body.error.code, 'request_too_large');
     });
 
     it('applies the shared creation quota to artifact shares', async () => {

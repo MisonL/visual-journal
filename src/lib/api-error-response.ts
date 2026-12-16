@@ -11,6 +11,7 @@ import { NextResponse } from 'next/server';
 
 export type AgentErrorCode =
     | 'validation_error'
+    | 'request_too_large'
     | 'unauthorized'
     | 'configuration_error'
     | 'idempotency_key_required'
@@ -112,6 +113,7 @@ export function redactErrorText(text: string): string {
 
 export function statusForAgentErrorCode(code: AgentErrorCode, upstreamStatus?: number): number {
     if (code === 'validation_error') return 422;
+    if (code === 'request_too_large') return 413;
     if (code === 'unauthorized') return 401;
     if (code === 'idempotency_key_required') return 400;
     if (code === 'idempotency_conflict' || code === 'request_in_progress') return 409;
@@ -552,7 +554,9 @@ export function normalizeAgentError(error: unknown, diagnostics: AgentErrorDiagn
                 ? 'channel_unavailable'
                 : error.status >= 500
                   ? 'configuration_error'
-                  : 'validation_error',
+                  : error.status === 413
+                    ? 'request_too_large'
+                    : 'validation_error',
             message: details ? '请求校验失败。' : error.message,
             status: channelUnavailable ? 503 : error.status === 400 ? 422 : error.status,
             retryable: false,

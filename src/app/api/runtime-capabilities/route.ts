@@ -26,6 +26,13 @@ const RESPONSES_IMAGE_BACKEND_OPTIONAL_ENV = ['OPENAI_RESPONSES_API_MODEL'] as c
 
 export async function GET(request?: NextRequest) {
     try {
+        const authorized = isRuntimeCapabilitiesAuthorized(request);
+        const pageCanAuthenticate = Boolean(process.env.APP_PASSWORD?.trim());
+        // 页面只能靠 cookie 证明身份（未鉴权 HTTP 调用拿不到渠道健康等内部信息）：
+        // 这条路径只需要几个默认值，不必为每个未鉴权请求构建渠道健康、队列和清理摘要。
+        if (!authorized && pageCanAuthenticate) {
+            return NextResponse.json(buildMinimalPublicCapabilities());
+        }
         const serverChannelState = getServerChannelState();
         const summary = getChannelPoolSummary(serverChannelState.config);
         const healthSummary = serverChannelState.router?.getHealthSummary();
@@ -148,14 +155,9 @@ export async function GET(request?: NextRequest) {
                     : {})
             }
         };
-        const authorized = isRuntimeCapabilitiesAuthorized(request);
         if (authorized) return NextResponse.json(responseBody);
-        // 页面只能靠 gptImageAccess cookie 证明身份，而 cookie 只在配置了 APP_PASSWORD 时才有。
-        // 只配了 Agent 令牌的部署里页面永远升不了级，这时退回脱敏视图，别把界面上要用的字段一起拿掉。
-        const pageCanAuthenticate = Boolean(process.env.APP_PASSWORD?.trim());
-        return NextResponse.json(
-            pageCanAuthenticate ? buildPublicRuntimeCapabilities(responseBody) : redactRuntimeCapabilities(responseBody)
-        );
+        // 没配访问码的部署里页面无法用 cookie 证明身份：退回完整结构的脱敏视图。
+        return NextResponse.json(redactRuntimeCapabilities(responseBody));
     } catch (error) {
         const message = error instanceof Error ? error.message : '配置错误';
         // 完整原因只给通过鉴权的调用方（运维排障要用），未授权一律回固定文案：
@@ -174,20 +176,15 @@ export async function GET(request?: NextRequest) {
  * 未授权调用方只需要知道默认模型和流式开关，不该看到渠道数量、健康度、队列容量和恢复探针状态。
  * 完整摘要只给通过鉴权的页面与 Agent。
  */
-function buildPublicRuntimeCapabilities(body: Record<string, unknown>): Record<string, unknown> {
-    const imageModel = asRecord(body.imageModel);
-    const streaming = asRecord(body.streaming);
-    const streamingBatch = asRecord(body.streamingBatch);
+function buildMinimalPublicCapabilities(): Record<string, unknown> {
     return {
-        imageModel: { defaultModel: imageModel?.defaultModel ?? null },
+        imageModel: { defaultModel: resolveDefaultImageModel(process.env) },
         streaming: {
-            defaultBackend: streaming?.defaultBackend ?? null,
-            defaultMode: streaming?.defaultMode ?? null,
-            defaultStrategy: streaming?.defaultStrategy ?? null
+            defaultBackend: readImageGenerationBackend(new FormData(), process.env),
+            defaultMode: readImageStreamMode(new FormData(), process.env),
+            defaultStrategy: readImageStreamingStrategy(new FormData(), process.env)
         },
-        streamingBatch: {
-            enabled: streamingBatch?.enabled === true
-        }
+        streamingBatch: { enabled: true }
     };
 }
 
