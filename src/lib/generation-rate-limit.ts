@@ -1,7 +1,13 @@
 import { createRequestId } from './agent-state-store';
 import { AgentApiError, agentErrorResponse } from './api-error-response';
 import { appLogger } from './app-logger';
-import { getRequestRateWindow, readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
+import {
+    RequestRateWindow,
+    getRequestRateWindow,
+    readRequestRateLimitConfig,
+    readTrustedProxyHops,
+    resolveClientKey
+} from './request-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -10,6 +16,35 @@ import { NextRequest, NextResponse } from 'next/server';
  * 计数按来源 IP，窗口与额度由 VJ_RATE_LIMIT_MAX / VJ_RATE_LIMIT_WINDOW_MS 控制，
  * VJ_RATE_LIMIT_DISABLED=1 可整体关闭。
  */
+// 全局兜底桶：直连部署下客户端可以每请求换一个伪造 X-Forwarded-For，来源桶永远
+// 打不满。共享访问码意味着额度上限也是成本上限，所以除来源桶外再按「上限 × 10」
+// 兜一层总量；关闭限流（VJ_RATE_LIMIT_DISABLED=1）时一并失效。
+const GLOBAL_RATE_LIMIT_MULTIPLIER = 10;
+const GLOBAL_RATE_LIMIT_KEY = 'generation:__global__';
+
+let cachedGlobalWindow: RequestRateWindow | null = null;
+let cachedGlobalSignature = '';
+
+/** 测试用：丢弃缓存的全局兜底窗口，避免用例之间共享累计额度。 */
+export function resetGenerationRateLimitForTests(): void {
+    cachedGlobalWindow = null;
+    cachedGlobalSignature = '';
+}
+
+function getGlobalGenerationWindow(env: Record<string, string | undefined>): RequestRateWindow | null {
+    const config = readRequestRateLimitConfig(env);
+    if (!config) return null;
+    const signature = `${config.max * GLOBAL_RATE_LIMIT_MULTIPLIER}:${config.windowMs}`;
+    if (!cachedGlobalWindow || cachedGlobalSignature !== signature) {
+        cachedGlobalWindow = new RequestRateWindow({
+            max: config.max * GLOBAL_RATE_LIMIT_MULTIPLIER,
+            windowMs: config.windowMs
+        });
+        cachedGlobalSignature = signature;
+    }
+    return cachedGlobalWindow;
+}
+
 /** 仅用于日志归因：额度按客户端共享，不按 scope 分桶。 */
 export type GenerationRateLimitScope = 'page' | 'agent' | 'agent-edit' | 'agent-job';
 
@@ -22,20 +57,32 @@ export function enforceGenerationRateLimit(
     if (!window) return null;
 
     const clientKey = resolveClientKey(request.headers, readTrustedProxyHops(env));
+    // 先记全局桶：伪造来源也绕不开总量上限（否则计费上限就是无限的）。
+    const globalDecision = getGlobalGenerationWindow(env)?.consume(GLOBAL_RATE_LIMIT_KEY);
+    if (globalDecision && !globalDecision.allowed) {
+        return rateLimitedResponse(scope, globalDecision.retryAfterSeconds, clientKey);
+    }
     // 所有计费入口共用同一个桶：否则每个端点各有一份额度，等于把上限乘了端点数量。
     const decision = window.consume(clientKey);
     if (decision.allowed) return null;
+    return rateLimitedResponse(scope, decision.retryAfterSeconds, clientKey);
+}
 
+function rateLimitedResponse(
+    scope: GenerationRateLimitScope,
+    retryAfterSeconds: number,
+    clientKey: string
+): NextResponse {
     appLogger.warn('生成请求超过按客户端限流，已拒绝。', {
         scope,
         client: clientKey,
-        retryAfterSeconds: decision.retryAfterSeconds
+        retryAfterSeconds
     });
     const message = '请求过于频繁，请稍后再试。';
     if (scope === 'page') {
         return NextResponse.json(
-            { error: message, code: 'rate_limited', retry_after_seconds: decision.retryAfterSeconds },
-            { status: 429, headers: { 'Retry-After': String(decision.retryAfterSeconds) } }
+            { error: message, code: 'rate_limited', retry_after_seconds: retryAfterSeconds },
+            { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } }
         );
     }
     // Agent 侧必须遵守自己的错误契约：嵌套 error、retryable、request_id 和 X-Request-Id，
@@ -46,7 +93,7 @@ export function enforceGenerationRateLimit(
             message,
             status: 429,
             retryable: true,
-            retryAfterSeconds: decision.retryAfterSeconds
+            retryAfterSeconds
         }),
         createRequestId()
     );

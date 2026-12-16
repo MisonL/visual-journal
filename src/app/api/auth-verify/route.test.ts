@@ -150,6 +150,22 @@ describe('POST /api/auth-verify', () => {
         }
     });
 
+    it('caps spoofed-source guessing through the global fallback bucket', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '2';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+
+        // 全局桶容量 = max × 10 = 20：每个请求换一个伪造来源，来源桶各 1 次，
+        // 前 20 次仍按未授权拒绝，第 21 次由全局桶兜底 429。
+        for (let index = 1; index <= 20; index += 1) {
+            const response = await POST(verifyRequest({ passwordHash: '7'.repeat(64) }, `198.51.100.${index}`));
+            assert.equal(response.status, 401, `第 ${index} 次应仍按未授权拒绝`);
+        }
+        const capped = await POST(verifyRequest({ passwordHash: '7'.repeat(64) }, '198.51.100.250'));
+        assert.equal(capped.status, 429);
+        assert.equal((await capped.json()).code, 'auth_rate_limited');
+    });
+
     it('does not reuse old failures after the limiter is disabled and re-enabled', async () => {
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
         process.env.VJ_AUTH_ATTEMPT_MAX = '2';

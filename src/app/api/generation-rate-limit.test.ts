@@ -3,6 +3,7 @@ import { POST as postAgentEdit } from '@/app/api/agent/images/edit/route';
 import { POST as postAgentGenerate } from '@/app/api/agent/images/generate/route';
 import { POST as postAgentGenerateJob } from '@/app/api/agent/jobs/images/generate/route';
 import { POST as postPageImages } from '@/app/api/images/route';
+import { resetGenerationRateLimitForTests } from '@/lib/generation-rate-limit';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -51,6 +52,7 @@ function agentRequest(clientIp: string, authorization?: string): NextRequest {
 
 describe('生成接口按客户端限流', () => {
     beforeEach(() => {
+        resetGenerationRateLimitForTests();
         process.env.VJ_RATE_LIMIT_MAX = '2';
         process.env.VJ_RATE_LIMIT_WINDOW_MS = '60000';
         process.env.VJ_TRUSTED_PROXY_HOPS = '1';
