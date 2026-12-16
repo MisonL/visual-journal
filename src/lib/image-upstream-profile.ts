@@ -1,3 +1,4 @@
+import { MAX_IMAGE_REQUEST_BODY_BYTES } from './image-request-limits';
 import { MAX_OPENAI_UPLOAD_BYTES } from './image-request-limits';
 import type { ImageProviderManifestSummary } from './image-upstream-provider-manifest';
 import type { ImageGenerationBackend } from './image-upstream-strategy';
@@ -102,7 +103,10 @@ export const IMAGE_UPSTREAM_PROFILES: Record<ImageUpstreamProfileId, ImageUpstre
         partialImages: { min: 1, max: 3 },
         upload: {
             maxImages: 10,
-            maxSingleBytes: MAX_OPENAI_UPLOAD_BYTES
+            maxSingleBytes: MAX_OPENAI_UPLOAD_BYTES,
+            // 与 /api/images 的 multipart 上限同源：不写这一条时 UI 会提示
+            // 「无总大小限制」，而路由在 100MB 处直接 413，合法多图请求会被拒。
+            maxTotalBytes: MAX_IMAGE_REQUEST_BODY_BYTES
         },
         gptImage2: {
             allowTransparentBackground: false,

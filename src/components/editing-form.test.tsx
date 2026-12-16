@@ -529,7 +529,7 @@ describe('EditingForm advanced upstream controls', () => {
         });
 
         assert.match(html, /单张不超过 25 MB/);
-        assert.match(html, /当前线路未声明参考图总大小上限/);
+        assert.match(html, /参考图总大小不能超过 100 MB/);
         assert.match(html, /参考图不能为空/);
         assert.match(html, /<button[^>]*disabled=""[^>]*>[\s\S]*编辑图像[\s\S]*<\/button>/);
     });

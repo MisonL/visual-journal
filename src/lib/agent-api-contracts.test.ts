@@ -1120,7 +1120,7 @@ describe('buildAgentCapabilities', () => {
                         'images-api': { min: 1, max: 3 },
                         'responses-image-generation': { min: 1, max: 3 }
                     },
-                    upload_images: { max: 10, max_single_mb: 25 },
+                    upload_images: { max: 10, max_single_mb: 25, max_total_mb: 100 },
                     gpt_image_2: { allow_transparent_background: false, size_policy: 'openai-compatible' }
                 }
             }
