@@ -201,6 +201,8 @@ type ApiCallRetryArgs = [
     boolean
 ];
 type PasswordVerificationResult = 'valid' | 'invalid' | 'unavailable' | 'rate_limited';
+// 秒数随结果一起返回：写进 state 再读会拿到闭包里的旧值，首次限流必然显示错误的等待时间。
+type PasswordVerificationOutcome = { result: PasswordVerificationResult; retryAfterSeconds?: number };
 type FeedbackSyncInput = HistoryFeedbackSyncInput;
 type FeedbackSyncPayload = HistoryFeedbackSyncPayload;
 type FeedbackSyncScheduleOptions = {
@@ -653,7 +655,6 @@ export default function HomePage() {
         initialPasswordRequired
     );
     const [clientPasswordHash, setClientPasswordHash] = React.useState<string | null>(null);
-    const [authRetryAfterSeconds, setAuthRetryAfterSeconds] = React.useState(60);
     const [isEntryAuthenticated, setIsEntryAuthenticated] = React.useState(false);
     const [isLoading, setIsLoading] = React.useState(false);
     // 生成耗时秒数：长任务时要让用户看到「还在跑」，而不是只有一个转圈。
@@ -1545,7 +1546,7 @@ export default function HomePage() {
     }, [editSourceImagePreviewUrls]);
 
     const verifyEntryPasswordHash = React.useCallback(
-        async (passwordHash: string): Promise<PasswordVerificationResult> => {
+        async (passwordHash: string): Promise<PasswordVerificationOutcome> => {
             try {
                 const response = await fetch('/api/auth-verify', {
                     method: 'POST',
@@ -1554,30 +1555,31 @@ export default function HomePage() {
                 });
 
                 if (response.ok) {
-                    return 'valid';
+                    return { result: 'valid' };
                 }
                 if (response.status === 429) {
                     // 服务端已经知道要等多久（retry_after_seconds），别退化成「检查网络」。
+                    let retryAfterSeconds = 60;
                     try {
                         const result = (await response.json()) as { retry_after_seconds?: number };
-                        setAuthRetryAfterSeconds(Math.max(1, Math.round(result.retry_after_seconds ?? 60)));
+                        retryAfterSeconds = Math.max(1, Math.round(result.retry_after_seconds ?? 60));
                     } catch {
-                        setAuthRetryAfterSeconds(60);
+                        retryAfterSeconds = 60;
                     }
-                    return 'rate_limited';
+                    return { result: 'rate_limited', retryAfterSeconds };
                 }
                 if (response.status === 401) {
                     try {
                         const result = (await response.json()) as { code?: string };
-                        return isPagePasswordAuthErrorCode(result.code) ? 'invalid' : 'unavailable';
+                        return { result: isPagePasswordAuthErrorCode(result.code) ? 'invalid' : 'unavailable' };
                     } catch {
-                        return 'unavailable';
+                        return { result: 'unavailable' };
                     }
                 }
-                return 'unavailable';
+                return { result: 'unavailable' };
             } catch (error) {
                 console.error('验证入口访问码失败：', error);
-                return 'unavailable';
+                return { result: 'unavailable' };
             }
         },
         []
@@ -1602,7 +1604,8 @@ export default function HomePage() {
                 return false;
             }
 
-            const verificationResult = await verifyEntryPasswordHash(passwordHash);
+            const verification = await verifyEntryPasswordHash(passwordHash);
+            const verificationResult = verification.result;
             if (verificationResult === 'valid') {
                 setIsEntryAuthenticated(true);
                 return true;
@@ -1611,7 +1614,7 @@ export default function HomePage() {
                 setError(
                     createErrorNotice(
                         verificationResult === 'rate_limited'
-                            ? t('error.authRateLimited', { seconds: authRetryAfterSeconds })
+                            ? t('error.authRateLimited', { seconds: verification.retryAfterSeconds ?? 60 })
                             : t('error.authVerifyUnavailable')
                     )
                 );
@@ -1625,7 +1628,6 @@ export default function HomePage() {
             clientPasswordHash,
             createErrorNotice,
             isPasswordRequiredByBackend,
-            authRetryAfterSeconds,
             promptForExpiredPassword,
             t,
             verifyEntryPasswordHash
@@ -1651,7 +1653,8 @@ export default function HomePage() {
                 }
 
                 if (storedPasswordHash) {
-                    const storedVerificationResult = await verifyEntryPasswordHash(storedPasswordHash);
+                    const storedVerification = await verifyEntryPasswordHash(storedPasswordHash);
+                    const storedVerificationResult = storedVerification.result;
                     if (storedVerificationResult === 'valid') {
                         setClientPasswordHash(storedPasswordHash);
                         setIsEntryAuthenticated(true);
@@ -1664,7 +1667,9 @@ export default function HomePage() {
                         setError(
                             createErrorNotice(
                                 storedVerificationResult === 'rate_limited'
-                                    ? t('error.authRateLimited', { seconds: authRetryAfterSeconds })
+                                    ? t('error.authRateLimited', {
+                                          seconds: storedVerification.retryAfterSeconds ?? 60
+                                      })
                                     : t('error.authVerifyUnavailable')
                             )
                         );
@@ -1693,7 +1698,7 @@ export default function HomePage() {
                 window.localStorage.setItem(API_SETTINGS_LOCAL_STORAGE_KEY, JSON.stringify(storedApiSettings.settings));
             }
         });
-    }, [authRetryAfterSeconds, createErrorNotice, t, verifyEntryPasswordHash]);
+    }, [createErrorNotice, t, verifyEntryPasswordHash]);
 
     const refreshRuntimeCapabilities = React.useCallback(async (): Promise<RuntimeCapabilities | null> => {
         setIsRuntimeCapabilitiesLoading(true);
@@ -2078,11 +2083,18 @@ export default function HomePage() {
         }
         try {
             const hash = await sha256Hex(password);
-            const passwordVerificationResult = isPasswordRequiredByBackend
+            const passwordVerification = isPasswordRequiredByBackend
                 ? await verifyEntryPasswordHash(hash)
-                : 'valid';
-            if (passwordVerificationResult === 'unavailable') {
-                setError(createErrorNotice(t('error.authVerifyUnavailable')));
+                : { result: 'valid' as const };
+            const passwordVerificationResult = passwordVerification.result;
+            if (passwordVerificationResult === 'unavailable' || passwordVerificationResult === 'rate_limited') {
+                setError(
+                    createErrorNotice(
+                        passwordVerificationResult === 'rate_limited'
+                            ? t('error.authRateLimited', { seconds: passwordVerification.retryAfterSeconds ?? 60 })
+                            : t('error.authVerifyUnavailable')
+                    )
+                );
                 return;
             }
             if (passwordVerificationResult === 'invalid') {
@@ -2602,11 +2614,15 @@ export default function HomePage() {
                     return;
                 }
 
-                const verificationResult = await verifyEntryPasswordHash(verificationPasswordHash);
+                const verification = await verifyEntryPasswordHash(verificationPasswordHash);
+                const verificationResult = verification.result;
                 if (verificationResult === 'valid') {
                     setIsEntryAuthenticated(true);
-                } else if (verificationResult === 'unavailable') {
-                    const message = t('error.authVerifyUnavailable');
+                } else if (verificationResult === 'unavailable' || verificationResult === 'rate_limited') {
+                    const message =
+                        verificationResult === 'rate_limited'
+                            ? t('error.authRateLimited', { seconds: verification.retryAfterSeconds ?? 60 })
+                            : t('error.authVerifyUnavailable');
                     setError(createErrorNotice(message));
                     setGenerationFailureMessage(message);
                     return;

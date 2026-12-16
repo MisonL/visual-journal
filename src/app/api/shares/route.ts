@@ -104,12 +104,6 @@ export async function POST(request: NextRequest) {
     const oversizedBody = rejectOversizedRequestBody(request, MAX_SHARE_IMAGE_BYTES + 1 * 1024 * 1024);
     if (oversizedBody) return oversizedBody;
 
-    // 每次分享会落一个最大 30MB 的文件，没有配额就能被循环调用写爆磁盘。
-    // Agent 产物转分享走的是另一条路由，共用同一个配额桶。
-    if (tryConsumeShareCreationQuota(request)) {
-        return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
-    }
-
     // 头预检已在上面；这里再做流上计数，堵住 chunked 无长度头的路径。
     const boundedForm = await readBoundedFormData(request, MAX_SHARE_IMAGE_BYTES + 1 * 1024 * 1024);
     if (!boundedForm.ok) {
@@ -119,6 +113,12 @@ export async function POST(request: NextRequest) {
         return jsonError('invalid_form_data', '分享请求格式无效。', 400);
     }
     const form = boundedForm.value;
+
+    // 每次分享会落一个最大 30MB 的文件，没有配额就能被循环调用写爆磁盘。
+    // Agent 产物转分享走的是另一条路由，共用同一个配额桶。
+    if (tryConsumeShareCreationQuota(request)) {
+        return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
+    }
 
     const image = form.get('image');
     if (!isUploadedImage(image)) {

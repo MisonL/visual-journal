@@ -60,10 +60,7 @@ export function validateEditSourceInput(input: {
     }
 
     const effectiveBackend = resolveImageBackendSelection(input.imageBackend, input.defaultImageBackend);
-    if (
-        effectiveBackend === 'responses-image-generation' &&
-        sourceTotalBytes + (input.maskFile?.size ?? 0) > MAX_RESPONSES_EDIT_INPUT_BYTES
-    ) {
+    if (effectiveBackend === 'responses-image-generation' && sourceTotalBytes > MAX_RESPONSES_EDIT_INPUT_BYTES) {
         return { code: 'responses-input-too-large', maxBytes: MAX_RESPONSES_EDIT_INPUT_BYTES };
     }
 

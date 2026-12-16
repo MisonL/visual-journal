@@ -13,11 +13,16 @@ import {
 import { registerRouteTestLifecycle } from './route-test-setup';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { beforeEach, describe, it } from 'node:test';
 
 registerRouteTestLifecycle();
 
 describe('POST /api/images Images API streaming', { concurrency: false }, () => {
+    beforeEach(async () => {
+        const { resetUploadAttemptLimitForTests } = await import('./route');
+        resetUploadAttemptLimitForTests();
+    });
+
     it('rejects an oversized chunked multipart body without a content-length', async () => {
         const { POST } = await import('./route');
         // chunked：没有 Content-Length，头预检失效，只有流上计数能拦住。
@@ -40,6 +45,25 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         );
         assert.equal(response.status, 413);
         assert.equal((await response.json()).code, 'request_too_large');
+    });
+
+    it('rate-limits upload attempts before parsing the body', async () => {
+        const { POST } = await import('./route');
+        const attempt = () =>
+            new NextRequest('http://localhost/api/images', {
+                method: 'POST',
+                headers: {
+                    'x-forwarded-for': '198.51.100.77',
+                    'content-type': 'multipart/form-data; boundary=x'
+                },
+                body: 'not-a-form'
+            });
+        for (let index = 1; index <= 30; index += 1) {
+            assert.notEqual((await POST(attempt())).status, 429, `第 ${index} 次上传尝试应放行`);
+        }
+        const limited = await POST(attempt());
+        assert.equal(limited.status, 429);
+        assert.equal((await limited.json()).code, 'rate_limited');
     });
 
     it('rejects an oversized multipart body before parsing it', async () => {

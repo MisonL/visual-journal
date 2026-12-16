@@ -8,8 +8,10 @@ import {
     parseAgentGenerateRequest,
     readIdempotencyKey
 } from './agent-image-service';
+import { MemoryAgentStateStore } from './agent-state-memory';
 import { SqliteAgentStateStore } from './agent-state-sqlite';
 import type { AgentArtifactRecord, AgentRequestRecord, AgentStateStore } from './agent-state-store';
+import { AgentApiError } from './api-error-response';
 import { RequestValidationError } from './image-request-utils';
 import { resetServerChannelStateForTests } from './server-channel-router';
 import assert from 'node:assert/strict';
@@ -507,5 +509,49 @@ describe('resolveExistingAgentRequest', () => {
         };
         const result = resolveExistingAgentRequest(running, 'hash-1');
         assert.equal(result?.type, 'in_progress');
+    });
+});
+
+describe('deleteAgentArtifactFiles', () => {
+    it('refuses to delete an artifact while its request is running', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'running delete guard' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-running-delete',
+            requestHash: 'hash-running-delete',
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        await store.saveArtifacts(
+            [
+                {
+                    id: 'running-artifact',
+                    requestId: begin.record.requestId,
+                    filename: '1781567999000-aaaaaaaaaaaaaaaa-0.png',
+                    filepath: '/tmp/does-not-matter.png',
+                    contentUrl: '/api/agent/artifacts/running-artifact/content',
+                    metadataUrl: '/api/agent/artifacts/running-artifact',
+                    outputFormat: 'png',
+                    mimeType: 'image/png',
+                    sizeBytes: 12,
+                    width: 1,
+                    height: 1,
+                    model: 'gpt-image-2',
+                    promptHash: 'hash',
+                    createdAt: new Date().toISOString()
+                }
+            ],
+            begin.record.leaseOwner
+        );
+
+        await assert.rejects(
+            () => deleteAgentArtifactFiles(store, 'running-artifact'),
+            (error) => error instanceof AgentApiError && error.status === 409
+        );
+        assert.equal((await store.getArtifact('running-artifact'))?.id, 'running-artifact');
     });
 });

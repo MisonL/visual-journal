@@ -141,7 +141,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 const artifacts = await this.listArtifactsForRequestInTransaction(client, record.requestId);
                 if (artifacts.length > 0) {
                     await client.query(
-                        "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3",
+                        "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3 AND status IN ('running', 'pending', 'succeeded')",
                         [buildRecoveredResponse(record, artifacts), nowIso, record.requestId]
                     );
                 } else if (record.errorJson) {

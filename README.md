@@ -136,6 +136,7 @@ npm run deploy:local -- --tun
 - 非回环地址部署必须同时设置 `APP_PASSWORD`，否则容器会拒绝启动。
 - 非回环地址应使用 HTTPS；页面访问码哈希和访问 cookie 在明文 HTTP 上可能被重放。
 - 分享访问码失败限流是单进程内存状态，多实例部署需在入口代理或共享状态层提供额外限流。
+- 反向代理必须保留原始 `Host`（Nginx 默认行为；显式配置时用 `proxy_set_header Host $host;`），否则跨站守卫会把浏览器的同源写请求判为跨站并返回 403。只有 `Host` 缺失时才会退回读取 `X-Forwarded-Host`。
 
 ## 部署
 

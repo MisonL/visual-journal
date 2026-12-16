@@ -1408,6 +1408,17 @@ function validateAgentEditUnsupportedFields(formData: FormData): void {
 export async function deleteAgentArtifactFiles(store: AgentStateStore, id: string): Promise<boolean> {
     const artifact = await store.getArtifact(id);
     if (!artifact) return false;
+    // 运行中的请求不能删产物：执行方随后写回的 response 仍会引用这个 id，
+    // 结果是「succeeded 但某张图 404」。等任务结束再删，语义更清楚。
+    const runningRecord = await store.getRequest(artifact.requestId);
+    if (runningRecord && (runningRecord.status === 'running' || runningRecord.status === 'pending')) {
+        throw new AgentApiError({
+            code: 'request_in_progress',
+            message: '请求仍在执行，暂不能删除其产物。',
+            status: 409,
+            retryable: false
+        });
+    }
     // 先删元数据再删文件：反过来时若删库失败，会留下「元数据在、文件没了」的
     // 404 记录；先删元数据最多留下无主文件（磁盘残留，用户可见行为正确）。
     await store.deleteArtifact(id);
@@ -1420,10 +1431,6 @@ export async function deleteAgentArtifactFiles(store: AgentStateStore, id: strin
     // 否则剩余产物还在、response_json 却被清空，同一个幂等键只能回放失败。
     const remaining = await store.listArtifactsForRequest(artifact.requestId);
     const record = await store.getRequest(artifact.requestId);
-    // 仍在校验/执行中的请求不该被删除产物改写成终态：否则会凭空把一次运行结束掉。
-    if (record && (record.status === 'running' || record.status === 'pending')) {
-        return true;
-    }
     if (remaining.length > 0) {
         if (record) {
             await store.completeRequest({

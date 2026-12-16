@@ -21,6 +21,7 @@ import {
     type ReleaseAgentRequestInput
 } from './agent-state-store';
 import type { AgentErrorBody } from './api-error-response';
+import { appLogger } from './app-logger';
 import type {
     FeedbackDeleteOptions,
     FeedbackRecord,
@@ -229,8 +230,14 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         }).immediate;
         const { requestIds, artifactFilepaths } = purgeExpired();
         if (artifactFilepaths.length > 0) {
-            const movedFiles = await moveArtifactFilesForDeletion(artifactFilepaths);
-            await discardArtifactFiles(movedFiles);
+            // 删除已提交，文件清理失败不能冒泡成 500（否则一次 EACCES 就让请求失败，
+            // 而记录已经没了，重试也救不回来）；记日志，文件留给后续清理兜底。
+            try {
+                const movedFiles = await moveArtifactFilesForDeletion(artifactFilepaths);
+                await discardArtifactFiles(movedFiles);
+            } catch (error) {
+                appLogger.error('清理过期请求的产物文件失败，记录已删除。', error);
+            }
         }
         return requestIds.length;
     }
@@ -369,7 +376,7 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         const transaction = db.transaction(() => {
             const result = db
                 .prepare(
-                    `UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ? WHERE request_id = ?${ownerCondition}`
+                    `UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending', 'succeeded')${ownerCondition}`
                 )
                 .run(...(params as never[]));
             // 租约已经不在自己手里：结果属于别人，连产物都不该落库。

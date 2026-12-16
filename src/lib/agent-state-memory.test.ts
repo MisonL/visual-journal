@@ -688,3 +688,47 @@ describe('saveArtifacts ownership', () => {
         assert.equal((await store.listArtifactsForRequest(first.record.requestId)).length, 0);
     });
 });
+
+describe('terminal state absorption', () => {
+    it('does not let completeRequest rewrite a failed record to succeeded', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'terminal guard' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-terminal-guard',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        await store.failRequest({
+            requestId: begin.record.requestId,
+            error: {
+                error: {
+                    code: 'unexpected_error',
+                    message: 'already failed',
+                    retryable: false,
+                    request_id: begin.record.requestId
+                }
+            },
+            ownerId: begin.record.leaseOwner
+        });
+        await store.completeRequest({
+            requestId: begin.record.requestId,
+            response: {
+                request_id: begin.record.requestId,
+                idempotency_key: 'idem-terminal-guard',
+                cached: false,
+                images: [],
+                created_at: new Date().toISOString()
+            },
+            artifacts: [],
+            ownerId: begin.record.leaseOwner
+        });
+        const record = await store.getRequest(begin.record.requestId);
+        assert.equal(record?.status, 'failed');
+        assert.equal(record?.responseJson, undefined);
+    });
+});

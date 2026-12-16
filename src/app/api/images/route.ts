@@ -76,6 +76,7 @@ import {
 import { createOpenAIImageClientOptions } from '@/lib/openai-image-transport';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
+import { RequestRateWindow, readTrustedProxyHops, resolveClientKey } from '@/lib/request-rate-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { getServerChannelState } from '@/lib/server-channel-router';
 import { buildAccessCookie, readAffinityKey, verifyPasswordHash } from '@/lib/server-runtime';
@@ -623,6 +624,44 @@ function readBooleanAlias(formData: FormData, ...fields: string[]): boolean | un
     return undefined;
 }
 
+// 解析前的「上传尝试」双桶：密码在 multipart 正文里，解析前无法验身份，
+// 没有密码的正文会白白解析最多 101MB。这个桶不占生成额度，只约束上传频率
+//（正常用户每分钟几张图，30 次足够；伪造 XFF 由全局桶兜底）。
+const UPLOAD_ATTEMPT_MAX = 30;
+const UPLOAD_ATTEMPT_WINDOW_MS = 60_000;
+const UPLOAD_ATTEMPT_GLOBAL_KEY = 'upload:__global__';
+let uploadAttemptWindow: RequestRateWindow | null = null;
+let uploadAttemptGlobalWindow: RequestRateWindow | null = null;
+
+function enforceUploadAttemptLimit(request: Request): NextResponse | null {
+    uploadAttemptWindow ??= new RequestRateWindow({
+        max: UPLOAD_ATTEMPT_MAX,
+        windowMs: UPLOAD_ATTEMPT_WINDOW_MS
+    });
+    uploadAttemptGlobalWindow ??= new RequestRateWindow({
+        max: UPLOAD_ATTEMPT_MAX * 10,
+        windowMs: UPLOAD_ATTEMPT_WINDOW_MS
+    });
+    const reject = (retryAfterSeconds: number) =>
+        NextResponse.json(
+            { error: '上传过于频繁，请稍后再试。', code: 'rate_limited' },
+            { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } }
+        );
+    // 全局预检：已打满时不扣来源槽；伪造 XFF 每次都是新来源，仍会走到全局扣减。
+    const globalPrecheck = uploadAttemptGlobalWindow.wouldExceed(UPLOAD_ATTEMPT_GLOBAL_KEY);
+    if (globalPrecheck.blocked) return reject(globalPrecheck.retryAfterSeconds);
+    const decision = uploadAttemptWindow.consume(resolveClientKey(request.headers, readTrustedProxyHops()));
+    if (!decision.allowed) return reject(decision.retryAfterSeconds);
+    const globalDecision = uploadAttemptGlobalWindow.consume(UPLOAD_ATTEMPT_GLOBAL_KEY);
+    return globalDecision.allowed ? null : reject(globalDecision.retryAfterSeconds);
+}
+
+/** 测试用：丢弃缓存的上传尝试窗口，避免用例之间共用额度。 */
+export function resetUploadAttemptLimitForTests(): void {
+    uploadAttemptWindow = null;
+    uploadAttemptGlobalWindow = null;
+}
+
 export async function POST(request: NextRequest) {
     let selectedServerCredential: ChannelCredential | undefined;
     let selectedServerRequestMode: ChannelRequestMode | undefined;
@@ -655,6 +694,10 @@ export async function POST(request: NextRequest) {
                 { status: 403 }
             );
         }
+        // 解析前的上传频率桶：与访问码/生成额度都无关，只防止「无凭据正文」被无限解析。
+        const uploadRateLimited = enforceUploadAttemptLimit(request);
+        if (uploadRateLimited) return uploadRateLimited;
+
         let earlyRateLimited: NextResponse | null = null;
         if (appPassword) {
             // 已经超限的客户端直接 429，不进入正文解析。

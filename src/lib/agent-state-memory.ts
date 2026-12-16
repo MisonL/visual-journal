@@ -235,6 +235,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         const nowIso = isoDate(input.now ?? new Date());
         const current = await this.getRequest(input.requestId);
         if (!current || !ownsRequestLease(current, input.ownerId)) return;
+        // 终态吸收：failed/orphaned 不能被完成路径改写成 succeeded（与 failRequest 对称）。
+        if (current.status !== 'running' && current.status !== 'pending' && current.status !== 'succeeded') return;
         this.insertArtifacts(input.artifacts);
         this.updateRequestById(input.requestId, (record) => ({
             ...record,
