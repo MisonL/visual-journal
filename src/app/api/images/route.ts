@@ -2,6 +2,7 @@ import { classifyApiErrorCode } from '@/lib/api-error-guidance';
 import { redactErrorText } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
+import { readBoundedFormData } from '@/lib/bounded-form-data';
 import { ChannelCapacityLease, ChannelCapacityQueueError } from '@/lib/channel-capacity-queue';
 import {
     getEffectiveChannelRequestModes,
@@ -74,7 +75,6 @@ import {
 } from '@/lib/image-upstream-strategy';
 import { createOpenAIImageClientOptions } from '@/lib/openai-image-transport';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
-import { readBoundedFormData } from '@/lib/bounded-form-data';
 import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { getServerChannelState } from '@/lib/server-channel-router';
@@ -665,10 +665,7 @@ export async function POST(request: NextRequest) {
         const boundedForm = await readBoundedFormData(request, MAX_IMAGE_MULTIPART_BODY_BYTES);
         if (!boundedForm.ok) {
             if (boundedForm.reason === 'too_large') {
-                return NextResponse.json(
-                    { error: '请求正文过大。', code: 'request_too_large' },
-                    { status: 413 }
-                );
+                return NextResponse.json({ error: '请求正文过大。', code: 'request_too_large' }, { status: 413 });
             }
             return NextResponse.json({ error: '请求正文无效：必须是 multipart/form-data。' }, { status: 400 });
         }

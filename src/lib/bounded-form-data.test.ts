@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 function multipartBody(fields: Record<string, string>, boundary = 'test-boundary'): string {
-    return Object.entries(fields)
-        .map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`)
-        .join('') + `--${boundary}--\r\n`;
+    return (
+        Object.entries(fields)
+            .map(
+                ([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+            )
+            .join('') + `--${boundary}--\r\n`
+    );
 }
 
 function streamingRequest(chunks: string[], boundary = 'test-boundary'): Request {

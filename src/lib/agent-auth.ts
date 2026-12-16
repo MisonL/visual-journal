@@ -7,8 +7,8 @@ import {
 } from './auth-attempt-limit';
 import { isCrossSiteRequest } from './same-origin-guard';
 import { verifyPasswordHash } from './server-runtime';
-import { NextRequest } from 'next/server';
 import crypto from 'crypto';
+import { NextRequest } from 'next/server';
 
 export function assertAgentAuthorized(
     request: NextRequest,

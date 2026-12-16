@@ -1,7 +1,7 @@
 import { assertAgentAuthorized } from './agent-auth';
-import { NextRequest } from 'next/server';
 import { AgentApiError } from './api-error-response';
 import { resetAuthAttemptLimitForTests } from './auth-attempt-limit';
+import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { beforeEach, describe, it } from 'node:test';
@@ -52,7 +52,10 @@ describe('assertAgentAuthorized', () => {
     it('rejects missing bearer tokens without falling back to access-code auth', () => {
         assert.throws(
             () =>
-                assertAgentAuthorized(headersRequest(new Headers()), { AGENT_API_TOKEN: 'secret-token', APP_PASSWORD: 'access-code' }),
+                assertAgentAuthorized(headersRequest(new Headers()), {
+                    AGENT_API_TOKEN: 'secret-token',
+                    APP_PASSWORD: 'access-code'
+                }),
             (error) => error instanceof AgentApiError && error.code === 'unauthorized'
         );
     });
@@ -112,10 +115,9 @@ describe('assertAgentAuthorized bearer limiting and cross-site guard', () => {
 
     it('still accepts same-origin and header-less clients', () => {
         assert.doesNotThrow(() =>
-            assertAgentAuthorized(
-                headersRequest(new Headers({ Authorization: 'Bearer secret-token-0123456789' })),
-                { AGENT_API_TOKEN: 'secret-token-0123456789' }
-            )
+            assertAgentAuthorized(headersRequest(new Headers({ Authorization: 'Bearer secret-token-0123456789' })), {
+                AGENT_API_TOKEN: 'secret-token-0123456789'
+            })
         );
     });
 });

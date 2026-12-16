@@ -1,9 +1,5 @@
 import type { AgentImageResponse } from './agent-api-contracts';
-import {
-    discardArtifactFiles,
-    isArtifactFilepathAllowed,
-    moveArtifactFilesForDeletion,
-} from './agent-file-utils';
+import { discardArtifactFiles, isArtifactFilepathAllowed, moveArtifactFilesForDeletion } from './agent-file-utils';
 import {
     addMilliseconds,
     addSeconds,
@@ -190,51 +186,47 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         // 中间那个 await 窗口里同键请求会命中即将被删的记录（replay 后文件消失）。
         // 这里用 IMMEDIATE 拿写锁，选择与删除原子完成；文件搬移在提交后做，
         // 失败最多留下无主文件，不再产生「响应引用了已删除记录」的竞态。
-        const purgeExpired = db
-            .transaction(() => {
-                const expiredRows = db
-                    .prepare(
-                        `SELECT r.request_id, a.id AS artifact_id, a.filepath
+        const purgeExpired = db.transaction(() => {
+            const expiredRows = db
+                .prepare(
+                    `SELECT r.request_id, a.id AS artifact_id, a.filepath
                          FROM agent_requests r
                          LEFT JOIN agent_artifacts a ON a.request_id = r.request_id
                          WHERE r.expires_at < ? AND r.status IN ('succeeded', 'failed', 'orphaned')`
-                    )
-                    .all(nowIso) as Array<{ request_id: string; artifact_id: string | null; filepath: string | null }>;
-                const requestIds = [...new Set(expiredRows.map((row) => row.request_id))];
-                const artifactIds = [
-                    ...new Set(
-                        expiredRows
-                            .map((row) => row.artifact_id)
-                            .filter((id): id is string => typeof id === 'string')
-                    )
-                ];
-                const artifactFilepaths = [
-                    ...new Set(
-                        expiredRows
-                            .map((row) => row.filepath)
-                            .filter(
-                                (filepath): filepath is string =>
-                                    typeof filepath === 'string' && isArtifactFilepathAllowed(filepath)
-                            )
-                    )
-                ];
-                for (const artifactId of artifactIds) {
-                    db.prepare(
-                        "DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id = ?"
-                    ).run(artifactId);
-                }
-                for (const requestId of requestIds) {
-                    db.prepare(
-                        "DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = ?"
-                    ).run(requestId);
-                    db.prepare('DELETE FROM agent_artifacts WHERE request_id = ?').run(requestId);
-                    db.prepare('DELETE FROM agent_requests WHERE request_id = ?').run(requestId);
-                }
-                // recovery 事件只写不清会单调增长：随 purge 一起清掉 30 天前的记录。
-                db.prepare('DELETE FROM agent_recovery_events WHERE created_at < ?').run(recoveryCutoffIso);
-                return { requestIds, artifactFilepaths };
-            })
-            .immediate;
+                )
+                .all(nowIso) as Array<{ request_id: string; artifact_id: string | null; filepath: string | null }>;
+            const requestIds = [...new Set(expiredRows.map((row) => row.request_id))];
+            const artifactIds = [
+                ...new Set(
+                    expiredRows.map((row) => row.artifact_id).filter((id): id is string => typeof id === 'string')
+                )
+            ];
+            const artifactFilepaths = [
+                ...new Set(
+                    expiredRows
+                        .map((row) => row.filepath)
+                        .filter(
+                            (filepath): filepath is string =>
+                                typeof filepath === 'string' && isArtifactFilepathAllowed(filepath)
+                        )
+                )
+            ];
+            for (const artifactId of artifactIds) {
+                db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id = ?").run(
+                    artifactId
+                );
+            }
+            for (const requestId of requestIds) {
+                db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = ?").run(
+                    requestId
+                );
+                db.prepare('DELETE FROM agent_artifacts WHERE request_id = ?').run(requestId);
+                db.prepare('DELETE FROM agent_requests WHERE request_id = ?').run(requestId);
+            }
+            // recovery 事件只写不清会单调增长：随 purge 一起清掉 30 天前的记录。
+            db.prepare('DELETE FROM agent_recovery_events WHERE created_at < ?').run(recoveryCutoffIso);
+            return { requestIds, artifactFilepaths };
+        }).immediate;
         const { requestIds, artifactFilepaths } = purgeExpired();
         if (artifactFilepaths.length > 0) {
             const movedFiles = await moveArtifactFilesForDeletion(artifactFilepaths);

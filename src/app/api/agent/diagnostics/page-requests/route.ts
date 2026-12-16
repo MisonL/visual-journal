@@ -66,9 +66,7 @@ export async function POST(request: NextRequest) {
 async function readJsonBody(request: NextRequest): Promise<Record<string, unknown>> {
     const parsed = await readBoundedJsonBody(request, MAX_MUTATION_JSON_BODY_BYTES);
     if (!parsed.ok) {
-        throw new FeedbackValidationError(
-            parsed.reason === 'too_large' ? '请求正文过大。' : '请求体必须是有效 JSON。'
-        );
+        throw new FeedbackValidationError(parsed.reason === 'too_large' ? '请求正文过大。' : '请求体必须是有效 JSON。');
     }
     return readBodyObject(parsed.value);
 }

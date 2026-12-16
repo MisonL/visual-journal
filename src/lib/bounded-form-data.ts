@@ -5,14 +5,9 @@
  * 光看头等于没限。这里在流上计数，超限即让解析器报错并取消读取，避免整份
  * 正文进入内存。与 readBoundedJsonBody 同一思路，只是解析器换成了 formData。
  */
-export type BoundedFormDataResult =
-    | { ok: true; value: FormData }
-    | { ok: false; reason: 'too_large' | 'invalid_form' };
+export type BoundedFormDataResult = { ok: true; value: FormData } | { ok: false; reason: 'too_large' | 'invalid_form' };
 
-export async function readBoundedFormData(
-    request: Request,
-    limitBytes: number
-): Promise<BoundedFormDataResult> {
+export async function readBoundedFormData(request: Request, limitBytes: number): Promise<BoundedFormDataResult> {
     const rawLength = request.headers.get('content-length');
     if (rawLength) {
         const declared = Number(rawLength);
