@@ -1,7 +1,8 @@
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { verifyAccessToken } from '@/lib/server-runtime';
-import { resolveShareCreationKey, tryConsumeShareCreation } from '@/lib/share-creation-limit';
+import { tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
 import { createImageShare } from '@/lib/share-store';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -99,10 +100,14 @@ export async function POST(request: NextRequest) {
     if (authError) return authError;
 
     // 每次分享会落一个最大 30MB 的文件，没有配额就能被循环调用写爆磁盘。
-    const creationKey = resolveShareCreationKey(request);
-    if (!tryConsumeShareCreation(creationKey)) {
+    // Agent 产物转分享走的是另一条路由，共用同一个配额桶。
+    if (tryConsumeShareCreationQuota(request)) {
         return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
     }
+
+    // 单图上限 30MB：先按 Content-Length 快拒，避免未解析完就被塞满内存。
+    const oversizedBody = rejectOversizedRequestBody(request, MAX_SHARE_IMAGE_BYTES + 1 * 1024 * 1024);
+    if (oversizedBody) return oversizedBody;
 
     let form: FormData;
     try {

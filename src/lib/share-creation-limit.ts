@@ -29,6 +29,15 @@ function prune(now: number): void {
     }
 }
 
+/** 窗口内允许的创建次数；VJ_SHARE_CREATION_MAX 覆盖默认值，非法/未设走默认。 */
+export function readShareCreationMax(env: Record<string, string | undefined> = process.env): number {
+    const raw = env.VJ_SHARE_CREATION_MAX?.trim();
+    if (!raw) return MAX_SHARE_CREATIONS_PER_WINDOW;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return MAX_SHARE_CREATIONS_PER_WINDOW;
+    return Math.floor(parsed);
+}
+
 export function resolveShareCreationKey(
     request: Request,
     env: Record<string, string | undefined> = process.env
@@ -42,38 +51,30 @@ export function resolveShareCreationKey(
  * 先查后记的写法在 `await` 之间留了窗口：并发突发能全部通过同一个窗口。
  * 这里把检查和记账合成一次同步调用，代价是后续失败也会占掉配额。
  */
-export function tryConsumeShareCreation(key: string, now = Date.now()): boolean {
+// 全局兜底桶：伪造 X-Forwarded-For 能让来源桶永远打不满，总量仍然要封顶。
+// 10 倍额度足够正常的多人使用，把「循环写盘」压到 300 份 / 10 分钟。
+const GLOBAL_CREATION_KEY = 'share:__global__';
+const GLOBAL_CREATION_MULTIPLIER = 10;
+
+function consumeSlot(key: string, max: number, now: number): boolean {
     prune(now);
     const state = creations.get(key);
     if (!state || now - state.firstCreatedAt > SHARE_CREATION_WINDOW_MS) {
         creations.set(key, { count: 1, firstCreatedAt: now });
         return true;
     }
-    if (state.count >= MAX_SHARE_CREATIONS_PER_WINDOW) return false;
+    if (state.count >= max) return false;
     state.count += 1;
     creations.set(key, state);
     return true;
 }
 
-/** 判断本次创建是否还有配额；不消耗配额。 */
-export function isShareCreationAllowed(key: string, now = Date.now()): boolean {
-    prune(now);
-    const state = creations.get(key);
-    if (!state) return true;
-    if (now - state.firstCreatedAt > SHARE_CREATION_WINDOW_MS) return true;
-    return state.count < MAX_SHARE_CREATIONS_PER_WINDOW;
-}
-
-/** 创建成功后记账。 */
-export function recordShareCreation(key: string, now = Date.now()): void {
-    prune(now);
-    const state = creations.get(key);
-    if (!state || now - state.firstCreatedAt > SHARE_CREATION_WINDOW_MS) {
-        creations.set(key, { count: 1, firstCreatedAt: now });
-        return;
-    }
-    state.count += 1;
-    creations.set(key, state);
+export function tryConsumeShareCreation(key: string, now = Date.now(), max = MAX_SHARE_CREATIONS_PER_WINDOW): boolean {
+    // 上限 <= 0 表示显式关闭配额（本地调试或信任环境）。
+    if (!(max > 0)) return true;
+    // 先占全局桶：伪造来源也绕不开总量上限。
+    if (!consumeSlot(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now)) return false;
+    return consumeSlot(key, max, now);
 }
 
 export function resetShareCreationLimitsForTests(): void {

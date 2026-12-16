@@ -4,6 +4,7 @@ import { POST } from './route';
 import { resetAgentStateStoreForTests } from '@/lib/agent-state-runtime';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { createAccessToken } from '@/lib/server-runtime';
+import { resetShareCreationLimitsForTests } from '@/lib/share-creation-limit';
 import { createImageShare } from '@/lib/share-store';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
@@ -29,6 +30,8 @@ async function withTempCwd() {
 
 afterEach(async () => {
     await resetAgentStateStoreForTests();
+    resetShareCreationLimitsForTests();
+    delete process.env.VJ_SHARE_CREATION_MAX;
     if (previousCwd) process.chdir(previousCwd);
     if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
     previousCwd = '';
@@ -71,6 +74,37 @@ describe('POST /api/shares', { concurrency: false }, () => {
         assert.equal(body.url, `/share/${body.token}`);
         assert.equal('accessCodeHash' in body, false);
         assert.equal('accessCodeSalt' in body, false);
+    });
+
+    it('rejects an oversized share body before parsing the form', async () => {
+        const request = new NextRequest('http://localhost/api/shares', {
+            method: 'POST',
+            headers: {
+                'content-type': 'multipart/form-data; boundary=x',
+                'content-length': String(200 * 1024 * 1024)
+            }
+        });
+        const response = await POST(request);
+        assert.equal(response.status, 413);
+        assert.equal((await response.json()).code, 'request_too_large');
+    });
+
+    it('refuses share creation past the per-client quota with 429', async () => {
+        await withTempCwd();
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_SHARE_CREATION_MAX = '1';
+        const makeForm = () => {
+            const form = new FormData();
+            form.set('sourceFilename', 'result.png');
+            form.set('image', new File([VALID_PNG_BYTES], 'result.png', { type: 'image/png' }));
+            return form;
+        };
+
+        const first = await POST(createShareRequest(makeForm()));
+        assert.equal(first.status, 201);
+        const second = await POST(createShareRequest(makeForm()));
+        assert.equal(second.status, 429);
+        assert.equal((await second.json()).code, 'rate_limited');
     });
 
     it('returns a same-deployment share path instead of an internal Docker listener origin', async () => {

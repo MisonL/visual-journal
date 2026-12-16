@@ -1,8 +1,7 @@
 import {
     MAX_SHARE_CREATIONS_PER_WINDOW,
     SHARE_CREATION_WINDOW_MS,
-    isShareCreationAllowed,
-    recordShareCreation,
+    readShareCreationMax,
     resetShareCreationLimitsForTests,
     resolveShareCreationKey,
     tryConsumeShareCreation
@@ -16,29 +15,49 @@ describe('share creation limit', () => {
     it('allows creations up to the window limit and then refuses', () => {
         const now = 1_700_000_000_000;
         for (let index = 0; index < MAX_SHARE_CREATIONS_PER_WINDOW; index += 1) {
-            assert.equal(isShareCreationAllowed('1.2.3.4', now), true, `第 ${index + 1} 次应放行`);
-            recordShareCreation('1.2.3.4', now);
+            assert.equal(tryConsumeShareCreation('1.2.3.4', now), true, `第 ${index + 1} 次应放行`);
         }
-
-        assert.equal(isShareCreationAllowed('1.2.3.4', now), false);
+        assert.equal(tryConsumeShareCreation('1.2.3.4', now), false);
     });
 
     it('refills once the window has passed', () => {
         const now = 1_700_000_000_000;
         for (let index = 0; index < MAX_SHARE_CREATIONS_PER_WINDOW; index += 1) {
-            recordShareCreation('1.2.3.4', now);
+            assert.equal(tryConsumeShareCreation('1.2.3.4', now), true);
         }
-        assert.equal(isShareCreationAllowed('1.2.3.4', now), false);
-        assert.equal(isShareCreationAllowed('1.2.3.4', now + SHARE_CREATION_WINDOW_MS + 1), true);
+        assert.equal(tryConsumeShareCreation('1.2.3.4', now), false);
+        assert.equal(tryConsumeShareCreation('1.2.3.4', now + SHARE_CREATION_WINDOW_MS + 1), true);
     });
 
     it('counts each caller separately', () => {
         const now = 1_700_000_000_000;
         for (let index = 0; index < MAX_SHARE_CREATIONS_PER_WINDOW; index += 1) {
-            recordShareCreation('1.2.3.4', now);
+            assert.equal(tryConsumeShareCreation('1.2.3.4', now), true);
         }
-        assert.equal(isShareCreationAllowed('1.2.3.4', now), false);
-        assert.equal(isShareCreationAllowed('5.6.7.8', now), true);
+        assert.equal(tryConsumeShareCreation('1.2.3.4', now), false);
+        assert.equal(tryConsumeShareCreation('5.6.7.8', now), true);
+    });
+
+    it('caps spoofed sources through the global fallback bucket', () => {
+        const now = 1_700_000_000_000;
+        // max = 1 → 全局桶 10 份：换 10 个来源各占一次后，第 11 个来源也被拒。
+        for (let index = 1; index <= 10; index += 1) {
+            assert.equal(tryConsumeShareCreation(`10.0.0.${index}`, now, 1), true, `第 ${index} 个来源应放行`);
+        }
+        assert.equal(tryConsumeShareCreation('10.0.0.250', now, 1), false);
+    });
+
+    it('honours an explicit max and treats non-positive max as disabled', () => {
+        const now = 1_700_000_000_000;
+        assert.equal(tryConsumeShareCreation('2.2.2.2', now, 1), true);
+        assert.equal(tryConsumeShareCreation('2.2.2.2', now, 1), false);
+        assert.equal(tryConsumeShareCreation('3.3.3.3', now, 0), true);
+    });
+
+    it('reads the max from VJ_SHARE_CREATION_MAX with a safe default', () => {
+        assert.equal(readShareCreationMax({}), MAX_SHARE_CREATIONS_PER_WINDOW);
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '5' }), 5);
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: 'abc' }), MAX_SHARE_CREATIONS_PER_WINDOW);
     });
 
     it('takes the trusted hop instead of the client controlled leftmost value', () => {
