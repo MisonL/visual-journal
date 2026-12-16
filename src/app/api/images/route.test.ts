@@ -1121,6 +1121,59 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         }
     });
 
+    it('logs one rejection line for repeated invalid parameters', async () => {
+        process.env.APP_PASSWORD = 'page-access-code';
+        const { POST } = await import('./route');
+        const { appLogger } = await import('@/lib/app-logger');
+        const originalWarn = appLogger.warn.bind(appLogger);
+        let warnCalls = 0;
+        appLogger.warn = (...args: Parameters<typeof appLogger.warn>) => {
+            if (typeof args[0] === 'string' && args[0].includes('拒绝了请求')) warnCalls += 1;
+            originalWarn(...args);
+        };
+        try {
+            for (let index = 0; index < 6; index += 1) {
+                // 合法 multipart + 非法 mode：readMode 在访问码校验之前抛错，落到外层 catch。
+                const response = await POST(imageFormRequest({ mode: 'bogus-mode' as never }));
+                assert.equal(response.status, 400);
+            }
+            // 参数校验在访问码校验之前：未鉴权客户端不能靠无效参数刷满日志环。
+            assert.equal(warnCalls, 1);
+        } finally {
+            appLogger.warn = originalWarn;
+            delete process.env.APP_PASSWORD;
+        }
+    });
+
+    it('logs one failure line for unauthenticated upstream errors', async () => {
+        delete process.env.APP_PASSWORD;
+        const { POST, resetUploadAttemptLimitForTests } = await import('./route');
+        resetUploadAttemptLimitForTests();
+        const { appLogger } = await import('@/lib/app-logger');
+        const originalError = appLogger.error.bind(appLogger);
+        let errorCalls = 0;
+        appLogger.error = (...args: Parameters<typeof appLogger.error>) => {
+            if (typeof args[0] === 'string' && args[0].includes('处理失败')) errorCalls += 1;
+            originalError(...args);
+        };
+        try {
+            for (let index = 0; index < 5; index += 1) {
+                // 未鉴权 + 请求自带 apiKey/不可达上游：制造 500，日志必须降噪。
+                const response = await POST(
+                    imageFormRequest({
+                        apiBaseUrl: 'https://127.0.0.1:1',
+                        apiKey: 'attacker-key',
+                        stream: false
+                    })
+                );
+                assert.ok(response.status >= 400);
+            }
+            assert.equal(errorCalls, 1);
+        } finally {
+            appLogger.error = originalError;
+        }
+    });
+
     it('keeps request-controlled model text out of the log message', async () => {
         const { POST } = await import('./route');
         const { appLogger } = await import('@/lib/app-logger');

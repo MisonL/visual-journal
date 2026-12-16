@@ -628,7 +628,7 @@ function readBooleanAlias(formData: FormData, ...fields: string[]): boolean | un
 // 解析前的「上传尝试」双桶：密码在 multipart 正文里，解析前无法验身份，
 // 没有密码的正文会白白解析最多 101MB。这个桶不占生成额度，只约束上传频率
 //（正常用户每分钟几张图，30 次足够；伪造 XFF 由全局桶兜底）。
-const requestLogThrottle = createLogThrottle();
+let requestLogThrottle = createLogThrottle();
 
 function warnMissingPasswordHash(): void {
     if (!requestLogThrottle.shouldLog('missing-hash')) return;
@@ -684,11 +684,12 @@ function enforceUploadAttemptLimit(request: Request): NextResponse | null {
     return globalDecision.allowed ? null : reject(globalDecision.retryAfterSeconds);
 }
 
-/** 测试用：丢弃缓存的上传尝试窗口，避免用例之间共用额度。 */
+/** 测试用：丢弃缓存的上传尝试窗口与日志降噪状态，避免用例之间互相压制。 */
 export function resetUploadAttemptLimitForTests(): void {
     uploadAttemptWindow = null;
     uploadAttemptGlobalWindow = null;
     uploadAttemptWindowMax = -1;
+    requestLogThrottle = createLogThrottle();
 }
 
 export async function POST(request: NextRequest) {
@@ -698,6 +699,9 @@ export async function POST(request: NextRequest) {
     let clientRequestId: string | undefined;
     let requestLogContext: RequestLogContext | undefined;
     let accessCookie: AccessCookie | undefined;
+    // 只有通过访问码校验的调用方才算可信：未设访问码的部署里，任何人都能
+    // 用无效上游地址制造 500，日志必须对它降噪（真实故障仍要留痕，见下方 catch）。
+    let authenticatedCaller = false;
     let selectedModel: string | undefined;
     try {
         const serverChannelState = getServerChannelState();
@@ -793,6 +797,7 @@ export async function POST(request: NextRequest) {
                 );
             }
             clearAuthAttempts(request);
+            authenticatedCaller = true;
             accessCookie = buildAccessCookie(appPassword, request.headers);
         }
 
@@ -1258,9 +1263,21 @@ export async function POST(request: NextRequest) {
             ...(upstreamDiagnostics ? { upstreamDiagnostics } : {})
         };
         if (status >= 500) {
-            appLogger.error('/api/images 处理失败：', logContext);
-        } else {
-            appLogger.warn('/api/images 拒绝了请求：', logContext);
+            // 已鉴权的调用方出故障要保持逐条可见；未鉴权（含未设访问码的部署）的
+            // 500 可能只是拿无效上游地址刷日志，按分钟降噪。
+            if (authenticatedCaller || requestLogThrottle.shouldLog('failed-request')) {
+                appLogger.error(
+                    authenticatedCaller
+                        ? '/api/images 处理失败：'
+                        : '/api/images 处理失败（未鉴权，同类日志每分钟最多一条）：',
+                    logContext
+                );
+            }
+        } else if (requestLogThrottle.shouldLog('rejected-request')) {
+            // 参数校验发生在访问码校验之前：未鉴权客户端可以用无效参数把这条
+            // 拒绝日志刷满 300 条日志环（上传桶 300/min 正好等于环容量），
+            // 所以按分钟降噪；详细信息仍在 context 里，首条不丢。
+            appLogger.warn('/api/images 拒绝了请求（同类日志每分钟最多一条）：', logContext);
         }
 
         return NextResponse.json(
