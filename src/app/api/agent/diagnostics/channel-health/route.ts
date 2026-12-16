@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 export async function GET(request: NextRequest) {
     const requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const serverChannelState = getExistingServerChannelState();
         const router = serverChannelState?.router;
         const snapshot = router?.getHealthSnapshot() ?? { at: Date.now(), channels: [] };

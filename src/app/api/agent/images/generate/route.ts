@@ -26,7 +26,7 @@ import { NextRequest, NextResponse } from 'next/server';
 export async function POST(request: NextRequest) {
     let requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const rateLimited = enforceGenerationRateLimit(request, 'agent');
         if (rateLimited) return rateLimited;
         const imageRequest = await parseAgentGenerateRequest(request);

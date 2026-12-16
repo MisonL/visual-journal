@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     const responseRequestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const { id } = await params;
         const diagnostics = await readAgentRequestDiagnosticsByRequestId(id);
         if (!diagnostics) {

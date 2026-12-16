@@ -27,7 +27,7 @@ import { NextRequest, NextResponse } from 'next/server';
 export async function POST(request: NextRequest) {
     let requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const rateLimited = enforceGenerationRateLimit(request, 'agent-edit');
         if (rateLimited) return rateLimited;
         const formData = await parseAgentEditFormData(request);

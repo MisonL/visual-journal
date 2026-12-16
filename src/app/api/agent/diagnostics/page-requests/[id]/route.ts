@@ -15,7 +15,7 @@ const MAX_FILENAME_FILTERS = 20;
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     const requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const { id } = await params;
         const clientRequestId = normalizeFeedbackTargetId(id);
         const filenames = readFilenameFilters(request);

@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 export async function GET(request: NextRequest) {
     const requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const diagnostics = await readAgentRequestDiagnosticsByLookup(request);
         if (!diagnostics) {
             return NextResponse.json({ found: false }, { status: 404, headers: { 'X-Request-Id': requestId } });
