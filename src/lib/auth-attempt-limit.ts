@@ -92,9 +92,6 @@ export function enforceAuthAttemptLimit(
     // 判定逻辑只有一份（Headers 版），这里只负责把它包成页面契约的 429。
     const limited = enforceAuthAttemptLimitForHeaders(request.headers, env);
     if (!limited) return null;
-    appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', {
-        retryAfterSeconds: limited.retryAfterSeconds
-    });
     return NextResponse.json(
         {
             authenticated: false,
@@ -145,6 +142,11 @@ export function enforceAuthAttemptLimitForHeaders(
     const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(GLOBAL_BUCKET_KEY);
     const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env, scope));
     if (!decision.blocked) return null;
+    // 日志只在这一处记（页面包装器不再重复记）：Agent 侧的 429 也要留痕。
+    appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', {
+        scope,
+        retryAfterSeconds: decision.retryAfterSeconds
+    });
     return { retryAfterSeconds: decision.retryAfterSeconds };
 }
 
