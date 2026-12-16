@@ -156,14 +156,15 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         if (existing.requestHash !== input.requestHash) {
             return { type: 'conflict', record: existing, reason: 'hash_mismatch' };
         }
-        // 过期记录不能再当 replay（提交路径必须与读路径的过期语义一致）。
-        if (existing.expiresAt && existing.expiresAt <= nowIso) {
-            return { type: 'conflict', record: existing, reason: 'expired' };
-        }
+        // 过期记录不能再当 replay（提交路径必须与读路径的过期语义一致）；
+        // 只拦终态，running/pending 走下面的租约/接管逻辑。
+        const expired = Boolean(existing.expiresAt) && existing.expiresAt <= nowIso;
         if (existing.status === 'succeeded' && existing.responseJson) {
+            if (expired) return { type: 'conflict', record: existing, reason: 'expired' };
             return { type: 'replay', record: existing, response: existing.responseJson };
         }
         if (existing.status === 'failed' && existing.errorJson) {
+            if (expired) return { type: 'conflict', record: existing, reason: 'expired' };
             return { type: 'failed', record: existing, error: existing.errorJson };
         }
         if (
@@ -219,10 +220,13 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
     async saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void> {
         if (artifacts.length === 0) return;
         if (ownerId) {
-            const record = [...this.requestsByIdempotencyKey.values()].find(
-                (candidate) => candidate.requestId === artifacts[0].requestId
-            );
-            if (record && record.leaseOwner && record.leaseOwner !== ownerId) return;
+            // 逐条校验归属：只查第一条的话，跨请求拼进来的其余产物会绕过租约检查。
+            for (const artifact of artifacts) {
+                const record = [...this.requestsByIdempotencyKey.values()].find(
+                    (candidate) => candidate.requestId === artifact.requestId
+                );
+                if (record && record.leaseOwner && record.leaseOwner !== ownerId) return;
+            }
         }
         this.insertArtifacts(artifacts);
     }

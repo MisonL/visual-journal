@@ -329,14 +329,15 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
             return { type: 'conflict', record, reason: 'hash_mismatch' };
         }
         // 过期记录不能再当 replay：否则同键重试会拿到「202 成功但 state=expired、
-        // 没有结果」的自相矛盾响应（提交路径与读路径的过期语义要一致）。
-        if (existing.expires_at <= isoDate(now)) {
-            return { type: 'conflict', record, reason: 'expired' };
-        }
+        // 没有结果」的自相矛盾响应。只拦终态：running/pending 的过期交给下面的
+        // 租约/接管逻辑，否则 TTL 小于任务时长时会误导客户端换新键重复提交。
+        const expired = existing.expires_at <= isoDate(now);
         if (existing.status === 'succeeded' && existing.response_json) {
+            if (expired) return { type: 'conflict', record, reason: 'expired' };
             return { type: 'replay', record, response: JSON.parse(existing.response_json) as AgentImageResponse };
         }
         if (existing.status === 'failed' && existing.error_json) {
+            if (expired) return { type: 'conflict', record, reason: 'expired' };
             return { type: 'failed', record, error: JSON.parse(existing.error_json) as AgentErrorBody };
         }
         if (

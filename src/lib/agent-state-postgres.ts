@@ -214,11 +214,12 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 );
                 await client.query('DELETE FROM agent_artifacts WHERE request_id = ANY($1)', [requestIds]);
                 await client.query('DELETE FROM agent_requests WHERE request_id = ANY($1)', [requestIds]);
-                // recovery 事件只写不清会单调增长：随 purge 一起清掉 30 天前的记录。
-                await client.query('DELETE FROM agent_recovery_events WHERE created_at < $1', [
-                    isoDate(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000))
-                ]);
             }
+            // recovery 事件只写不清会单调增长：每次 purge 都清 30 天前的记录
+            //（放在条件外，否则没有到期请求时永远不清）。
+            await client.query('DELETE FROM agent_recovery_events WHERE created_at < $1', [
+                isoDate(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000))
+            ]);
             await client.query('COMMIT');
             transactionStarted = false;
             await discardArtifactFiles(movedFiles);
@@ -622,15 +623,16 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         if (existing.request_hash !== input.requestHash) {
             return { type: 'conflict', record, reason: 'hash_mismatch' };
         }
-        // 过期记录不能再当 replay（提交路径必须与读路径的过期语义一致）。
+        // 过期记录不能再当 replay（提交路径必须与读路径的过期语义一致）；
+        // 只拦终态，running/pending 走下面的租约/接管逻辑。
         const existingExpiresAt = toIso(existing.expires_at);
-        if (existingExpiresAt && existingExpiresAt <= nowIso) {
-            return { type: 'conflict', record, reason: 'expired' };
-        }
+        const expired = Boolean(existingExpiresAt) && (existingExpiresAt as string) <= nowIso;
         if (existing.status === 'succeeded' && existing.response_json) {
+            if (expired) return { type: 'conflict', record, reason: 'expired' };
             return { type: 'replay', record, response: existing.response_json as AgentImageResponse };
         }
         if (existing.status === 'failed' && existing.error_json) {
+            if (expired) return { type: 'conflict', record, reason: 'expired' };
             return { type: 'failed', record, error: existing.error_json as AgentErrorBody };
         }
         const lockedUntilIso = toIso(existing.locked_until);

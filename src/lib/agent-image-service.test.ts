@@ -1,4 +1,5 @@
 import {
+    resolveExistingAgentRequest,
     buildEditRequestHash,
     completeAgentExecutionState,
     hydrateAgentReplayResponse,
@@ -465,3 +466,46 @@ function makeRequestRecord(requestId: string): AgentRequestRecord {
         expiresAt: '2026-05-13T00:00:00.000Z'
     } as unknown as AgentRequestRecord;
 }
+
+describe('resolveExistingAgentRequest', () => {
+    const baseRecord = {
+        requestId: 'req-1',
+        idempotencyKey: 'idem-1',
+        requestHash: 'hash-1',
+        mode: 'generate' as const,
+        status: 'succeeded' as const,
+        requestJson: { prompt: 'x' },
+        responseJson: { images: [] } as never,
+        createdAt: new Date(Date.now() - 60_000).toISOString(),
+        updatedAt: new Date(Date.now() - 60_000).toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString()
+    };
+
+    it('replays a fresh succeeded record', () => {
+        const result = resolveExistingAgentRequest(baseRecord, 'hash-1');
+        assert.equal(result?.type, 'replay');
+    });
+
+    it('treats an expired succeeded record as a conflict, not a replay', () => {
+        // 路由预检必须先判过期：否则过期记录会被当成命中缓存返回，
+        // 与读路径的 state=expired 自相矛盾。
+        const expired = { ...baseRecord, expiresAt: new Date(Date.now() - 1000).toISOString() };
+        const result = resolveExistingAgentRequest(expired, 'hash-1');
+        assert.equal(result?.type, 'conflict');
+        if (result?.type !== 'conflict') return;
+        assert.equal(result.reason, 'expired');
+    });
+
+    it('keeps a running record with a still-expired TTL in progress', () => {
+        // TTL 小于任务时长时，running 记录不该被当成过期冲突（否则客户端换新键重复计费）。
+        const running = {
+            ...baseRecord,
+            status: 'running' as const,
+            responseJson: undefined,
+            lockedUntil: new Date(Date.now() + 30_000).toISOString(),
+            expiresAt: new Date(Date.now() - 1000).toISOString()
+        };
+        const result = resolveExistingAgentRequest(running, 'hash-1');
+        assert.equal(result?.type, 'in_progress');
+    });
+});

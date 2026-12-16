@@ -650,3 +650,41 @@ function buildArtifact(input: {
         createdAt: '2026-05-12T00:00:00.500Z'
     };
 }
+
+describe('saveArtifacts ownership', () => {
+    it('refuses a mixed batch whose later artifacts belong to another request', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'mixed ownership' };
+        const requestHash = hashAgentPayload(requestJson);
+        const first = await store.beginRequest({
+            idempotencyKey: 'idem-mixed-1',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        const second = await store.beginRequest({
+            idempotencyKey: 'idem-mixed-2',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        if (first.type !== 'acquired' || second.type !== 'acquired') throw new Error('expected acquired');
+
+        // 第一行属于当前 owner，第二行属于另一个请求：整批必须拒绝（否则跨请求混写）。
+        await store.saveArtifacts(
+            [
+                buildArtifact({ id: 'mixed-a1', requestId: first.record.requestId }),
+                buildArtifact({ id: 'mixed-a2', requestId: second.record.requestId })
+            ],
+            first.record.leaseOwner
+        );
+
+        assert.equal((await store.listArtifactsForRequest(second.record.requestId)).length, 0);
+        assert.equal((await store.listArtifactsForRequest(first.record.requestId)).length, 0);
+    });
+});

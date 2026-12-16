@@ -253,7 +253,13 @@ export function resolveExistingAgentRequest(
     now = new Date()
 ): ExistingAgentRequestResult | undefined {
     if (!record) return undefined;
-    if (record.requestHash !== requestHash) return { type: 'conflict', record };
+    if (record.requestHash !== requestHash) return { type: 'conflict', record, reason: 'hash_mismatch' };
+    // 过期判定必须和 store 层一致：过期终态不能再当 replay（读路径会判 expired，
+    // 提交路径若回放成功就是「202 成功但没结果」的自相矛盾响应）。
+    const expired = new Date(record.expiresAt).getTime() <= now.getTime();
+    if (expired && (record.status === 'succeeded' || record.status === 'failed')) {
+        return { type: 'conflict', record, reason: 'expired' };
+    }
     if (record.status === 'succeeded' && record.responseJson) {
         return { type: 'replay', record, response: record.responseJson };
     }
@@ -1413,8 +1419,12 @@ export async function deleteAgentArtifactFiles(store: AgentStateStore, id: strin
     // 一个请求可能有多个产物：删掉其中一张不能把整次成功结果判死，
     // 否则剩余产物还在、response_json 却被清空，同一个幂等键只能回放失败。
     const remaining = await store.listArtifactsForRequest(artifact.requestId);
+    const record = await store.getRequest(artifact.requestId);
+    // 仍在校验/执行中的请求不该被删除产物改写成终态：否则会凭空把一次运行结束掉。
+    if (record && (record.status === 'running' || record.status === 'pending')) {
+        return true;
+    }
     if (remaining.length > 0) {
-        const record = await store.getRequest(artifact.requestId);
         if (record) {
             await store.completeRequest({
                 requestId: record.requestId,
@@ -1425,7 +1435,6 @@ export async function deleteAgentArtifactFiles(store: AgentStateStore, id: strin
         }
         return true;
     }
-    const record = await store.getRequest(artifact.requestId);
     await store.failRequest({
         requestId: artifact.requestId,
         // 这是最后一张产物：结果本身已经不存在，才允许覆盖成功状态。
