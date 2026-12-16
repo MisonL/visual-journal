@@ -98,11 +98,25 @@ type PostgresMigrationRow = {
     checksum: string | null;
 };
 
+const POSTGRES_POOL_MAX = 10;
+const POSTGRES_CONNECTION_TIMEOUT_MS = 5_000;
+const POSTGRES_IDLE_TIMEOUT_MS = 30_000;
+const POSTGRES_STATEMENT_TIMEOUT_MS = 30_000;
+
 export class PostgresAgentStateStore implements AgentStateStore, ImageShareStateStore, FeedbackStateStore {
     private readonly pool: Pool;
 
     constructor(connectionString: string) {
-        this.pool = new Pool({ connectionString });
+        // 池上限与超时不能省：pg 默认 connectionTimeoutMillis=0，库抖动或连接
+        // 泄漏时请求会无限等待而不是快速失败（AGENTS.md §9）。
+        this.pool = new Pool({
+            connectionString,
+            max: POSTGRES_POOL_MAX,
+            connectionTimeoutMillis: POSTGRES_CONNECTION_TIMEOUT_MS,
+            idleTimeoutMillis: POSTGRES_IDLE_TIMEOUT_MS,
+            statement_timeout: POSTGRES_STATEMENT_TIMEOUT_MS,
+            query_timeout: POSTGRES_STATEMENT_TIMEOUT_MS
+        });
     }
 
     async init(): Promise<void> {
@@ -280,13 +294,17 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         try {
             await client.query('BEGIN');
             if (ownerId) {
-                const ownership = await client.query('SELECT lease_owner FROM agent_requests WHERE request_id = $1', [
-                    artifacts[0].requestId
-                ]);
-                const owner: string | null = ownership.rows[0]?.lease_owner ?? null;
-                if (owner && owner !== ownerId) {
-                    await client.query('ROLLBACK');
-                    return;
+                // 逐条校验归属：只查第一行的话，跨请求拼进来的其余产物会绕过租约检查。
+                for (const artifact of artifacts) {
+                    const ownership = await client.query(
+                        'SELECT lease_owner FROM agent_requests WHERE request_id = $1',
+                        [artifact.requestId]
+                    );
+                    const owner: string | null = ownership.rows[0]?.lease_owner ?? null;
+                    if (owner && owner !== ownerId) {
+                        await client.query('ROLLBACK');
+                        return;
+                    }
                 }
             }
             await this.insertArtifacts(client, artifacts);
