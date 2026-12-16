@@ -54,13 +54,19 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         }
 
         // 缩略图比原图新就直接用；原图删了重生成同一文件名时也会重新生成。
-        const cached = await fs.stat(thumbnailPath).catch(() => null);
-        if (!cached || cached.mtimeMs < sourceStat.mtimeMs) {
+        const needsGeneration = async (): Promise<boolean> => {
+            const cached = await fs.stat(thumbnailPath).catch(() => null);
+            return !cached || cached.mtimeMs < sourceStat.mtimeMs;
+        };
+        if (await needsGeneration()) {
             await fs.mkdir(thumbnailDir, { recursive: true });
-            // 先写临时文件再改名：并发请求之间不会读到写了一半的缩略图。
-            const tempPath = `${thumbnailPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-            try {
-                await thumbnailGenerationGate.run(async () => {
+            await thumbnailGenerationGate.run(async () => {
+                // 进闸后二次检查：并发请求可能已经有人生成好了，闸外判断会让
+                // 同一张图被重复编码 N 次（写临时文件再 rename 虽然安全，纯浪费 CPU）。
+                if (!(await needsGeneration())) return;
+                // 先写临时文件再改名：并发请求之间不会读到写了一半的缩略图。
+                const tempPath = `${thumbnailPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+                try {
                     await sharp(sourcePath)
                         .resize({
                             width: THUMBNAIL_MAX_EDGE,
@@ -70,12 +76,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                         })
                         .webp({ quality: 82 })
                         .toFile(tempPath);
-                });
-                await fs.rename(tempPath, thumbnailPath);
-            } catch (error) {
-                await fs.rm(tempPath, { force: true }).catch(() => {});
-                throw error;
-            }
+                    await fs.rename(tempPath, thumbnailPath);
+                } catch (error) {
+                    await fs.rm(tempPath, { force: true }).catch(() => undefined);
+                    throw error;
+                }
+            });
         }
 
         const thumbnail = await fs.readFile(thumbnailPath);

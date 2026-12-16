@@ -173,7 +173,9 @@ export function resetWebuiImageRetentionStoresForTests(): void {
 }
 
 function normalizeFilenames(filenames: readonly string[]): string[] {
-    const uniqueFilenames = [...new Set(filenames)];
+    // 统一小写：生成文件名恒小写，而大小写不敏感文件系统上大写变体也能 stat 通过，
+    // 精确比较会让「已保护」的图在清理任务里匹配不上而被删。
+    const uniqueFilenames = [...new Set(filenames.map((filename) => filename.toLowerCase()))];
     for (const filename of uniqueFilenames) {
         if (!isGeneratedImageFilename(filename)) {
             throw new Error('WebUI 图片保留状态包含无效文件名。');
