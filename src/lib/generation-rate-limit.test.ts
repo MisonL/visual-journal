@@ -55,6 +55,19 @@ describe('enforceGenerationRateLimit', () => {
         assert.equal(body.error.retryable, true);
     });
 
+    it('does not spend a source slot while the global bucket is full', () => {
+        const env = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        for (let index = 1; index <= 10; index += 1) {
+            enforceGenerationRateLimit(request(`198.19.0.${index}`), 'page', env);
+        }
+        // 全局满：新来源被拒，且不白扣来源额度。
+        assert.equal(enforceGenerationRateLimit(request('198.19.0.200'), 'page', env)?.status, 429);
+        // 清掉窗口后重新开始，这个来源仍能用满自己的 1 次额度。
+        resetGenerationRateLimitForTests();
+        assert.equal(enforceGenerationRateLimit(request('198.19.0.200'), 'page', env), null);
+        assert.equal(enforceGenerationRateLimit(request('198.19.0.200'), 'page', env)?.status, 429);
+    });
+
     it('does not let one client retrying past its own quota lock out everyone else', () => {
         const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
         // 单个客户端打满自己的额度后继续重试：被来源桶拒掉的请求不得再消耗全局槽位。

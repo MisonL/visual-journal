@@ -56,6 +56,13 @@ export function resolveShareCreationKey(
 const GLOBAL_CREATION_KEY = 'share:__global__';
 const GLOBAL_CREATION_MULTIPLIER = 10;
 
+function slotExceeded(key: string, max: number, now: number): boolean {
+    const state = creations.get(key);
+    if (!state) return false;
+    if (now - state.firstCreatedAt > SHARE_CREATION_WINDOW_MS) return false;
+    return state.count >= max;
+}
+
 function consumeSlot(key: string, max: number, now: number): boolean {
     prune(now);
     const state = creations.get(key);
@@ -72,8 +79,9 @@ function consumeSlot(key: string, max: number, now: number): boolean {
 export function tryConsumeShareCreation(key: string, now = Date.now(), max = MAX_SHARE_CREATIONS_PER_WINDOW): boolean {
     // 上限 <= 0 表示显式关闭配额（本地调试或信任环境）。
     if (!(max > 0)) return true;
-    // 先判来源桶：被自己额度拒掉的请求不再消耗全局槽位。伪造 XFF 每次都是
-    // 新来源、必然通过，所以下面仍会消耗全局槽位，总量封顶不受影响。
+    // 全局桶已满就直接拒绝，不白扣来源槽；否则先扣来源桶（伪造 XFF 每次都是
+    // 新来源、必然通过，下面仍会消耗全局槽位，总量封顶不受影响），再扣全局。
+    if (slotExceeded(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now)) return false;
     if (!consumeSlot(key, max, now)) return false;
     return consumeSlot(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now);
 }

@@ -70,6 +70,11 @@ export function enforceGenerationRateLimit(
     }
 
     const clientKey = resolveClientKey(request.headers, readTrustedProxyHops(env));
+    // 只读预检全局桶：已经打满时直接拒绝，不白扣来源槽（否则受害者恢复后额度被吃）。
+    const globalPrecheck = getGlobalGenerationWindow(env)?.wouldExceed(GLOBAL_RATE_LIMIT_KEY);
+    if (globalPrecheck?.blocked) {
+        return rateLimitedResponse(scope, globalPrecheck.retryAfterSeconds, clientKey);
+    }
     // 先判来源桶：已经被自己的额度拒掉的请求不再消耗全局槽位，否则单个客户端
     // 超额后的重试风暴（重连、脚本重试）就能把所有人一起锁死。伪造 XFF 的请求
     // 每次来源桶都是新的、必然放行，所以下面一定会消耗全局槽位，反伪造目标不变。

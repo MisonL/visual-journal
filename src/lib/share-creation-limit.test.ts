@@ -47,6 +47,20 @@ describe('share creation limit', () => {
         assert.equal(tryConsumeShareCreation('10.0.0.250', now, 1), false);
     });
 
+    it('does not spend a source slot while the global bucket is full', () => {
+        const now = 1_700_000_000_000;
+        // max=1 → 全局 10：先用 10 个来源打满全局。
+        for (let index = 1; index <= 10; index += 1) {
+            assert.equal(tryConsumeShareCreation(`10.1.0.${index}`, now, 1), true);
+        }
+        // 全局已满时新来源被拒，且该来源没有白扣自己的额度：
+        assert.equal(tryConsumeShareCreation('10.1.0.200', now, 1), false);
+        // 窗口滑过后，这个来源仍是全新状态，能正常用满自己的 1 次额度。
+        const later = now + SHARE_CREATION_WINDOW_MS + 1;
+        assert.equal(tryConsumeShareCreation('10.1.0.200', later, 1), true);
+        assert.equal(tryConsumeShareCreation('10.1.0.200', later, 1), false);
+    });
+
     it('does not let one client retrying past its own quota lock out everyone else', () => {
         const now = 1_700_000_000_000;
         // 同一来源打满自己的额度后继续重试：不得继续消耗全局槽位。
