@@ -796,6 +796,7 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 常见错误码：
 
 - `validation_error`
+- `request_too_large`（请求正文超过上限，`413`；页面与 Agent 入口同一码）
 - `unauthorized`
 - `configuration_error`
 - `idempotency_key_required`
@@ -806,7 +807,9 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 - `job_expired`
 - `job_orphaned`（执行中断但记录可复用，`409` + `retryable=true` + `Retry-After`；同键重试）
 - `rate_limited`（服务端按来源 IP 的本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
+- `channel_unavailable`（没有健康渠道可用，`503`）
 - `upstream_rate_limited`
+- `upstream_quota_exhausted`（上游余额/配额耗尽，`403`）
 - `upstream_auth_failed`
 - `upstream_unavailable`
 - `unexpected_error`

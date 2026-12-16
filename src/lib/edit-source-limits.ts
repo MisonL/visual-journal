@@ -41,7 +41,9 @@ export function validateEditSourceInput(input: {
         }
     }
 
-    const sourceTotalBytes = sumFileBytes(input.imageFiles);
+    // 蒙版也走同一次 multipart 传输：只算参考图会让「图 + 蒙版」恰好超过传输上限时
+    // 字段级放行、传输层 413，用户只看到「状态码 413」。
+    const sourceTotalBytes = sumFileBytes(input.imageFiles) + (input.maskFile?.size ?? 0);
     if (
         input.upstreamProfile.upload.maxTotalBytes !== undefined &&
         sourceTotalBytes > input.upstreamProfile.upload.maxTotalBytes

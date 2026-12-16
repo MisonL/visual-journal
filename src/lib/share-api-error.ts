@@ -6,6 +6,7 @@ const translationKeyByErrorCode: Record<string, string> = {
     share_access_code_required: 'share.accessCodeRequired',
     share_access_denied: 'share.accessCodeInvalid',
     share_rate_limited: 'share.accessCodeRateLimited',
+    rate_limited: 'share.createRateLimited',
     request_too_large: 'share.requestTooLarge'
 };
 

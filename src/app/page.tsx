@@ -200,7 +200,7 @@ type ApiCallRetryArgs = [
     PartialImagesCount,
     boolean
 ];
-type PasswordVerificationResult = 'valid' | 'invalid' | 'unavailable';
+type PasswordVerificationResult = 'valid' | 'invalid' | 'unavailable' | 'rate_limited';
 type FeedbackSyncInput = HistoryFeedbackSyncInput;
 type FeedbackSyncPayload = HistoryFeedbackSyncPayload;
 type FeedbackSyncScheduleOptions = {
@@ -508,6 +508,7 @@ class ApiRequestError extends Error {
 
 function getLocalizedImageRequestError(t: ReturnType<typeof useI18n>['t'], status: number | undefined): string {
     if (status === 400) return t('error.invalidRequest');
+    if (status === 413) return t('error.requestTooLarge');
     if (status === undefined) return t('error.streaming');
     return t('error.apiFailed', { status });
 }
@@ -652,6 +653,7 @@ export default function HomePage() {
         initialPasswordRequired
     );
     const [clientPasswordHash, setClientPasswordHash] = React.useState<string | null>(null);
+    const [authRetryAfterSeconds, setAuthRetryAfterSeconds] = React.useState(60);
     const [isEntryAuthenticated, setIsEntryAuthenticated] = React.useState(false);
     const [isLoading, setIsLoading] = React.useState(false);
     // 生成耗时秒数：长任务时要让用户看到「还在跑」，而不是只有一个转圈。
@@ -1554,6 +1556,16 @@ export default function HomePage() {
                 if (response.ok) {
                     return 'valid';
                 }
+                if (response.status === 429) {
+                    // 服务端已经知道要等多久（retry_after_seconds），别退化成「检查网络」。
+                    try {
+                        const result = (await response.json()) as { retry_after_seconds?: number };
+                        setAuthRetryAfterSeconds(Math.max(1, Math.round(result.retry_after_seconds ?? 60)));
+                    } catch {
+                        setAuthRetryAfterSeconds(60);
+                    }
+                    return 'rate_limited';
+                }
                 if (response.status === 401) {
                     try {
                         const result = (await response.json()) as { code?: string };
@@ -1595,8 +1607,14 @@ export default function HomePage() {
                 setIsEntryAuthenticated(true);
                 return true;
             }
-            if (verificationResult === 'unavailable') {
-                setError(createErrorNotice(t('error.authVerifyUnavailable')));
+            if (verificationResult === 'unavailable' || verificationResult === 'rate_limited') {
+                setError(
+                    createErrorNotice(
+                        verificationResult === 'rate_limited'
+                            ? t('error.authRateLimited', { seconds: authRetryAfterSeconds })
+                            : t('error.authVerifyUnavailable')
+                    )
+                );
                 return false;
             }
 
@@ -1607,6 +1625,7 @@ export default function HomePage() {
             clientPasswordHash,
             createErrorNotice,
             isPasswordRequiredByBackend,
+            authRetryAfterSeconds,
             promptForExpiredPassword,
             t,
             verifyEntryPasswordHash
@@ -1638,11 +1657,17 @@ export default function HomePage() {
                         setIsEntryAuthenticated(true);
                         return;
                     }
-                    if (storedVerificationResult === 'unavailable') {
+                    if (storedVerificationResult === 'unavailable' || storedVerificationResult === 'rate_limited') {
                         setClientPasswordHash(storedPasswordHash);
                         setPasswordDialogContext('retry');
                         setIsEntryAuthenticated(false);
-                        setError(createErrorNotice(t('error.authVerifyUnavailable')));
+                        setError(
+                            createErrorNotice(
+                                storedVerificationResult === 'rate_limited'
+                                    ? t('error.authRateLimited', { seconds: authRetryAfterSeconds })
+                                    : t('error.authVerifyUnavailable')
+                            )
+                        );
                         return;
                     }
                 }
@@ -1668,7 +1693,7 @@ export default function HomePage() {
                 window.localStorage.setItem(API_SETTINGS_LOCAL_STORAGE_KEY, JSON.stringify(storedApiSettings.settings));
             }
         });
-    }, [createErrorNotice, t, verifyEntryPasswordHash]);
+    }, [authRetryAfterSeconds, createErrorNotice, t, verifyEntryPasswordHash]);
 
     const refreshRuntimeCapabilities = React.useCallback(async (): Promise<RuntimeCapabilities | null> => {
         setIsRuntimeCapabilitiesLoading(true);

@@ -386,6 +386,7 @@ export const messages: Record<Locale, Record<string, string>> = {
         'share.accessCodeInvalid': '访问码不正确，请重试。',
         'share.accessCodeRateLimited': '访问码尝试次数过多，请稍后再试。',
         'share.requestTooLarge': '请求内容过大，请刷新页面后重试。',
+        'share.createRateLimited': '分享创建过于频繁，请稍后再试。',
         'share.unlock': '打开',
         'share.accessCodePlaceholder': '输入访问码',
         'share.accessCodeRequiredHint': '请输入访问码后再打开图片。',
@@ -591,6 +592,8 @@ export const messages: Record<Locale, Record<string, string>> = {
         'error.unauthorized': '未授权：访问码无效或缺失，请重试。',
         'error.passwordExpired': '访问码已过期或已失效，请重新输入。',
         'error.authVerifyUnavailable': '无法刷新访问权限，请检查网络或稍后重试。',
+        'error.authRateLimited': '尝试次数过多，约 {seconds} 秒后可重试。',
+        'error.requestTooLarge': '请求正文过大（含图片与蒙版），请减少图片数量或压缩后重试。',
         'error.imageAccessRefreshFailed': '无法刷新图片访问权限，请重新输入访问码后再试。',
         'error.unexpected': '发生未知错误。',
         'error.responseBodyNull': '服务返回了空响应，请重试。',
@@ -615,7 +618,9 @@ export const messages: Record<Locale, Record<string, string>> = {
         'error.adviceChannelUnavailableSingle':
             '当前唯一的图片渠道不可用，请稍后重试；持续失败请检查该渠道的配置与密钥。',
         'error.adviceValidation': '请修正请求参数后再试；这类错误不会通过重试解决。',
+        'error.adviceRequestTooLarge': '正文过大被服务器拒绝：减少参考图数量或压缩图片（蒙版也计入总量）后再试。',
         'error.adviceRateLimit': '请求被限流。请稍后重试，或降低并发和图片数量。',
+        'error.adviceRateLimitWithWait': '请求被限流，约 {seconds} 秒后可重试，或降低并发和图片数量。',
         'error.adviceUpstream': '上游或 API 中转站异常。请稍后重试，或切换可用渠道。',
         'error.adviceUpstreamSingleChannel': '上游或 API 中转站异常。请稍后重试；持续失败请检查渠道配置。',
         'error.adviceCloudflare':
@@ -1066,6 +1071,7 @@ export const messages: Record<Locale, Record<string, string>> = {
         'share.accessCodeInvalid': 'The access code is incorrect. Try again.',
         'share.accessCodeRateLimited': 'Too many access-code attempts. Try again later.',
         'share.requestTooLarge': 'The request is too large. Refresh the page and try again.',
+        'share.createRateLimited': 'Share creation is rate limited. Try again later.',
         'share.unlock': 'Open',
         'share.accessCodePlaceholder': 'Enter access code',
         'share.accessCodeRequiredHint': 'Enter the access code to open the image.',
@@ -1281,6 +1287,9 @@ export const messages: Record<Locale, Record<string, string>> = {
         'error.unauthorized': 'Unauthorized: Invalid or missing access code. Please try again.',
         'error.passwordExpired': 'The access code has expired or is no longer valid. Please enter it again.',
         'error.authVerifyUnavailable': 'Could not refresh access. Check the network or try again later.',
+        'error.authRateLimited': 'Too many attempts. Try again in about {seconds} seconds.',
+        'error.requestTooLarge':
+            'The request body is too large (images plus mask). Reduce the image count or compress and retry.',
         'error.imageAccessRefreshFailed': 'Unable to refresh image access. Enter the access code again and retry.',
         'error.unexpected': 'An unexpected error occurred.',
         'error.responseBodyNull': 'The image service returned an empty response. Try again.',
@@ -1309,7 +1318,11 @@ export const messages: Record<Locale, Record<string, string>> = {
         'error.adviceChannelUnavailableSingle':
             'The only image channel is unavailable. Retry later; if it keeps failing, check its configuration and key.',
         'error.adviceValidation': 'Correct the request parameters and try again; retrying will not fix this error.',
+        'error.adviceRequestTooLarge':
+            'The server rejected the body as too large: reduce reference images or compress them (the mask counts toward the total).',
         'error.adviceRateLimit': 'The request was rate limited. Retry later, or lower concurrency and image count.',
+        'error.adviceRateLimitWithWait':
+            'The request was rate limited. Try again in about {seconds} seconds, or lower concurrency and image count.',
         'error.adviceUpstream':
             'The upstream service or API relay is failing. Retry later, or switch to another channel.',
         'error.adviceUpstreamSingleChannel':

@@ -96,7 +96,14 @@ function buildApiErrorAdvice(
     }
     if (code === 'validation_error') return t('error.adviceValidation');
     if (status === 401 || status === 403) return t('error.adviceAuth');
-    if (status === 429) return t('error.adviceRateLimit');
+    if (status === 429) {
+        // 服务端知道 Remaining 多久（Retry-After），能给出秒数就不要让用户猜。
+        if (typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+            return t('error.adviceRateLimitWithWait', { seconds: Math.ceil(retryAfterSeconds) });
+        }
+        return t('error.adviceRateLimit');
+    }
+    if (status === 413) return t('error.adviceRequestTooLarge');
     if (status === 524) return t('error.adviceCloudflare', { url: superApiReferralUrl });
     if (isUpstreamStatus(status)) {
         return allowChannelSwitch ? t('error.adviceUpstream') : t('error.adviceUpstreamSingleChannel');
