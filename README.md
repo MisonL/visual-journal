@@ -247,7 +247,7 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 测试并发度固定为 2（计时敏感用例要求低并发，机器再大也不自动放宽），lint 与格式检查使用磁盘缓存。想加快本地反馈用 `VJ_TEST_CONCURRENCY` 提高并发度（计时敏感用例在并发 4 下已知会抖动，风险自担）：
 
 ```bash
-VJ_TEST_CONCURRENCY=2 npm test
+VJ_TEST_CONCURRENCY=4 npm test
 ```
 
 ## 常见问题
@@ -268,6 +268,7 @@ VJ_TEST_CONCURRENCY=2 npm test
 - [Hugging Face Space 部署](./docs/deployment/huggingface-space-free.md)
 - [Agent Skill](./skills/visual-journal-image-agent/SKILL.md)
 - [Agent API 参考](./skills/visual-journal-image-agent/references/api.md)
+- [界面设计说明](./docs/ui/literary-young-women-workbench-design.md)
 - [版本记录](./CHANGELOG.md)
 
 ## 技术栈
