@@ -3612,6 +3612,24 @@ describe('Agent route integration', () => {
         }
     });
 
+    it('rejects an oversized edit body before parsing the multipart form', async () => {
+        const { editImage } = await loadAgentRoutes();
+        process.env.AGENT_API_TOKEN = 'size-token';
+        const response = await editImage(
+            new Request('http://localhost/api/agent/images/edit', {
+                method: 'POST',
+                headers: {
+                    authorization: 'Bearer size-token',
+                    'content-type': 'multipart/form-data; boundary=x',
+                    'content-length': String(200 * 1024 * 1024)
+                }
+            })
+        );
+        assert.equal(response.status, 413);
+        const body = await response.json();
+        assert.equal(body.error.code, 'validation_error');
+    });
+
     it('applies the shared creation quota to artifact shares', async () => {
         const { generateImage, createArtifactShare } = await loadAgentRoutes();
         const upstream = await startImageUpstream(() => ({ data: [{ b64_json: PNG_BASE64 }] }));

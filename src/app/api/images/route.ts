@@ -16,7 +16,7 @@ import {
     resolveEffectiveCredential
 } from '@/lib/channel-router';
 import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
-import { MAX_IMAGE_REQUEST_BODY_BYTES } from '@/lib/image-request-limits';
+import { MAX_IMAGE_MULTIPART_BODY_BYTES } from '@/lib/image-request-limits';
 import {
     RequestValidationError,
     assertSafeApiOverride,
@@ -642,7 +642,7 @@ export async function POST(request: NextRequest) {
         }
         // 鉴权/跨站/体积是纯请求头判断，全部前置到 multipart 解析之前：
         // 未授权的超大正文不该先被整份读进内存。
-        const oversizedBody = rejectOversizedRequestBody(request, MAX_IMAGE_REQUEST_BODY_BYTES);
+        const oversizedBody = rejectOversizedRequestBody(request, MAX_IMAGE_MULTIPART_BODY_BYTES);
         if (oversizedBody) return oversizedBody;
         const appPassword = process.env.APP_PASSWORD?.trim();
         // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
