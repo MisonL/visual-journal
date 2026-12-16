@@ -1,3 +1,4 @@
+import { appLogger } from './app-logger';
 import type { ValidOutputFormat } from './image-request-utils';
 import { CHINESE_POSITIVE_INTEGER_MESSAGES, readPositiveIntegerFromEnv } from './positive-integer-config.mjs';
 import crypto from 'crypto';
@@ -83,9 +84,18 @@ export function verifyPasswordHash(clientPasswordHash: string, serverPassword: s
  * 现在默认用进程内随机密钥，密码只参与消息；要跨重启保持会话就显式设置
  * APP_TOKEN_SECRET。
  */
+let warnedMissingTokenSecret = false;
+
 function getAccessTokenSecret(): string {
     const explicit = process.env.APP_TOKEN_SECRET?.trim();
     if (explicit) return explicit;
+    if (process.env.NODE_ENV === 'production' && !warnedMissingTokenSecret) {
+        // 多进程/多副本部署各进程密钥不同，会话会随机失效；单进程只是重启掉登录。
+        warnedMissingTokenSecret = true;
+        appLogger.warn(
+            'APP_TOKEN_SECRET 未设置：访问令牌使用进程内随机密钥，重启后会话失效，多实例部署必须设置同一个值。'
+        );
+    }
     if (processTokenSecret === undefined) {
         processTokenSecret = crypto.randomBytes(32).toString('hex');
     }
