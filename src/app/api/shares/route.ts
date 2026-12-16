@@ -1,4 +1,5 @@
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { readBoundedFormData } from '@/lib/bounded-form-data';
 import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { verifyAccessToken } from '@/lib/server-runtime';
@@ -109,12 +110,15 @@ export async function POST(request: NextRequest) {
         return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
     }
 
-    let form: FormData;
-    try {
-        form = await request.formData();
-    } catch {
+    // 头预检已在上面；这里再做流上计数，堵住 chunked 无长度头的路径。
+    const boundedForm = await readBoundedFormData(request, MAX_SHARE_IMAGE_BYTES + 1 * 1024 * 1024);
+    if (!boundedForm.ok) {
+        if (boundedForm.reason === 'too_large') {
+            return jsonError('request_too_large', '请求正文过大。', 413);
+        }
         return jsonError('invalid_form_data', '分享请求格式无效。', 400);
     }
+    const form = boundedForm.value;
 
     const image = form.get('image');
     if (!isUploadedImage(image)) {

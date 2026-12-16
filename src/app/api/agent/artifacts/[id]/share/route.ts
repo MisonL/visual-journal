@@ -5,6 +5,7 @@ import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
 import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
 import { tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
+import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { createImageShare } from '@/lib/share-store';
 import fs from 'fs/promises';
 import { NextRequest, NextResponse } from 'next/server';
@@ -136,14 +137,24 @@ async function readShareRequestBody(request: Request): Promise<ShareRequestBody>
             retryable: false
         });
     }
-    const body = (await request.json().catch(() => {
+    const parsedBody = await readBoundedJsonBody(request, 4096);
+    if (!parsedBody.ok) {
+        if (parsedBody.reason === 'too_large') {
+            throw new AgentApiError({
+                code: 'validation_error',
+                message: '分享请求正文过大。',
+                status: 413,
+                retryable: false
+            });
+        }
         throw new AgentApiError({
             code: 'validation_error',
             message: '分享请求 JSON 无效。',
             status: 400,
             retryable: false
         });
-    })) as unknown;
+    }
+    const body = parsedBody.value;
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         throw new AgentApiError({
             code: 'validation_error',
@@ -167,7 +178,7 @@ function isMissingArtifactFileError(error: unknown): boolean {
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     const requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const { id } = await params;
         const body = await readShareRequestBody(request);
         const store = await ensureAgentStateStoreReady();

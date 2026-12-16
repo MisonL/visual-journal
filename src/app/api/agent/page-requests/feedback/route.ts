@@ -1,3 +1,4 @@
+import { MAX_MUTATION_JSON_BODY_BYTES, readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { createRequestId } from '@/lib/agent-state-store';
 import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
@@ -14,7 +15,7 @@ const MAX_PAGE_REQUEST_IDS = 50;
 export async function POST(request: NextRequest) {
     const requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const body = await readJsonBody(request);
         const ids = readPageRequestIds(body.ids);
         const store = await getFeedbackStore();
@@ -44,14 +45,13 @@ export async function POST(request: NextRequest) {
 }
 
 async function readJsonBody(request: NextRequest): Promise<Record<string, unknown>> {
-    try {
-        return readBodyObject(await request.json());
-    } catch (error) {
-        if (error instanceof SyntaxError) {
-            throw new FeedbackValidationError('请求体必须是有效 JSON。');
-        }
-        throw error;
+    const parsed = await readBoundedJsonBody(request, MAX_MUTATION_JSON_BODY_BYTES);
+    if (!parsed.ok) {
+        throw new FeedbackValidationError(
+            parsed.reason === 'too_large' ? '请求正文过大。' : '请求体必须是有效 JSON。'
+        );
     }
+    return readBodyObject(parsed.value);
 }
 
 function readBodyObject(value: unknown): Record<string, unknown> {

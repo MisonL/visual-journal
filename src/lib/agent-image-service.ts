@@ -102,6 +102,8 @@ import {
 } from './image-upstream-strategy';
 import { createImagesApiGenerateStream } from './images-api-stream';
 import { buildOpenAIImageRequestOptions, createOpenAIImageClientOptions } from './openai-image-transport';
+import { readBoundedFormData } from './bounded-form-data';
+import { readBoundedJsonBody } from './bounded-json-body';
 import { exceedsDeclaredBodyLimit } from './request-body-limit';
 import {
     createResponsesImageStream,
@@ -294,7 +296,10 @@ export async function agentBeginResultResponse(
     if (beginResult.type === 'conflict') {
         throw new AgentApiError({
             code: 'idempotency_conflict',
-            message: 'Idempotency-Key 已被不同请求正文使用。',
+            message:
+                beginResult.reason === 'expired'
+                    ? '该 Idempotency-Key 对应的请求已过期，请使用新的幂等键重试。'
+                    : 'Idempotency-Key 已被不同请求正文使用。',
             status: 409,
             retryable: false
         });
@@ -1346,13 +1351,15 @@ export async function parseAgentGenerateRequest(request: Request): Promise<Agent
     if (!contentType.includes('application/json')) {
         throw new RequestValidationError('Agent 生成端点要求使用 application/json。', 415);
     }
-    let body: unknown;
-    try {
-        body = await request.json();
-    } catch {
-        throw new RequestValidationError('请求正文必须是有效 JSON。', 422);
+    // JSON 路径同样要有界：裸 request.json() 把任意大正文读进内存再校验。
+    const parsedBody = await readBoundedJsonBody(request, 2 * 1024 * 1024);
+    if (!parsedBody.ok) {
+        throw new RequestValidationError(
+            parsedBody.reason === 'too_large' ? '请求正文过大。' : '请求正文必须是有效 JSON。',
+            parsedBody.reason === 'too_large' ? 413 : 422
+        );
     }
-    return validateAgentGenerateRequest(body);
+    return validateAgentGenerateRequest(parsedBody.value);
 }
 
 export async function parseAgentEditFormData(request: Request): Promise<FormData> {
@@ -1365,12 +1372,14 @@ export async function parseAgentEditFormData(request: Request): Promise<FormData
         request.body?.cancel().catch(() => undefined);
         throw new RequestValidationError('请求正文过大。', 413);
     }
-    let formData: FormData;
-    try {
-        formData = await request.formData();
-    } catch {
+    const boundedForm = await readBoundedFormData(request, MAX_IMAGE_MULTIPART_BODY_BYTES);
+    if (!boundedForm.ok) {
+        if (boundedForm.reason === 'too_large') {
+            throw new RequestValidationError('请求正文过大。', 413);
+        }
         throw new RequestValidationError('请求正文必须是有效的 multipart/form-data。', 422);
     }
+    const formData = boundedForm.value;
     validateAgentEditUnsupportedFields(formData);
     return formData;
 }
@@ -1393,8 +1402,14 @@ function validateAgentEditUnsupportedFields(formData: FormData): void {
 export async function deleteAgentArtifactFiles(store: AgentStateStore, id: string): Promise<boolean> {
     const artifact = await store.getArtifact(id);
     if (!artifact) return false;
-    await deleteArtifactFileIfAllowed(artifact.filepath);
+    // 先删元数据再删文件：反过来时若删库失败，会留下「元数据在、文件没了」的
+    // 404 记录；先删元数据最多留下无主文件（磁盘残留，用户可见行为正确）。
     await store.deleteArtifact(id);
+    try {
+        await deleteArtifactFileIfAllowed(artifact.filepath);
+    } catch (error) {
+        appLogger.error('删除产物文件失败，元数据已移除。', error);
+    }
     // 一个请求可能有多个产物：删掉其中一张不能把整次成功结果判死，
     // 否则剩余产物还在、response_json 却被清空，同一个幂等键只能回放失败。
     const remaining = await store.listArtifactsForRequest(artifact.requestId);
@@ -1404,15 +1419,19 @@ export async function deleteAgentArtifactFiles(store: AgentStateStore, id: strin
             await store.completeRequest({
                 requestId: record.requestId,
                 response: buildRecoveredResponse(record, remaining),
-                artifacts: []
+                artifacts: [],
+                ownerId: record.leaseOwner ?? undefined
             });
         }
         return true;
     }
+    const record = await store.getRequest(artifact.requestId);
     await store.failRequest({
         requestId: artifact.requestId,
         // 这是最后一张产物：结果本身已经不存在，才允许覆盖成功状态。
         releaseSucceededResult: true,
+        // 带上当前记录的租约归属：租约已被接管时不该覆盖新执行的结果。
+        ownerId: record?.leaseOwner ?? undefined,
         error: {
             error: {
                 code: 'artifact_not_found',

@@ -1,3 +1,4 @@
+import { MAX_MUTATION_JSON_BODY_BYTES, readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { appLogger } from '@/lib/app-logger';
 import {
     feedbackRecordToResponse,
@@ -71,9 +72,17 @@ export async function PUT(request: NextRequest) {
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
 
+    const parsedBody = await readBoundedJsonBody(request, MAX_MUTATION_JSON_BODY_BYTES);
+    if (!parsedBody.ok) {
+        return jsonError(
+            parsedBody.reason === 'too_large' ? 'request_too_large' : 'invalid_feedback_request',
+            parsedBody.reason === 'too_large' ? '请求正文过大。' : '反馈请求格式无效。',
+            parsedBody.reason === 'too_large' ? 413 : 400
+        );
+    }
     let records: FeedbackRecord[];
     try {
-        records = buildRecords(readBodyObject(await request.json()));
+        records = buildRecords(readBodyObject(parsedBody.value));
     } catch (error) {
         const message = error instanceof Error ? error.message : '反馈请求格式无效。';
         return jsonError('invalid_feedback_request', message, 400);
@@ -100,8 +109,16 @@ export async function DELETE(request: NextRequest) {
 
     let targets: FeedbackTarget[];
     let deletedAt: string | undefined;
+    const parsedBody = await readBoundedJsonBody(request, MAX_MUTATION_JSON_BODY_BYTES);
+    if (!parsedBody.ok) {
+        return jsonError(
+            parsedBody.reason === 'too_large' ? 'request_too_large' : 'invalid_feedback_delete_request',
+            parsedBody.reason === 'too_large' ? '请求正文过大。' : '反馈删除请求格式无效。',
+            parsedBody.reason === 'too_large' ? 413 : 400
+        );
+    }
     try {
-        const body = readBodyObject(await request.json());
+        const body = readBodyObject(parsedBody.value);
         targets = readTargets(body.targets);
         deletedAt = normalizeFeedbackDeletedAt(body.deletedAt ?? body.deleted_at);
     } catch (error) {
