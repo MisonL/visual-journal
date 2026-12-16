@@ -373,7 +373,12 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         if (artifacts.length === 0) return;
         const db = this.requireDb();
         const transaction = db.transaction(() => {
-            if (ownerId && !this.leaseStillOurs(db, artifacts[0].requestId, ownerId)) return;
+            // 逐条校验归属：只查第一行的话，跨请求拼进来的其余产物会绕过租约检查。
+            if (ownerId) {
+                for (const artifact of artifacts) {
+                    if (!this.leaseStillOurs(db, artifact.requestId, ownerId)) return;
+                }
+            }
             this.insertArtifacts(artifacts);
         });
         transaction();
@@ -728,6 +733,8 @@ function cryptoRandomId(): string {
 type SqliteMigration = {
     id: string;
     sql: string;
+    /** 该迁移在目标库上已经生效（例如列已由引导 SQL 建好）时跳过执行，只记账。 */
+    skipIf?: (db: Database.Database) => boolean;
 };
 
 const SQLITE_MIGRATION_TABLE_SCHEMA = `
@@ -824,9 +831,13 @@ CREATE INDEX IF NOT EXISTS idx_result_feedback_updated_at ON result_feedback(upd
     },
     {
         id: '004_agent_request_lease_owner',
+        // 由 database/sqlite-agent-state.sql 引导出来的库（或任何手工建库）已经带
+        // 这一列：SQLite 没有 ADD COLUMN IF NOT EXISTS，必须先判再改，否则 init
+        // 直接以 duplicate column 失败，升级后所有 agent/分享/反馈路径全 500。
         sql: `
 ALTER TABLE agent_requests ADD COLUMN lease_owner TEXT;
-`
+`,
+        skipIf: (db: Database.Database) => sqliteTableHasColumn(db, 'agent_requests', 'lease_owner')
     }
 ];
 
@@ -847,7 +858,9 @@ function runSqliteMigrations(db: Database.Database): void {
                 }
                 continue;
             }
-            db.exec(migration.sql);
+            if (!migration.skipIf?.(db)) {
+                db.exec(migration.sql);
+            }
             db.prepare('INSERT INTO state_schema_migrations (id, checksum, applied_at) VALUES (?, ?, ?)').run(
                 migration.id,
                 checksum,
@@ -864,6 +877,11 @@ function runSqliteMigrations(db: Database.Database): void {
 export const SQLITE_SCHEMA = [SQLITE_MIGRATION_TABLE_SCHEMA, ...SQLITE_MIGRATIONS.map((migration) => migration.sql)]
     .map((sql) => sql.trim())
     .join('\n\n');
+
+function sqliteTableHasColumn(db: Database.Database, table: string, column: string): boolean {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    return columns.some((row) => row.name === column);
+}
 
 function ensureSqliteMigrationChecksumColumn(db: Database.Database): void {
     const columns = db.prepare('PRAGMA table_info(state_schema_migrations)').all() as Array<{ name: string }>;

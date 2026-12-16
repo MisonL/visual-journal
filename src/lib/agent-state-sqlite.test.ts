@@ -3,7 +3,7 @@ import { SQLITE_SCHEMA, SqliteAgentStateStore } from './agent-state-sqlite';
 import { hashAgentPayload, type AgentArtifactRecord } from './agent-state-store';
 import Database from 'better-sqlite3';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -21,6 +21,26 @@ describe('SqliteAgentStateStore', () => {
     after(async () => {
         await store.close();
         await rm(tempDir, { recursive: true, force: true });
+    });
+
+    it('initialises a database bootstrapped from database/sqlite-agent-state.sql', async () => {
+        // 老部署用 .sql 直接建库时没有迁移记录；迁移 004 是裸 ALTER TABLE，
+        // 之前会在已有 lease_owner 列上以 duplicate column 失败并让 init 直接抛错。
+        const bootstrapPath = path.join(tempDir, 'bootstrapped.sqlite');
+        const bootstrapDb = new Database(bootstrapPath);
+        bootstrapDb.exec(await readFile(path.join(process.cwd(), 'database', 'sqlite-agent-state.sql'), 'utf8'));
+        bootstrapDb.close();
+
+        const bootstrapped = new SqliteAgentStateStore(bootstrapPath);
+        try {
+            await bootstrapped.init();
+            const columns = new Database(bootstrapPath).prepare('PRAGMA table_info(agent_requests)').all() as Array<{
+                name: string;
+            }>;
+            assert.ok(columns.some((column) => column.name === 'lease_owner'));
+        } finally {
+            await bootstrapped.close();
+        }
     });
 
     it('scopes lease renewal and terminal writes to the current owner', async () => {
