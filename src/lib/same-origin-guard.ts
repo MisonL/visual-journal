@@ -7,6 +7,15 @@
  * 没有 Origin 的请求（curl、服务端互调）照常放行，不改变脚本用法。
  */
 
+/** 服务端构造的 Request 不一定带 Host 头，退回到请求 URL 里的 host。 */
+function hostFromRequestUrl(url: string): string {
+    try {
+        return new URL(url).host;
+    } catch {
+        return '';
+    }
+}
+
 /**
  * 返回 true 表示这次请求来自其它站点，应当拒绝。
  *
@@ -27,9 +36,12 @@ export function isCrossSiteRequest(request: Request): boolean {
     }
     if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return true;
 
-    const hostHeader = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '')
-        .split(',')[0]
-        .trim();
+    // 优先 Host：反代若原样透传客户端的 X-Forwarded-Host，优先读它会让
+    // 「Origin: evil.com + X-Forwarded-Host: evil.com」直接通过。只有 Host 缺失
+    // （部分平台的内部请求）才退回 X-Forwarded-Host。反代应保留原始 Host。
+    const hostHeader =
+        (request.headers.get('host') || request.headers.get('x-forwarded-host') || '').split(',')[0].trim() ||
+        hostFromRequestUrl(request.url);
     if (!hostHeader) return false;
 
     let requestHost: string;

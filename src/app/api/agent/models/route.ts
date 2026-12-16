@@ -2,8 +2,21 @@ import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { buildAgentModelDirectory, probeAgentModelDirectory } from '@/lib/agent-model-directory';
 import { createRequestId } from '@/lib/agent-state-store';
 import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import { RequestRateWindow, readTrustedProxyHops, resolveClientKey } from '@/lib/request-rate-limit';
 import { verifyAccessToken } from '@/lib/server-runtime';
 import { NextRequest, NextResponse } from 'next/server';
+
+// 探针对每个渠道发真实出站请求：持令牌者循环触发会持续消耗上游配额，
+// 所以单独限一个窗口（与生成额度分开，生成限额不该被探测吃掉）。
+const PROBE_WINDOW_MAX = 5;
+const PROBE_WINDOW_MS = 60_000;
+let cachedProbeWindow: RequestRateWindow | null = null;
+
+function consumeProbeQuota(request: NextRequest): { retryAfterSeconds: number } | null {
+    cachedProbeWindow ??= new RequestRateWindow({ max: PROBE_WINDOW_MAX, windowMs: PROBE_WINDOW_MS });
+    const decision = cachedProbeWindow.consume(resolveClientKey(request.headers, readTrustedProxyHops()));
+    return decision.allowed ? null : { retryAfterSeconds: decision.retryAfterSeconds };
+}
 
 export async function GET(request: NextRequest) {
     const probe = request.nextUrl.searchParams.get('probe') === 'true';
@@ -15,6 +28,16 @@ export async function GET(request: NextRequest) {
             if (!authenticated) redactUnauthenticatedDirectory(directory);
             return NextResponse.json(directory, {
                 headers: { 'cache-control': 'private, max-age=30' }
+            });
+        }
+        const probeLimited = consumeProbeQuota(request);
+        if (probeLimited) {
+            throw new AgentApiError({
+                code: 'rate_limited',
+                message: '模型探测过于频繁，请稍后再试。',
+                status: 429,
+                retryable: true,
+                retryAfterSeconds: probeLimited.retryAfterSeconds
             });
         }
         const directory = await probeAgentModelDirectory(process.env);
@@ -42,7 +65,7 @@ function authorizeModelRequest(request: NextRequest, probe: boolean): boolean {
     }
     if (!probe) {
         try {
-            assertAgentAuthorized(request.headers);
+            assertAgentAuthorized(request);
             return true;
         } catch {
             // Declaration reads remain available without credentials, but only
@@ -51,7 +74,7 @@ function authorizeModelRequest(request: NextRequest, probe: boolean): boolean {
         }
     }
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         return true;
     } catch (error) {
         const accessCookie = request.cookies.get('gptImageAccess')?.value;

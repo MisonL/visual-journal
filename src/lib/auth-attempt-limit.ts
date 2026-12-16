@@ -14,7 +14,10 @@ const DEFAULT_WINDOW_MS = 15 * 60_000;
 // 兜底：伪造仍受 100 次/15 分钟约束，而「锁死所有访问者」的 DoS 门槛也从
 // 10 次抬高到 100 次。
 const GLOBAL_BUCKET_MULTIPLIER = 10;
-const GLOBAL_BUCKET_KEY = 'login:__global__';
+// 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。
+function globalBucketKeyFor(scope: AuthAttemptScope): string {
+    return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
+}
 
 function readPositiveInt(raw: string | undefined): number | undefined {
     const value = raw?.trim();
@@ -139,7 +142,7 @@ export function enforceAuthAttemptLimitForHeaders(
     }
     const window = getAuthAttemptWindow(env);
     if (!window) return null;
-    const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(GLOBAL_BUCKET_KEY);
+    const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(globalBucketKeyFor(scope));
     const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env, scope));
     if (!decision.blocked) return null;
     // 日志只在这一处记（页面包装器不再重复记）：Agent 侧的 429 也要留痕。
@@ -160,7 +163,7 @@ export function recordAuthFailureForHeaders(
         return;
     }
     getAuthAttemptWindow(env)?.consume(clientKeyOf(headers, env, scope));
-    getGlobalAttemptWindow(env)?.consume(GLOBAL_BUCKET_KEY);
+    getGlobalAttemptWindow(env)?.consume(globalBucketKeyFor(scope));
 }
 
 export function clearAuthAttemptsForHeaders(
@@ -173,5 +176,5 @@ export function clearAuthAttemptsForHeaders(
         return;
     }
     getAuthAttemptWindow(env)?.clear(clientKeyOf(headers, env, scope));
-    getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
+    getGlobalAttemptWindow(env)?.clear(globalBucketKeyFor(scope));
 }

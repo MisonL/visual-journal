@@ -33,7 +33,18 @@ export async function POST(request: NextRequest) {
     }
 
     const clientPasswordHash = requestBody.passwordHash;
-    if (!clientPasswordHash || !verifyPasswordHash(clientPasswordHash, appPassword)) {
+    if (typeof clientPasswordHash !== 'string' || !clientPasswordHash) {
+        // 缺哈希不算失败尝试：否则空 body 连发就能把全局桶打满、锁死所有登录者。
+        return NextResponse.json(
+            {
+                authenticated: false,
+                error: 'Unauthorized: Invalid access code.',
+                code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing
+            },
+            { status: 401 }
+        );
+    }
+    if (!verifyPasswordHash(clientPasswordHash, appPassword)) {
         recordAuthFailure(request);
         return NextResponse.json(
             {

@@ -12,7 +12,7 @@ type RouteContext = {
 export async function GET(request: NextRequest, context: RouteContext) {
     let requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const { id } = await context.params;
         const store = await ensureAgentStateStoreReady();
         const record = assertReadableJobRecord(await store.getRequest(id), id);

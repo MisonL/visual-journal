@@ -200,7 +200,7 @@ function isRuntimeCapabilitiesAuthorized(request: NextRequest | undefined): bool
     // caller instead of treating the missing request as authorized.
     if (!request) return false;
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         return true;
     } catch {
         if (configuredPassword && verifyAccessToken(request.cookies.get('gptImageAccess')?.value, configuredPassword)) {
