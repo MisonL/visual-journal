@@ -12,6 +12,13 @@ const FULL_VERIFY_PLAN = [
     { name: 'format:check', command: 'npm', args: ['run', 'format:check'] },
     { name: 'lint:scripts', command: 'npm', args: ['run', 'lint:scripts'] },
     { name: 'build', command: 'npm', args: ['run', 'build'] },
+    // 产物断言必须跟在 build 之后：.next 不存在时脚本会 skip，放在构建前等于
+    // 静默跳过 CSP 检查；CI 已单独补跑这条，本地基线也要同构。
+    {
+        name: 'middleware-manifest',
+        command: 'node',
+        args: ['--test', 'scripts/middleware-manifest.test.mjs']
+    },
     { name: 'diff-check', command: 'git', args: ['diff', '--check'] },
     { name: 'diff-cached-check', command: 'git', args: ['diff', '--cached', '--check'] }
 ];
@@ -31,7 +38,9 @@ const POSTGRES_VERIFY_STEP = { name: 'test:postgres', command: 'npm', args: ['ru
 
 export function buildVerifyPlan(options = {}) {
     const source = options.quick ? QUICK_VERIFY_PLAN : FULL_VERIFY_PLAN;
-    const plan = source.filter((step) => !(options.skipBuild && step.name === 'build'));
+    const plan = source.filter(
+        (step) => !(options.skipBuild && (step.name === 'build' || step.name === 'middleware-manifest'))
+    );
     if (!options.postgres) return plan;
     const firstDiffCheckIndex = plan.findIndex((step) => step.name.startsWith('diff-'));
     if (firstDiffCheckIndex === -1) return [...plan, POSTGRES_VERIFY_STEP];

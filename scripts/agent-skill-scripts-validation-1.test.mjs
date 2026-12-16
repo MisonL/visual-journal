@@ -1534,9 +1534,12 @@ describe('Agent skill script argument validation (1/4)', () => {
                     );
                     let result;
                     try {
+                        // 2 秒对「spawn 子进程 + 同时进两个请求」在高负载机器上太紧
+                        //（CI 并行、verify 构建同时进行时会偶发超时）；放宽到 8 秒，
+                        // 仍在子进程 10 秒预算内，不改变「释放前两个请求要先进来」的语义。
                         await waitWithTimeout(
                             twoGenerateRequestsEntered.promise,
-                            2_000,
+                            8_000,
                             'expected two generate requests to enter before any response was released'
                         );
                         assert.equal(maxActiveGenerateRequests, 2);

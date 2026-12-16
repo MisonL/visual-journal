@@ -29,6 +29,9 @@ export function buildTestEnvironment(baseEnvironment = process.env) {
     return environment;
 }
 
+// 注意：packages/dsh-plugin 的测试不在全量扫描范围内——它是独立发布的 DSH
+// 插件包，lib 依赖宿主提供的 @deepseek-ai/* peer 依赖，根 `npm ci` 装不出来。
+// 需要时在 packages/dsh-plugin 目录里装好依赖后跑它自己的 `npm test`。
 function collectTestFiles(root, directory, suffixes, files) {
     const currentDirectory = path.join(root, directory);
     for (const entry of readdirSync(currentDirectory, { withFileTypes: true })) {

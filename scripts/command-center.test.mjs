@@ -75,6 +75,7 @@ describe('Command center scripts', () => {
                 'format:check',
                 'lint:scripts',
                 'build',
+                'middleware-manifest',
                 'diff-check',
                 'diff-cached-check'
             ]
@@ -125,6 +126,7 @@ describe('Command center scripts', () => {
                 'format:check',
                 'lint:scripts',
                 'build',
+                'middleware-manifest',
                 'test:postgres',
                 'diff-check',
                 'diff-cached-check'
