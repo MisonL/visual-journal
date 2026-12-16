@@ -66,7 +66,8 @@ function printHelp() {
 Options:
   --quick        Run script tests, script syntax checks, and git diff whitespace checks.
   --postgres     Include the live PostgreSQL gate with npm run test:postgres.
-  --skip-build   Run the full plan without npm run build.
+  --skip-build   Run the full plan without npm run build (also skips the
+                 post-build CSP artifact check, which needs .next).
   --help         Show this help.`);
 }
 

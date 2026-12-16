@@ -9,7 +9,9 @@
 使用 Node.js `>=22.15.0`、npm 和提交的 `package-lock.json`。首次安装运行 `npm ci --strict-allow-scripts`；运行 `npm run dev` 在 `http://localhost:4783` 启动 Turbopack 开发服务。常用命令如下：
 
 ```bash
-npm test                              # 全部单元与契约测试
+npm test                              # 全部单元与契约测试（不含 packages/dsh-plugin：
+                                      # 它依赖宿主提供的 @deepseek-ai peer 依赖，
+                                      # 在 packages/dsh-plugin 目录里跑它自己的 npm test）
 npm test -- src/lib/image-service.test.ts  # 定向测试
 npm run lint                          # ESLint 检查 src/ 与 scripts/
 npm run format:check                  # Prettier 检查
