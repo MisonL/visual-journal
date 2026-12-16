@@ -73,6 +73,7 @@ import {
     type ImageStreamMode,
     type ImageStreamingStrategy
 } from '@/lib/image-upstream-strategy';
+import { createLogThrottle } from '@/lib/log-throttle';
 import { createOpenAIImageClientOptions } from '@/lib/openai-image-transport';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
@@ -627,28 +628,36 @@ function readBooleanAlias(formData: FormData, ...fields: string[]): boolean | un
 // 解析前的「上传尝试」双桶：密码在 multipart 正文里，解析前无法验身份，
 // 没有密码的正文会白白解析最多 101MB。这个桶不占生成额度，只约束上传频率
 //（正常用户每分钟几张图，30 次足够；伪造 XFF 由全局桶兜底）。
-let lastMissingHashWarnAt = 0;
+const requestLogThrottle = createLogThrottle();
 
 function warnMissingPasswordHash(): void {
-    const now = Date.now();
-    if (now - lastMissingHashWarnAt < 60_000) return;
-    lastMissingHashWarnAt = now;
+    if (!requestLogThrottle.shouldLog('missing-hash')) return;
     appLogger.warn('收到缺少访问码哈希的图片请求，已按未鉴权处理（同类日志每分钟最多一条）。');
 }
 
 function readUploadAttemptMax(): number {
-    const raw = Number(process.env.VJ_UPLOAD_ATTEMPT_MAX);
-    return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 30;
+    // 空值按「未设置走默认」处理（与其它 VJ_* 变量一致），不能让一个空行静默关掉防线。
+    const raw = process.env.VJ_UPLOAD_ATTEMPT_MAX?.trim();
+    if (!raw) return 30;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 30;
 }
 const UPLOAD_ATTEMPT_WINDOW_MS = 60_000;
 const UPLOAD_ATTEMPT_GLOBAL_KEY = 'upload:__global__';
 let uploadAttemptWindow: RequestRateWindow | null = null;
 let uploadAttemptGlobalWindow: RequestRateWindow | null = null;
+let uploadAttemptWindowMax = -1;
 
 function enforceUploadAttemptLimit(request: Request): NextResponse | null {
     const max = readUploadAttemptMax();
+    // max 变了就重建窗口：读取函数每次请求都读 env，窗口不跟会让人以为改配置没用。
+    if (uploadAttemptWindowMax !== max) {
+        uploadAttemptWindowMax = max;
+        uploadAttemptWindow = null;
+        uploadAttemptGlobalWindow = null;
+    }
     uploadAttemptWindow ??= new RequestRateWindow({
-        max: max > 0 ? max : 1,
+        max: Math.max(1, max),
         windowMs: UPLOAD_ATTEMPT_WINDOW_MS
     });
     uploadAttemptGlobalWindow ??= new RequestRateWindow({
@@ -679,6 +688,7 @@ function enforceUploadAttemptLimit(request: Request): NextResponse | null {
 export function resetUploadAttemptLimitForTests(): void {
     uploadAttemptWindow = null;
     uploadAttemptGlobalWindow = null;
+    uploadAttemptWindowMax = -1;
 }
 
 export async function POST(request: NextRequest) {
@@ -707,7 +717,9 @@ export async function POST(request: NextRequest) {
         // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
         // 不触发预检，也能把上游额度刷掉。这里至少拦住其它站点的来源。
         if (!appPassword && isCrossSiteRequest(request)) {
-            appLogger.warn('拒绝跨站来源的图片请求。', requestLogContext);
+            if (requestLogThrottle.shouldLog('cross-site')) {
+                appLogger.warn('拒绝跨站来源的图片请求（同类日志每分钟最多一条）。', requestLogContext);
+            }
             return NextResponse.json(
                 { error: '未授权：不允许跨站来源发起的请求。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
                 { status: 403 }

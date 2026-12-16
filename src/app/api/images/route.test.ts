@@ -104,6 +104,31 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         delete process.env.APP_PASSWORD;
     });
 
+    it('treats an empty VJ_UPLOAD_ATTEMPT_MAX as the default instead of disabling it', async () => {
+        process.env.VJ_UPLOAD_ATTEMPT_MAX = '';
+        const { POST, resetUploadAttemptLimitForTests } = await import('./route');
+        resetUploadAttemptLimitForTests();
+        const attempt = () =>
+            new NextRequest('http://localhost/api/images', {
+                method: 'POST',
+                headers: {
+                    'x-forwarded-for': '198.51.100.99',
+                    'content-type': 'multipart/form-data; boundary=x'
+                },
+                body: 'not-a-form'
+            });
+        let limited = false;
+        for (let index = 1; index <= 40; index += 1) {
+            if ((await POST(attempt())).status === 429) {
+                limited = true;
+                break;
+            }
+        }
+        // 空值若被当成 0，就等于静默关掉解析前防线。
+        assert.equal(limited, true);
+        delete process.env.VJ_UPLOAD_ATTEMPT_MAX;
+    });
+
     it('rejects an oversized multipart body before parsing it', async () => {
         const { POST } = await import('./route');
         const response = await POST(

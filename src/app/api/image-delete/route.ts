@@ -2,6 +2,7 @@ import { appLogger } from '@/lib/app-logger';
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { isGeneratedImageFilename, isValidImageFilename } from '@/lib/image-request-utils';
+import { createLogThrottle } from '@/lib/log-throttle';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLock } from '@/lib/webui-image-retention-lock';
@@ -26,13 +27,17 @@ type FileDeletionResult = {
 
 export const MAX_DELETE_BATCH_SIZE = 100;
 
+const requestLogThrottle = createLogThrottle();
+
 export async function POST(request: NextRequest) {
     // 删除不可恢复：任何其它站点的页面都不许触发，即使当前没设访问码。
     // 未设访问码时本机端口对任意网页开放，跨站简单请求不触发预检。
     // 跨站守卫比 /api/images 更严（那边只在未配置密码时拦）：删除不可恢复，
     // 从严不误伤合法自建页面——本仓库自带页面全部同源调用。
     if (isCrossSiteRequest(request)) {
-        appLogger.warn('拒绝跨站来源的图片删除请求。');
+        if (requestLogThrottle.shouldLog('cross-site')) {
+            appLogger.warn('拒绝跨站来源的图片删除请求（同类日志每分钟最多一条）。');
+        }
         return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
     }
     const parsedBody = await readBoundedJsonBody(request);
@@ -40,7 +45,9 @@ export async function POST(request: NextRequest) {
         if (parsedBody.reason === 'too_large') {
             return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });
         }
-        appLogger.error('解析 /api/image-delete 请求正文失败。');
+        if (requestLogThrottle.shouldLog('bad-body')) {
+            appLogger.error('解析 /api/image-delete 请求正文失败（同类日志每分钟最多一条）。');
+        }
         return NextResponse.json({ error: '请求正文无效：必须是 JSON。' }, { status: 400 });
     }
     const requestBody = parsedBody.value as DeleteRequestBody;
@@ -59,7 +66,9 @@ export async function POST(request: NextRequest) {
         const clientPasswordHash = requestBody.passwordHash;
 
         if (!clientPasswordHash) {
-            appLogger.error('删除操作缺少访问码哈希。');
+            if (requestLogThrottle.shouldLog('missing-hash')) {
+                appLogger.error('删除操作缺少访问码哈希（同类日志每分钟最多一条）。');
+            }
             return NextResponse.json({ error: '未授权：缺少访问码哈希。' }, { status: 401 });
         }
         if (!verifyPasswordHash(clientPasswordHash, appPassword)) {

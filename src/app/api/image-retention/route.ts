@@ -2,6 +2,7 @@ import { appLogger } from '@/lib/app-logger';
 import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@/lib/auth-attempt-limit';
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { isGeneratedImageFilename } from '@/lib/image-request-utils';
+import { createLogThrottle } from '@/lib/log-throttle';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyAccessToken, verifyPasswordHash } from '@/lib/server-runtime';
@@ -38,10 +39,14 @@ export async function GET(request: NextRequest) {
     }
 }
 
+const requestLogThrottle = createLogThrottle();
+
 export async function POST(request: NextRequest) {
     // 保护标记决定清理任务删不删文件，跨站页面同样不许改。
     if (isCrossSiteRequest(request)) {
-        appLogger.warn('拒绝跨站来源的图片保留标记请求。');
+        if (requestLogThrottle.shouldLog('cross-site')) {
+            appLogger.warn('拒绝跨站来源的图片保留标记请求（同类日志每分钟最多一条）。');
+        }
         return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
     }
     const parsedBody = await readBoundedJsonBody(request);

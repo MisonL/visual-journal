@@ -35,8 +35,14 @@ function detectImageMimeType(buffer: Buffer): string | undefined {
     return undefined;
 }
 
-function jsonError(code: string, message: string, status: number) {
-    return NextResponse.json({ error: message, code }, { status });
+function jsonError(code: string, message: string, status: number, retryAfterSeconds?: number) {
+    // 429 带上秒数：页面只读 body 字段（与生成/上传限流同形状）。
+    return NextResponse.json(
+        retryAfterSeconds === undefined
+            ? { error: message, code }
+            : { error: message, code, retry_after_seconds: retryAfterSeconds },
+        retryAfterSeconds === undefined ? { status } : { status, headers: { 'Retry-After': String(retryAfterSeconds) } }
+    );
 }
 
 function parseExpiry(value: FormDataEntryValue | null): number | null | undefined {
@@ -107,7 +113,7 @@ export async function POST(request: NextRequest) {
     // 配额预检（不扣额）：已满就先 429，别让 chunked 大正文被整份解析；扣额在解析成功后做。
     const quotaExceeded = shareCreationQuotaExceeded(request);
     if (quotaExceeded) {
-        return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
+        return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429, quotaExceeded.retryAfterSeconds);
     }
 
     // 头预检已在上面；这里再做流上计数，堵住 chunked 无长度头的路径。
@@ -122,8 +128,9 @@ export async function POST(request: NextRequest) {
 
     // 每次分享会落一个最大 30MB 的文件，没有配额就能被循环调用写爆磁盘。
     // Agent 产物转分享走的是另一条路由，共用同一个配额桶。
-    if (tryConsumeShareCreationQuota(request)) {
-        return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
+    const quotaConsumed = tryConsumeShareCreationQuota(request);
+    if (quotaConsumed) {
+        return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429, quotaConsumed.retryAfterSeconds);
     }
 
     const image = form.get('image');
