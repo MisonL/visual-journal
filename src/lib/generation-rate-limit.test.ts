@@ -13,6 +13,27 @@ function request(clientIp: string): NextRequest {
 describe('enforceGenerationRateLimit', () => {
     beforeEach(() => resetGenerationRateLimitForTests());
 
+    it('logs one line per minute when the limiter keeps rejecting requests', async () => {
+        const { appLogger } = await import('./app-logger');
+        const originalWarn = appLogger.warn.bind(appLogger);
+        let warnCalls = 0;
+        appLogger.warn = (...args: Parameters<typeof appLogger.warn>) => {
+            if (typeof args[0] === 'string' && args[0].includes('生成请求超过按客户端限流')) warnCalls += 1;
+            originalWarn(...args);
+        };
+        try {
+            const env = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+            assert.equal(enforceGenerationRateLimit(request('198.51.100.77'), 'page', env), null);
+            for (let index = 0; index < 20; index += 1) {
+                assert.ok(enforceGenerationRateLimit(request('198.51.100.77'), 'page', env));
+            }
+            // 桶满后 20 次拒绝只应写 1 条日志（日志环只有 300 条，不能一请求一条）。
+            assert.equal(warnCalls, 1);
+        } finally {
+            appLogger.warn = originalWarn;
+        }
+    });
+
     it('allows the configured quota per client and then answers 429', () => {
         const env = { VJ_RATE_LIMIT_MAX: '3', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
         assert.equal(enforceGenerationRateLimit(request('198.51.100.1'), 'page', env), null);

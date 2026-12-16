@@ -1,4 +1,5 @@
 import { appLogger } from './app-logger';
+import { createLogThrottle } from './log-throttle';
 import { RequestRateWindow, readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -13,6 +14,8 @@ const DEFAULT_WINDOW_MS = 15 * 60_000;
 // 永远打不满（shares 锁定已在 da902c7 认过同一笔账）。用放宽 10 倍的全局桶
 // 兜底：伪造仍受 100 次/15 分钟约束，而「锁死所有访问者」的 DoS 门槛也从
 // 10 次抬高到 100 次。
+const limitLogThrottle = createLogThrottle();
+
 const GLOBAL_BUCKET_MULTIPLIER = 10;
 // 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。
 function globalBucketKeyFor(scope: AuthAttemptScope): string {
@@ -146,10 +149,14 @@ export function enforceAuthAttemptLimitForHeaders(
     const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env, scope));
     if (!decision.blocked) return null;
     // 日志只在这一处记（页面包装器不再重复记）：Agent 侧的 429 也要留痕。
-    appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', {
-        scope,
-        retryAfterSeconds: decision.retryAfterSeconds
-    });
+    // 桶满后每个被拒请求都会走到这里，按 scope 降噪到每分钟一条，
+    // 否则几百个请求就能把 300 条日志环冲光。
+    if (limitLogThrottle.shouldLog(`auth:${scope}`)) {
+        appLogger.warn('访问码校验失败次数过多，已暂时拒绝（同类日志每分钟最多一条）。', {
+            scope,
+            retryAfterSeconds: decision.retryAfterSeconds
+        });
+    }
     return { retryAfterSeconds: decision.retryAfterSeconds };
 }
 

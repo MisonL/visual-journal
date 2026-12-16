@@ -1,6 +1,7 @@
 import { createRequestId } from './agent-state-store';
 import { AgentApiError, agentErrorResponse } from './api-error-response';
 import { appLogger } from './app-logger';
+import { createLogThrottle } from './log-throttle';
 import {
     RequestRateWindow,
     getRequestRateWindow,
@@ -9,6 +10,8 @@ import {
     resolveClientKey
 } from './request-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
+
+const limitLogThrottle = createLogThrottle();
 
 /**
  * 生成类接口的统一限流闸门：超限时返回 429，未超限返回 null。
@@ -95,11 +98,15 @@ function rateLimitedResponse(
     retryAfterSeconds: number,
     clientKey: string
 ): NextResponse {
-    appLogger.warn('生成请求超过按客户端限流，已拒绝。', {
-        scope,
-        client: clientKey,
-        retryAfterSeconds
-    });
+    // 桶满后每个被拒请求都会走到这里，按 scope 降噪到每分钟一条，
+    // 否则伪造来源的连续请求能把 300 条日志环冲光。
+    if (limitLogThrottle.shouldLog(`generation:${scope}`)) {
+        appLogger.warn('生成请求超过按客户端限流，已拒绝（同类日志每分钟最多一条）。', {
+            scope,
+            client: clientKey,
+            retryAfterSeconds
+        });
+    }
     const message = '请求过于频繁，请稍后再试。';
     if (scope === 'page') {
         return NextResponse.json(

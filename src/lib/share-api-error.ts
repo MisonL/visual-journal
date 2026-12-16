@@ -1,4 +1,4 @@
-type Translate = (key: string) => string;
+type Translate = (key: string, values?: Record<string, string | number>) => string;
 
 const translationKeyByErrorCode: Record<string, string> = {
     share_not_found: 'share.notFound',
@@ -12,7 +12,11 @@ const translationKeyByErrorCode: Record<string, string> = {
 
 export function resolveShareApiErrorMessage(value: unknown, t: Translate, fallbackKey: string): string {
     if (!isRecord(value) || typeof value.code !== 'string') return t(fallbackKey);
-    return t(translationKeyByErrorCode[value.code] ?? fallbackKey);
+    const key = translationKeyByErrorCode[value.code] ?? fallbackKey;
+    if (key === 'share.createRateLimited' && typeof value.retry_after_seconds === 'number') {
+        return t('share.createRateLimitedWithWait', { seconds: Math.ceil(value.retry_after_seconds) });
+    }
+    return t(key);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
