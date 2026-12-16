@@ -35,6 +35,26 @@ afterEach(async () => {
 });
 
 describe('POST /api/image-delete', { concurrency: false }, () => {
+    it('logs one line for a batch of invalid filenames', async () => {
+        const { appLogger } = await import('@/lib/app-logger');
+        const originalWarn = appLogger.warn.bind(appLogger);
+        let warnCalls = 0;
+        appLogger.warn = (...args: Parameters<typeof appLogger.warn>) => {
+            if (typeof args[0] === 'string' && args[0].includes('无效文件名')) warnCalls += 1;
+            originalWarn(...args);
+        };
+        try {
+            const response = await POST(
+                jsonRequest({ filenames: ['../a.png', 'b.txt', 'c.gif', 'd/e.png', 'f.jpg.exe'] })
+            );
+            assert.ok(response.status === 200 || response.status === 207);
+            // 一次请求 5 个无效名字只应留 1 条日志（否则 3 个请求就能刷满 300 条日志环）。
+            assert.equal(warnCalls, 1);
+        } finally {
+            appLogger.warn = originalWarn;
+        }
+    });
+
     it('deletes a hand-imported image without faking a protection-cleanup failure', async () => {
         // 导入的图片从来不会进自动清理的保护名单，删除时不能因为
         // 「名单里没有这个名字」就回报失败。

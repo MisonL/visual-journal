@@ -3,6 +3,44 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 describe('createImageShareFromBlob', () => {
+    it('surfaces the wait seconds on a 429 rate limit', async () => {
+        await assert.rejects(
+            () =>
+                createImageShareFromBlob({
+                    filename: 'result.png',
+                    blob: new Blob([Buffer.from('image-bytes')], { type: 'image/png' }),
+                    values: { accessCode: '', expiresInMinutes: null },
+                    accessRefreshErrorMessage: 'refresh failed',
+                    createFailedMessage: 'create failed',
+                    rateLimitMessage: (seconds) => `wait ${seconds}s`,
+                    refreshImageAccessCookie: async () => true,
+                    fetchImpl: async () =>
+                        Response.json(
+                            { error: 'too many', code: 'rate_limited', retry_after_seconds: 123.4 },
+                            { status: 429 }
+                        )
+                }),
+            (error) => error instanceof Error && error.message === 'wait 124s'
+        );
+    });
+
+    it('falls back to the generic message for a 429 without seconds', async () => {
+        await assert.rejects(
+            () =>
+                createImageShareFromBlob({
+                    filename: 'result.png',
+                    blob: new Blob([Buffer.from('image-bytes')], { type: 'image/png' }),
+                    values: { accessCode: '', expiresInMinutes: null },
+                    accessRefreshErrorMessage: 'refresh failed',
+                    createFailedMessage: 'create failed',
+                    rateLimitMessage: (seconds) => `wait ${seconds}s`,
+                    refreshImageAccessCookie: async () => true,
+                    fetchImpl: async () => Response.json({ code: 'rate_limited' }, { status: 429 })
+                }),
+            (error) => error instanceof Error && error.message === 'create failed'
+        );
+    });
+
     it('refreshes image access before posting the share form', async () => {
         const steps: string[] = [];
         const response = await createImageShareFromBlob({

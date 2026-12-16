@@ -14,6 +14,7 @@ import {
     readImageStreamMode,
     readImageStreamingStrategy
 } from '@/lib/image-upstream-strategy';
+import { createLogThrottle } from '@/lib/log-throttle';
 import { summarizeOpenAIImageTransport } from '@/lib/openai-image-transport';
 import { getServerChannelState } from '@/lib/server-channel-router';
 import { readBooleanEnv, readPositiveIntegerEnv, verifyAccessToken } from '@/lib/server-runtime';
@@ -23,6 +24,8 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const RESPONSES_IMAGE_BACKEND_REQUIRED_ENV = ['ENABLE_RESPONSES_IMAGE_BACKEND'] as const;
 const RESPONSES_IMAGE_BACKEND_OPTIONAL_ENV = ['OPENAI_RESPONSES_API_MODEL'] as const;
+
+const capabilityLogThrottle = createLogThrottle();
 
 export async function GET(request?: NextRequest) {
     try {
@@ -162,7 +165,10 @@ export async function GET(request?: NextRequest) {
         const message = error instanceof Error ? error.message : '配置错误';
         // 完整原因只给通过鉴权的调用方（运维排障要用），未授权一律回固定文案：
         // 原始异常可能带环境变量名、文件路径或上游地址。
-        appLogger.error('读取运行态能力摘要失败。', { error: message });
+        // 配置坏掉时每个 GET 都会走到这里，按分钟降噪，避免把日志环刷满。
+        if (capabilityLogThrottle.shouldLog('summary-failed')) {
+            appLogger.error('读取运行态能力摘要失败（同类日志每分钟最多一条）。', { error: message });
+        }
         return NextResponse.json(
             isRuntimeCapabilitiesAuthorized(request)
                 ? { error: message, code: 'runtime_capabilities_failed' }

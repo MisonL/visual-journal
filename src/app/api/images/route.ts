@@ -872,7 +872,12 @@ export async function POST(request: NextRequest) {
         validateApiBaseUrl(effectiveApiBaseUrl || '', { allowedPlainHttpBaseUrls });
 
         if (!effectiveApiKey) {
-            appLogger.error('未设置 OPENAI_API_KEY，且请求未提供 API Key。', requestLogContext);
+            if (requestLogThrottle.shouldLog('missing-api-key')) {
+                appLogger.error(
+                    '未设置 OPENAI_API_KEY，且请求未提供 API Key（同类日志每分钟最多一条）。',
+                    requestLogContext
+                );
+            }
             return NextResponse.json(
                 { error: '请在 API 设置中填写 API Key，或配置 OPENAI_API_KEY 环境变量。' },
                 { status: 400 }

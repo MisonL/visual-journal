@@ -9,6 +9,8 @@ type CreateImageShareFromBlobOptions = {
     values: CreateImageShareClientValues;
     accessRefreshErrorMessage: string;
     createFailedMessage: string;
+    /** 429 且服务端给出秒数时的文案（可选，未提供则退回 createFailedMessage）。 */
+    rateLimitMessage?: (retryAfterSeconds: number) => string;
     refreshImageAccessCookie: () => Promise<boolean>;
     pageUrl?: string;
     fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -49,8 +51,21 @@ export async function createImageShareFromBlob(options: CreateImageShareFromBlob
     } catch {
         throw new Error(options.createFailedMessage);
     }
-    const body = (await response.json().catch(() => ({}))) as { url?: unknown };
+    const body = (await response.json().catch(() => ({}))) as {
+        url?: unknown;
+        code?: unknown;
+        retry_after_seconds?: unknown;
+    };
     if (!response.ok) {
+        // 创建限额 429 带秒数：能告诉用户等多久就别只说「创建失败」。
+        if (
+            body.code === 'rate_limited' &&
+            typeof body.retry_after_seconds === 'number' &&
+            Number.isFinite(body.retry_after_seconds) &&
+            options.rateLimitMessage
+        ) {
+            throw new Error(options.rateLimitMessage(Math.ceil(body.retry_after_seconds)));
+        }
         throw new Error(options.createFailedMessage);
     }
     if (typeof body.url !== 'string' || !body.url) {

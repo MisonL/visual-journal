@@ -3999,6 +3999,7 @@ export default function HomePage() {
                     values,
                     accessRefreshErrorMessage: t('error.imageAccessRefreshFailed'),
                     createFailedMessage: t('share.createFailed'),
+                    rateLimitMessage: (seconds) => t('share.createRateLimitedWithWait', { seconds }),
                     refreshImageAccessCookie,
                     pageUrl: window.location.href
                 });

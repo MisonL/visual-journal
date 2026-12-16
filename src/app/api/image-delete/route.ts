@@ -101,7 +101,13 @@ export async function POST(request: NextRequest) {
 
     for (const filename of filenames) {
         if (!isValidImageFilename(filename)) {
-            appLogger.warn(`删除操作收到无效文件名：${filename}`);
+            // 文件名来自请求体：不进 message（可注入换行/ANSI），只放截断后的 context；
+            // 每次请求最多 100 个名字，日志要按分钟降噪，否则几个请求就能冲掉日志环。
+            if (requestLogThrottle.shouldLog('invalid-filename')) {
+                appLogger.warn('删除操作收到无效文件名（同类日志每分钟最多一条）。', {
+                    filename: filename.slice(0, 120)
+                });
+            }
             deletionResults.push({ filename, success: false, error: '文件名格式无效。' });
             continue;
         }
