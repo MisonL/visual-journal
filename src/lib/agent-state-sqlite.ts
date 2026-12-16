@@ -3,7 +3,6 @@ import {
     discardArtifactFiles,
     isArtifactFilepathAllowed,
     moveArtifactFilesForDeletion,
-    restoreArtifactFiles
 } from './agent-file-utils';
 import {
     addMilliseconds,
@@ -143,12 +142,14 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
     async recoverExpiredRequests(now = new Date()): Promise<number> {
         const db = this.requireDb();
         const nowIso = isoDate(now);
-        const expiredRows = db
-            .prepare(
-                "SELECT * FROM agent_requests WHERE status = 'running' AND locked_until IS NOT NULL AND locked_until < ?"
-            )
-            .all(nowIso) as SqliteRequestRow[];
+        // 选择与更新放进同一个 IMMEDIATE 事务：事务外先 SELECT 再开事务时，
+        // 两个实例并发 recover 会让后一个在升级写锁时撞 SQLITE_BUSY 冒泡成 500。
         const transaction = db.transaction(() => {
+            const expiredRows = db
+                .prepare(
+                    "SELECT * FROM agent_requests WHERE status = 'running' AND locked_until IS NOT NULL AND locked_until < ?"
+                )
+                .all(nowIso) as SqliteRequestRow[];
             for (const row of expiredRows) {
                 const record = this.mapRequestRow(row);
                 const artifacts = this.listArtifactsForRequestSync(record.requestId);
@@ -176,58 +177,69 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
                     nowIso
                 );
             }
-        });
-        transaction();
-        return expiredRows.length;
+            return expiredRows.length;
+        }).immediate;
+        return transaction();
     }
 
     async purgeExpiredRequests(now = new Date()): Promise<number> {
         const db = this.requireDb();
         const nowIso = isoDate(now);
-        const expiredRows = db
-            .prepare(
-                `SELECT r.request_id, a.id AS artifact_id, a.filepath
-                 FROM agent_requests r
-                 LEFT JOIN agent_artifacts a ON a.request_id = r.request_id
-                 WHERE r.expires_at < ? AND r.status IN ('succeeded', 'failed', 'orphaned')`
-            )
-            .all(nowIso) as Array<{ request_id: string; artifact_id: string | null; filepath: string | null }>;
-        const requestIds = [...new Set(expiredRows.map((row) => row.request_id))];
-        const artifactIds = [
-            ...new Set(expiredRows.map((row) => row.artifact_id).filter((id): id is string => typeof id === 'string'))
-        ];
-        const artifactFilepaths = [
-            ...new Set(
-                expiredRows
-                    .map((row) => row.filepath)
-                    .filter(
-                        (filepath): filepath is string =>
-                            typeof filepath === 'string' && isArtifactFilepathAllowed(filepath)
+        const recoveryCutoffIso = isoDate(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
+        // 选择与删除必须在同一事务里：先 SELECT 再 await 搬文件、最后才删库，
+        // 中间那个 await 窗口里同键请求会命中即将被删的记录（replay 后文件消失）。
+        // 这里用 IMMEDIATE 拿写锁，选择与删除原子完成；文件搬移在提交后做，
+        // 失败最多留下无主文件，不再产生「响应引用了已删除记录」的竞态。
+        const purgeExpired = db
+            .transaction(() => {
+                const expiredRows = db
+                    .prepare(
+                        `SELECT r.request_id, a.id AS artifact_id, a.filepath
+                         FROM agent_requests r
+                         LEFT JOIN agent_artifacts a ON a.request_id = r.request_id
+                         WHERE r.expires_at < ? AND r.status IN ('succeeded', 'failed', 'orphaned')`
                     )
-            )
-        ];
-        const movedFiles = await moveArtifactFilesForDeletion(artifactFilepaths);
-        const transaction = db.transaction(() => {
-            for (const artifactId of artifactIds) {
-                db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id = ?").run(
-                    artifactId
-                );
-            }
-            for (const requestId of requestIds) {
-                db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = ?").run(
-                    requestId
-                );
-                db.prepare('DELETE FROM agent_artifacts WHERE request_id = ?').run(requestId);
-                db.prepare('DELETE FROM agent_requests WHERE request_id = ?').run(requestId);
-            }
-        });
-        try {
-            transaction();
-        } catch (error) {
-            await restoreArtifactFiles(movedFiles);
-            throw error;
+                    .all(nowIso) as Array<{ request_id: string; artifact_id: string | null; filepath: string | null }>;
+                const requestIds = [...new Set(expiredRows.map((row) => row.request_id))];
+                const artifactIds = [
+                    ...new Set(
+                        expiredRows
+                            .map((row) => row.artifact_id)
+                            .filter((id): id is string => typeof id === 'string')
+                    )
+                ];
+                const artifactFilepaths = [
+                    ...new Set(
+                        expiredRows
+                            .map((row) => row.filepath)
+                            .filter(
+                                (filepath): filepath is string =>
+                                    typeof filepath === 'string' && isArtifactFilepathAllowed(filepath)
+                            )
+                    )
+                ];
+                for (const artifactId of artifactIds) {
+                    db.prepare(
+                        "DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id = ?"
+                    ).run(artifactId);
+                }
+                for (const requestId of requestIds) {
+                    db.prepare(
+                        "DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = ?"
+                    ).run(requestId);
+                    db.prepare('DELETE FROM agent_artifacts WHERE request_id = ?').run(requestId);
+                    db.prepare('DELETE FROM agent_requests WHERE request_id = ?').run(requestId);
+                }
+                // recovery 事件只写不清会单调增长：随 purge 一起清掉 30 天前的记录。
+                db.prepare('DELETE FROM agent_recovery_events WHERE created_at < ?').run(recoveryCutoffIso);
+                return { requestIds, artifactFilepaths };
+            })
+            .immediate;
+        const { requestIds, artifactFilepaths } = purgeExpired();
+        if (artifactFilepaths.length > 0) {
+            const movedFiles = await moveArtifactFilesForDeletion(artifactFilepaths);
+            await discardArtifactFiles(movedFiles);
         }
-        await discardArtifactFiles(movedFiles);
         return requestIds.length;
     }
 
@@ -322,7 +334,12 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
     ): BeginAgentRequestResult {
         const record = this.mapRequestRow(existing);
         if (existing.request_hash !== input.requestHash) {
-            return { type: 'conflict', record };
+            return { type: 'conflict', record, reason: 'hash_mismatch' };
+        }
+        // 过期记录不能再当 replay：否则同键重试会拿到「202 成功但 state=expired、
+        // 没有结果」的自相矛盾响应（提交路径与读路径的过期语义要一致）。
+        if (existing.expires_at <= isoDate(now)) {
+            return { type: 'conflict', record, reason: 'expired' };
         }
         if (existing.status === 'succeeded' && existing.response_json) {
             return { type: 'replay', record, response: JSON.parse(existing.response_json) as AgentImageResponse };

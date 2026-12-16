@@ -20,7 +20,7 @@ export async function createAgentGenerateJobResponse(
 ): Promise<NextResponse> {
     let requestId = createRequestId();
     try {
-        assertAgentAuthorized(request.headers);
+        assertAgentAuthorized(request);
         const rateLimited = enforceGenerationRateLimit(request, 'agent-job');
         if (rateLimited) return rateLimited;
         const imageRequest = await parseAgentGenerateRequest(request);
@@ -64,10 +64,13 @@ export async function createAgentGenerateJobResponse(
     }
 }
 
-function createIdempotencyConflictError(): AgentApiError {
+function createIdempotencyConflictError(reason?: 'hash_mismatch' | 'expired'): AgentApiError {
     return new AgentApiError({
         code: 'idempotency_conflict',
-        message: 'Idempotency-Key 已被不同请求正文使用。',
+        message:
+            reason === 'expired'
+                ? '该 Idempotency-Key 对应的请求已过期，请使用新的幂等键重试。'
+                : 'Idempotency-Key 已被不同请求正文使用。',
         status: 409,
         retryable: false
     });
@@ -76,7 +79,7 @@ function createIdempotencyConflictError(): AgentApiError {
 function jobBeginResultResponse(beginResult: BeginAgentRequestResult | undefined): NextResponse | undefined {
     if (!beginResult || beginResult.type === 'acquired') return undefined;
     if (beginResult.type === 'conflict') {
-        throw createIdempotencyConflictError();
+        throw createIdempotencyConflictError(beginResult.reason);
     }
     if (beginResult.type === 'replay' || beginResult.type === 'failed') {
         return NextResponse.json(buildAgentJobStatusResponse(beginResult.record), {

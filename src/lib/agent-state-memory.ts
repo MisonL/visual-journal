@@ -121,6 +121,11 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
             throw error;
         }
         await discardArtifactFiles(movedFiles);
+        // recovery 事件只有写入没有清理，长期运行会单调增长；保留 30 天。
+        const recoveryCutoff = isoDate(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
+        for (let index = this.recoveryEvents.length - 1; index >= 0; index -= 1) {
+            if (this.recoveryEvents[index].createdAt < recoveryCutoff) this.recoveryEvents.splice(index, 1);
+        }
         return expired.length;
     }
 
@@ -149,7 +154,11 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         }
 
         if (existing.requestHash !== input.requestHash) {
-            return { type: 'conflict', record: existing };
+            return { type: 'conflict', record: existing, reason: 'hash_mismatch' };
+        }
+        // 过期记录不能再当 replay（提交路径必须与读路径的过期语义一致）。
+        if (existing.expiresAt && existing.expiresAt <= nowIso) {
+            return { type: 'conflict', record: existing, reason: 'expired' };
         }
         if (existing.status === 'succeeded' && existing.responseJson) {
             return { type: 'replay', record: existing, response: existing.responseJson };

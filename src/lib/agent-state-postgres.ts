@@ -214,6 +214,10 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 );
                 await client.query('DELETE FROM agent_artifacts WHERE request_id = ANY($1)', [requestIds]);
                 await client.query('DELETE FROM agent_requests WHERE request_id = ANY($1)', [requestIds]);
+                // recovery 事件只写不清会单调增长：随 purge 一起清掉 30 天前的记录。
+                await client.query('DELETE FROM agent_recovery_events WHERE created_at < $1', [
+                    isoDate(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000))
+                ]);
             }
             await client.query('COMMIT');
             transactionStarted = false;
@@ -616,7 +620,12 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
     ): Promise<BeginAgentRequestResult> {
         const record = this.mapRequestRow(existing);
         if (existing.request_hash !== input.requestHash) {
-            return { type: 'conflict', record };
+            return { type: 'conflict', record, reason: 'hash_mismatch' };
+        }
+        // 过期记录不能再当 replay（提交路径必须与读路径的过期语义一致）。
+        const existingExpiresAt = toIso(existing.expires_at);
+        if (existingExpiresAt && existingExpiresAt <= nowIso) {
+            return { type: 'conflict', record, reason: 'expired' };
         }
         if (existing.status === 'succeeded' && existing.response_json) {
             return { type: 'replay', record, response: existing.response_json as AgentImageResponse };

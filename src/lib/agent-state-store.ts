@@ -45,7 +45,12 @@ export type BeginAgentRequestResult =
     | { type: 'acquired'; record: AgentRequestRecord }
     | { type: 'replay'; record: AgentRequestRecord; response: AgentImageResponse }
     | { type: 'failed'; record: AgentRequestRecord; error: AgentErrorBody }
-    | { type: 'conflict'; record: AgentRequestRecord }
+    | {
+          type: 'conflict';
+          record: AgentRequestRecord;
+          /** hash_mismatch：同键不同正文；expired：同键记录已过期，需要换新键。 */
+          reason?: 'hash_mismatch' | 'expired';
+      }
     | { type: 'in_progress'; record: AgentRequestRecord; retryAfterSeconds: number };
 
 export type BeginAgentRequestInput = {

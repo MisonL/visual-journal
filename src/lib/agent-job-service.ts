@@ -226,7 +226,7 @@ async function persistAgentJobSuccess(
         await saveAgentExecutionArtifacts(store, execution, ownerId);
     } catch (error) {
         appLogger.error('保存 Agent job 产物元数据失败。', error);
-        await cleanupFailedAgentJob(store, execution, requestId);
+        await cleanupFailedAgentJob(store, execution, requestId, ownerId);
         return;
     }
     try {
@@ -240,14 +240,16 @@ async function persistAgentJobSuccess(
 async function cleanupFailedAgentJob(
     store: AgentStateStore,
     execution: Awaited<ReturnType<typeof executeAgentGenerate>>,
-    requestId: string
+    requestId: string,
+    ownerId?: string
 ): Promise<void> {
     try {
         await deleteAgentExecutionFiles(execution);
     } catch (error) {
         appLogger.error('Agent job 产物元数据保存失败后清理文件失败。', error);
     }
-    await failAgentJob(store, requestId, createArtifactPersistenceError());
+    // 必须带 ownerId：租约可能已被新执行接管，无条件 failRequest 会把别人的 running 改成 failed。
+    await failAgentJob(store, requestId, createArtifactPersistenceError(), ownerId);
 }
 
 async function failAgentJob(
