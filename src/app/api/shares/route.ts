@@ -99,15 +99,15 @@ export async function POST(request: NextRequest) {
     const authError = verifyShareCreator(request);
     if (authError) return authError;
 
+    // 单图上限 30MB：先按 Content-Length 快拒，避免未解析完就被塞满内存。
+    const oversizedBody = rejectOversizedRequestBody(request, MAX_SHARE_IMAGE_BYTES + 1 * 1024 * 1024);
+    if (oversizedBody) return oversizedBody;
+
     // 每次分享会落一个最大 30MB 的文件，没有配额就能被循环调用写爆磁盘。
     // Agent 产物转分享走的是另一条路由，共用同一个配额桶。
     if (tryConsumeShareCreationQuota(request)) {
         return jsonError('rate_limited', '分享创建过于频繁，请稍后再试。', 429);
     }
-
-    // 单图上限 30MB：先按 Content-Length 快拒，避免未解析完就被塞满内存。
-    const oversizedBody = rejectOversizedRequestBody(request, MAX_SHARE_IMAGE_BYTES + 1 * 1024 * 1024);
-    if (oversizedBody) return oversizedBody;
 
     let form: FormData;
     try {

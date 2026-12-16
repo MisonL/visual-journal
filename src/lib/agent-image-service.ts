@@ -51,6 +51,7 @@ import {
 } from './channel-router';
 import { isGptImage2Model } from './cost-utils';
 import { resolveImageModelFamily } from './image-model-family';
+import { MAX_IMAGE_REQUEST_BODY_BYTES } from './image-request-limits';
 import {
     RequestValidationError,
     assertMaskCompatibility,
@@ -101,6 +102,7 @@ import {
 } from './image-upstream-strategy';
 import { createImagesApiGenerateStream } from './images-api-stream';
 import { buildOpenAIImageRequestOptions, createOpenAIImageClientOptions } from './openai-image-transport';
+import { exceedsDeclaredBodyLimit } from './request-body-limit';
 import {
     createResponsesImageStream,
     generateImageWithResponsesBackend,
@@ -1357,6 +1359,11 @@ export async function parseAgentEditFormData(request: Request): Promise<FormData
     const contentType = request.headers.get('content-type') || '';
     if (!contentType.includes('multipart/form-data')) {
         throw new RequestValidationError('Agent 编辑端点要求使用 multipart/form-data。', 415);
+    }
+    // 与页面 multipart 入口同一套上限：未鉴权/大正文不该先整份读进内存。
+    if (exceedsDeclaredBodyLimit(request, MAX_IMAGE_REQUEST_BODY_BYTES)) {
+        request.body?.cancel().catch(() => undefined);
+        throw new RequestValidationError('请求正文过大。', 413);
     }
     let formData: FormData;
     try {

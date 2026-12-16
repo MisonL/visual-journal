@@ -9,11 +9,16 @@ import { NextResponse } from 'next/server';
 
 export const REQUEST_TOO_LARGE_CODE = 'request_too_large';
 
-export function rejectOversizedRequestBody(request: Request, limitBytes: number): NextResponse | null {
+/** 只判断声明的 Content-Length 是否超限，不生成响应；供抛错型调用方复用。 */
+export function exceedsDeclaredBodyLimit(request: Request, limitBytes: number): boolean {
     const raw = request.headers.get('content-length');
-    if (!raw) return null;
+    if (!raw) return false;
     const declared = Number(raw);
-    if (!Number.isFinite(declared) || declared <= limitBytes) return null;
+    return Number.isFinite(declared) && declared > limitBytes;
+}
+
+export function rejectOversizedRequestBody(request: Request, limitBytes: number): NextResponse | null {
+    if (!exceedsDeclaredBodyLimit(request, limitBytes)) return null;
     // 拒绝时主动取消 inbound body，连接层不再继续把数据读进来。
     request.body?.cancel().catch(() => undefined);
     return NextResponse.json({ error: '请求正文过大。', code: REQUEST_TOO_LARGE_CODE }, { status: 413 });

@@ -1,5 +1,6 @@
 import type { AgentErrorCode } from '@/lib/api-error-response';
 import { isFeedbackStateStore } from '@/lib/feedback-store';
+import { resetShareCreationLimitsForTests } from '@/lib/share-creation-limit';
 import { readDefaultUpstreamUserAgent } from '@/lib/upstream-request-headers';
 import { cleanupExpiredWebuiImages } from '@/lib/webui-image-cleanup';
 import Database from 'better-sqlite3';
@@ -276,7 +277,7 @@ describe('Agent route integration', () => {
                         'images-api': { min: 1, max: 3 },
                         'responses-image-generation': { min: 1, max: 3 }
                     },
-                    upload_images: { max: 10, max_single_mb: 25 },
+                    upload_images: { max: 10, max_single_mb: 25, max_total_mb: 100 },
                     gpt_image_2: { allow_transparent_background: false, size_policy: 'openai-compatible' }
                 }
             }
@@ -3607,6 +3608,45 @@ describe('Agent route integration', () => {
             assert.equal(failCalls, 0);
         } finally {
             console.error = originalConsoleError;
+            await upstream.close();
+        }
+    });
+
+    it('applies the shared creation quota to artifact shares', async () => {
+        const { generateImage, createArtifactShare } = await loadAgentRoutes();
+        const upstream = await startImageUpstream(() => ({ data: [{ b64_json: PNG_BASE64 }] }));
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        process.env.AGENT_API_TOKEN = 'quota-token';
+        const previousMax = process.env.VJ_SHARE_CREATION_MAX;
+        process.env.VJ_SHARE_CREATION_MAX = '1';
+        resetShareCreationLimitsForTests();
+        try {
+            const generated = await generateImage(
+                agentJsonRequest('artifact-quota-key', { prompt: 'quota' }, { Authorization: 'Bearer quota-token' })
+            );
+            const artifactId = (await generated.json()).images[0].id;
+            const shareRequest = () =>
+                new Request(`http://localhost/api/agent/artifacts/${artifactId}/share`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer quota-token', 'content-type': 'application/json' },
+                    body: JSON.stringify({ expires_in_minutes: 60 })
+                });
+
+            const first = await createArtifactShare(shareRequest(), { params: Promise.resolve({ id: artifactId }) });
+            assert.equal(first.status, 201);
+
+            // 配额是页面分享与 Agent 转分享共用的：第二次必须 429 且保持 Agent 错误契约。
+            const second = await createArtifactShare(shareRequest(), { params: Promise.resolve({ id: artifactId }) });
+            assert.equal(second.status, 429);
+            const body = await second.json();
+            assert.equal(body.error.code, 'rate_limited');
+            assert.equal(body.error.retryable, true);
+            assert.ok(body.error.retry_after_seconds >= 1);
+        } finally {
+            if (previousMax === undefined) delete process.env.VJ_SHARE_CREATION_MAX;
+            else process.env.VJ_SHARE_CREATION_MAX = previousMax;
+            resetShareCreationLimitsForTests();
             await upstream.close();
         }
     });

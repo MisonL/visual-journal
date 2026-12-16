@@ -180,6 +180,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                 retryable: false
             });
         }
+        // 分享文件要落盘（单张最大 30MB）：和页面分享共用配额，否则这里就是
+        // 绕过 /api/shares 配额的循环写盘入口。
+        const quota = tryConsumeShareCreationQuota(request);
+        if (quota) {
+            throw new AgentApiError({
+                code: 'rate_limited',
+                message: '分享创建过于频繁，请稍后再试。',
+                status: 429,
+                retryable: true,
+                retryAfterSeconds: quota.retryAfterSeconds
+            });
+        }
         assertArtifactFilepathAllowed(artifact.filepath);
         let imageBuffer: Buffer;
         try {
@@ -194,18 +206,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                 });
             }
             throw error;
-        }
-        // 分享文件要落盘（单张最大 30MB）：和页面分享共用配额，否则这里就是
-        // 绕过 /api/shares 配额的循环写盘入口。
-        const quota = tryConsumeShareCreationQuota(request);
-        if (quota) {
-            throw new AgentApiError({
-                code: 'rate_limited',
-                message: '分享创建过于频繁，请稍后再试。',
-                status: 429,
-                retryable: true,
-                retryAfterSeconds: quota.retryAfterSeconds
-            });
         }
         const share = await createImageShare({
             imageBuffer,
