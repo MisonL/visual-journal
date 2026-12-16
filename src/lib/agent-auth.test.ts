@@ -104,6 +104,27 @@ describe('assertAgentAuthorized access-code attempt limiting', () => {
         }
     });
 
+    it('keeps agent failures out of the page login bucket', async () => {
+        // Agent 脚本用过期口令重试不该把同 IP 的人类用户锁在登录页之外。
+        const agentHeaders = () => accessCodeHeaders(wrongHash(), '203.0.113.20');
+        for (let attempt = 1; attempt <= 10; attempt += 1) {
+            assert.throws(
+                () => assertAgentAuthorized(agentHeaders(), { APP_PASSWORD: PAGE_PASSWORD_FIXTURE }),
+                (error) => error instanceof AgentApiError && error.code === 'unauthorized'
+            );
+        }
+        const correctHash = crypto.createHash('sha256').update(PAGE_PASSWORD_FIXTURE).digest('hex');
+        // 页面登录桶未被 Agent 的 10 次失败污染：同 IP 的页面校验应直接通过。
+        const { enforceAuthAttemptLimitForHeaders } = await import('./auth-attempt-limit');
+        assert.equal(
+            enforceAuthAttemptLimitForHeaders(new Headers({ 'x-forwarded-for': '203.0.113.20' }), {
+                APP_PASSWORD: PAGE_PASSWORD_FIXTURE
+            }),
+            null
+        );
+        assert.ok(correctHash.length === 64);
+    });
+
     it('does not spend a failure slot when the hash is missing', () => {
         const headers = new Headers({ 'X-Forwarded-For': '203.0.113.12' });
         for (let attempt = 1; attempt <= 12; attempt += 1) {

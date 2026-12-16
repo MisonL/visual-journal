@@ -73,8 +73,15 @@ function resetCachedWindows(): void {
     cachedGlobalSignature = '';
 }
 
-function clientKeyOf(headers: Headers, env: Record<string, string | undefined>): string {
-    return `login:${resolveClientKey(headers, readTrustedProxyHops(env))}`;
+/** 来源桶的来源前缀：Agent 口与页面登录分开计数，避免脚本失败把同 IP 的用户锁在登录页。 */
+export type AuthAttemptScope = 'login' | 'agent';
+
+function clientKeyOf(
+    headers: Headers,
+    env: Record<string, string | undefined>,
+    scope: AuthAttemptScope = 'login'
+): string {
+    return `${scope === 'agent' ? 'agent-login' : 'login'}:${resolveClientKey(headers, readTrustedProxyHops(env))}`;
 }
 
 /** 已超限时返回 429，否则返回 null（此时还没计数）。 */
@@ -82,41 +89,26 @@ export function enforceAuthAttemptLimit(
     request: NextRequest,
     env: Record<string, string | undefined> = process.env
 ): NextResponse | null {
-    if (readAuthAttemptConfig(env).max === 0) {
-        // 关闭期间把旧窗口丢掉：重新打开时不能复用关闭前的失败计数。
-        resetCachedWindows();
-        return null;
-    }
-    const window = getAuthAttemptWindow(env);
-    if (!window) return null;
-    // 全局桶先查：伪造来源的攻击者在来源桶之外由它兜底。
-    const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(GLOBAL_BUCKET_KEY);
-    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(request.headers, env));
-    if (!decision.blocked) return null;
-
+    // 判定逻辑只有一份（Headers 版），这里只负责把它包成页面契约的 429。
+    const limited = enforceAuthAttemptLimitForHeaders(request.headers, env);
+    if (!limited) return null;
     appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', {
-        retryAfterSeconds: decision.retryAfterSeconds
+        retryAfterSeconds: limited.retryAfterSeconds
     });
     return NextResponse.json(
         {
             authenticated: false,
             error: '尝试次数过多，请稍后再试。',
             code: 'auth_rate_limited',
-            retry_after_seconds: decision.retryAfterSeconds
+            retry_after_seconds: limited.retryAfterSeconds
         },
-        { status: 429, headers: { 'Retry-After': String(decision.retryAfterSeconds) } }
+        { status: 429, headers: { 'Retry-After': String(limited.retryAfterSeconds) } }
     );
 }
 
 /** 记一次失败尝试；成功路径不调用它。 */
 export function recordAuthFailure(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
-    // 关闭时不计数，避免白白攒窗口数据；以后打开也不会被历史失败立刻锁住。
-    if (readAuthAttemptConfig(env).max === 0) {
-        resetCachedWindows();
-        return;
-    }
-    getAuthAttemptWindow(env)?.consume(clientKeyOf(request.headers, env));
-    getGlobalAttemptWindow(env)?.consume(GLOBAL_BUCKET_KEY);
+    recordAuthFailureForHeaders(request.headers, env);
 }
 
 /**
@@ -127,14 +119,7 @@ export function recordAuthFailure(request: NextRequest, env: Record<string, stri
  * 缓存的旧 hash 还在重试等）迟早把所有人一起锁 15 分钟。
  */
 export function clearAuthAttempts(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
-    // 与 enforce/record 同样的关闭语义：max=0 时丢弃缓存窗口，而不是
-    // 构造一个 max=0 的实例再去 clear。
-    if (readAuthAttemptConfig(env).max === 0) {
-        resetCachedWindows();
-        return;
-    }
-    getAuthAttemptWindow(env)?.clear(clientKeyOf(request.headers, env));
-    getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
+    clearAuthAttemptsForHeaders(request.headers, env);
 }
 
 /** 测试用：丢弃缓存的窗口实例。 */
@@ -148,7 +133,8 @@ export function resetAuthAttemptLimitForTests(): void {
  */
 export function enforceAuthAttemptLimitForHeaders(
     headers: Headers,
-    env: Record<string, string | undefined> = process.env
+    env: Record<string, string | undefined> = process.env,
+    scope: AuthAttemptScope = 'login'
 ): { retryAfterSeconds: number } | null {
     if (readAuthAttemptConfig(env).max === 0) {
         resetCachedWindows();
@@ -157,32 +143,33 @@ export function enforceAuthAttemptLimitForHeaders(
     const window = getAuthAttemptWindow(env);
     if (!window) return null;
     const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(GLOBAL_BUCKET_KEY);
-    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env));
+    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env, scope));
     if (!decision.blocked) return null;
-    appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', { retryAfterSeconds: decision.retryAfterSeconds });
     return { retryAfterSeconds: decision.retryAfterSeconds };
 }
 
 export function recordAuthFailureForHeaders(
     headers: Headers,
-    env: Record<string, string | undefined> = process.env
+    env: Record<string, string | undefined> = process.env,
+    scope: AuthAttemptScope = 'login'
 ): void {
     if (readAuthAttemptConfig(env).max === 0) {
         resetCachedWindows();
         return;
     }
-    getAuthAttemptWindow(env)?.consume(clientKeyOf(headers, env));
+    getAuthAttemptWindow(env)?.consume(clientKeyOf(headers, env, scope));
     getGlobalAttemptWindow(env)?.consume(GLOBAL_BUCKET_KEY);
 }
 
 export function clearAuthAttemptsForHeaders(
     headers: Headers,
-    env: Record<string, string | undefined> = process.env
+    env: Record<string, string | undefined> = process.env,
+    scope: AuthAttemptScope = 'login'
 ): void {
     if (readAuthAttemptConfig(env).max === 0) {
         resetCachedWindows();
         return;
     }
-    getAuthAttemptWindow(env)?.clear(clientKeyOf(headers, env));
+    getAuthAttemptWindow(env)?.clear(clientKeyOf(headers, env, scope));
     getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
 }

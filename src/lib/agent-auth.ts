@@ -28,7 +28,7 @@ export function assertAgentAuthorized(headers: Headers, env: Record<string, stri
 
     // 访问码是共享口令、只有一层 SHA-256：和页面接口一样必须计失败次数。
     // 否则只要不配 AGENT_API_TOKEN，这里就是绕过页面限流的无限试码入口。
-    const limited = enforceAuthAttemptLimitForHeaders(headers, env);
+    const limited = enforceAuthAttemptLimitForHeaders(headers, env, 'agent');
     if (limited) {
         throw new AgentApiError({
             code: 'rate_limited',
@@ -49,7 +49,7 @@ export function assertAgentAuthorized(headers: Headers, env: Record<string, stri
         });
     }
     if (!verifyPasswordHash(passwordHash, appPassword)) {
-        recordAuthFailureForHeaders(headers, env);
+        recordAuthFailureForHeaders(headers, env, 'agent');
         throw new AgentApiError({
             code: 'unauthorized',
             message: '未授权：访问码哈希无效或缺失。',
@@ -57,7 +57,7 @@ export function assertAgentAuthorized(headers: Headers, env: Record<string, stri
             retryable: false
         });
     }
-    clearAuthAttemptsForHeaders(headers, env);
+    clearAuthAttemptsForHeaders(headers, env, 'agent');
 }
 
 function timingSafeStringEqual(actual: string, expected: string): boolean {
