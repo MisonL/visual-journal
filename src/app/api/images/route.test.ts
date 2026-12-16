@@ -18,6 +18,30 @@ import { describe, it } from 'node:test';
 registerRouteTestLifecycle();
 
 describe('POST /api/images Images API streaming', { concurrency: false }, () => {
+    it('rejects an oversized chunked multipart body without a content-length', async () => {
+        const { POST } = await import('./route');
+        // chunked：没有 Content-Length，头预检失效，只有流上计数能拦住。
+        const encoder = new TextEncoder();
+        const chunk = new Uint8Array(4 * 1024 * 1024).fill(0x61);
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (let index = 0; index < 40; index += 1)
+                    controller.enqueue(encoder.encode('x').length ? chunk : chunk);
+                controller.close();
+            }
+        });
+        const response = await POST(
+            new NextRequest('http://localhost/api/images', {
+                method: 'POST',
+                headers: { 'content-type': 'multipart/form-data; boundary=x' },
+                body,
+                duplex: 'half'
+            } as never)
+        );
+        assert.equal(response.status, 413);
+        assert.equal((await response.json()).code, 'request_too_large');
+    });
+
     it('rejects an oversized multipart body before parsing it', async () => {
         const { POST } = await import('./route');
         const response = await POST(

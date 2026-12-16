@@ -10,12 +10,31 @@ import { NextRequest, NextResponse } from 'next/server';
 // 所以单独限一个窗口（与生成额度分开，生成限额不该被探测吃掉）。
 const PROBE_WINDOW_MAX = 5;
 const PROBE_WINDOW_MS = 60_000;
+const PROBE_GLOBAL_KEY = 'probe:__global__';
+const PROBE_GLOBAL_MULTIPLIER = 10;
 let cachedProbeWindow: RequestRateWindow | null = null;
+let cachedProbeGlobalWindow: RequestRateWindow | null = null;
+
+/** 测试用：丢弃缓存的探测窗口，避免用例之间共用额度。 */
+export function resetModelProbeLimitsForTests(): void {
+    cachedProbeWindow = null;
+    cachedProbeGlobalWindow = null;
+}
 
 function consumeProbeQuota(request: NextRequest): { retryAfterSeconds: number } | null {
     cachedProbeWindow ??= new RequestRateWindow({ max: PROBE_WINDOW_MAX, windowMs: PROBE_WINDOW_MS });
-    const decision = cachedProbeWindow.consume(resolveClientKey(request.headers, readTrustedProxyHops()));
-    return decision.allowed ? null : { retryAfterSeconds: decision.retryAfterSeconds };
+    cachedProbeGlobalWindow ??= new RequestRateWindow({
+        max: PROBE_WINDOW_MAX * PROBE_GLOBAL_MULTIPLIER,
+        windowMs: PROBE_WINDOW_MS
+    });
+    // 全局预检：已打满时不扣来源槽；伪造 XFF 每次都是新来源，仍会走到全局扣减。
+    const globalPrecheck = cachedProbeGlobalWindow.wouldExceed(PROBE_GLOBAL_KEY);
+    if (globalPrecheck.blocked) return { retryAfterSeconds: globalPrecheck.retryAfterSeconds };
+    const clientKey = resolveClientKey(request.headers, readTrustedProxyHops());
+    const decision = cachedProbeWindow.consume(clientKey);
+    if (!decision.allowed) return { retryAfterSeconds: decision.retryAfterSeconds };
+    const globalDecision = cachedProbeGlobalWindow.consume(PROBE_GLOBAL_KEY);
+    return globalDecision.allowed ? null : { retryAfterSeconds: globalDecision.retryAfterSeconds };
 }
 
 export async function GET(request: NextRequest) {

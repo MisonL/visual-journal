@@ -99,6 +99,28 @@ describe('assertAgentAuthorized bearer limiting and cross-site guard', () => {
         );
     });
 
+    it('fills the agent global bucket without locking the page login scope', async () => {
+        const { enforceAuthAttemptLimitForHeaders } = await import('./auth-attempt-limit');
+        const env = { APP_PASSWORD: PAGE_PASSWORD_FIXTURE };
+        // max=10 → 全局 10×10=100：用 100 个伪造来源各失败一次打满 agent 全局桶。
+        for (let index = 0; index < 100; index += 1) {
+            assert.throws(
+                () => assertAgentAuthorized(accessCodeRequest(wrongHash(), `198.51.100.${index}`), env),
+                (error) => error instanceof AgentApiError && error.code === 'unauthorized'
+            );
+        }
+        // agent scope 的全局桶已满……
+        assert.notEqual(
+            enforceAuthAttemptLimitForHeaders(new Headers({ 'x-forwarded-for': '198.51.100.250' }), env, 'agent'),
+            null
+        );
+        // ……但页面登录 scope 不受影响。
+        assert.equal(
+            enforceAuthAttemptLimitForHeaders(new Headers({ 'x-forwarded-for': '198.51.100.251' }), env),
+            null
+        );
+    });
+
     it('rejects cross-site browser requests before checking credentials', () => {
         const crossSite = new NextRequest('http://localhost/api/agent/images/generate', {
             method: 'POST',

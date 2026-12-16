@@ -655,10 +655,16 @@ export async function POST(request: NextRequest) {
                 { status: 403 }
             );
         }
+        let earlyRateLimited: NextResponse | null = null;
         if (appPassword) {
             // 已经超限的客户端直接 429，不进入正文解析。
             const authRateLimited = enforceAuthAttemptLimit(request);
             if (authRateLimited) return authRateLimited;
+        } else {
+            // 没有访问码时请求方无法先证明身份：把生成限流前置到解析之前，
+            // 否则未鉴权客户端可以无限次推送接近上限的正文（每请求有界、聚合无界）。
+            earlyRateLimited = enforceGenerationRateLimit(request, 'page');
+            if (earlyRateLimited) return earlyRateLimited;
         }
 
         // 头预检之后还有一层流上计数：chunked 没有 Content-Length，光看头挡不住。
@@ -716,8 +722,11 @@ export async function POST(request: NextRequest) {
 
         // 通过访问码校验之后再计数：未授权的垃圾请求不进计费额度，
         // 否则一个没有码的人就能把同 IP 真正用户挡在门外。
-        const rateLimited = enforceGenerationRateLimit(request, 'page');
-        if (rateLimited) return rateLimited;
+        // 无访问码部署上面已经前置计过一次，这里不再重复计数。
+        if (appPassword) {
+            const rateLimited = enforceGenerationRateLimit(request, 'page');
+            if (rateLimited) return rateLimited;
+        }
 
         if (!requestApiKey && serverChannelRouter) {
             if (isModelUnavailableForAllCredentials(serverChannelState.config.credentials, model)) {

@@ -76,6 +76,32 @@ describe('POST /api/shares', { concurrency: false }, () => {
         assert.equal('accessCodeSalt' in body, false);
     });
 
+    it('rejects an oversized chunked share body without a content-length', async () => {
+        await withTempCwd();
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_SHARE_CREATION_MAX = '1';
+        const chunk = new Uint8Array(4 * 1024 * 1024).fill(0x61);
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (let index = 0; index < 12; index += 1) controller.enqueue(chunk);
+                controller.close();
+            }
+        });
+        const response = await POST(
+            new NextRequest('http://localhost/api/shares', {
+                method: 'POST',
+                headers: {
+                    cookie: `gptImageAccess=${createAccessToken(PAGE_PASSWORD_FIXTURE)}`,
+                    'content-type': 'multipart/form-data; boundary=x'
+                },
+                body,
+                duplex: 'half'
+            } as never)
+        );
+        assert.equal(response.status, 413);
+        assert.equal((await response.json()).code, 'request_too_large');
+    });
+
     it('rejects an oversized share body before parsing the form', async () => {
         const request = new NextRequest('http://localhost/api/shares', {
             method: 'POST',

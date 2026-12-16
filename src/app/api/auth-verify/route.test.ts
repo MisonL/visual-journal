@@ -150,6 +150,20 @@ describe('POST /api/auth-verify', () => {
         }
     });
 
+    it('does not lock the client when bodies lack a password hash', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_AUTH_ATTEMPT_MAX = '2';
+        process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
+        const { createHash } = await import('node:crypto');
+        const correct = createHash('sha256').update(PAGE_PASSWORD_FIXTURE).digest('hex');
+
+        // 空 body 连发不应消耗失败额度：否则任何人都能用一个空 JSON 锁死所有登录者。
+        for (let index = 0; index < 30; index += 1) {
+            assert.equal((await POST(verifyRequest({}))).status, 401);
+        }
+        assert.equal((await POST(verifyRequest({ passwordHash: correct }))).status, 200);
+    });
+
     it('caps spoofed-source guessing through the global fallback bucket', async () => {
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
         process.env.VJ_AUTH_ATTEMPT_MAX = '2';

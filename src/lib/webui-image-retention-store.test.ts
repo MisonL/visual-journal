@@ -109,3 +109,26 @@ describe('SqliteWebuiImageRetentionStore', () => {
         assert.equal(row.last_run_json.includes('/private/generated-images'), false);
     });
 });
+
+describe('filename normalisation', () => {
+    let normalisationDir = '';
+
+    beforeEach(async () => {
+        normalisationDir = await mkdtemp(path.join(os.tmpdir(), 'webui-image-retention-lower-'));
+    });
+
+    afterEach(async () => {
+        await rm(normalisationDir, { recursive: true, force: true });
+    });
+
+    it('stores and matches filenames in lowercase', async () => {
+        const store = new SqliteWebuiImageRetentionStore(path.join(normalisationDir, 'retention.sqlite'));
+        await store.init();
+        // 大小写不敏感文件系统上大写变体也能 stat 通过：必须统一小写，
+        // 否则清理任务拿磁盘真实小写名比对会匹配不上、把「已保护」的图删掉。
+        await store.preserve(['1700000000000-abcdef0123456789-1.PNG']);
+        assert.deepEqual(await store.listPermanentFilenames(), ['1700000000000-abcdef0123456789-1.png']);
+        await store.release(['1700000000000-abcdef0123456789-1.png']);
+        assert.deepEqual(await store.listPermanentFilenames(), []);
+    });
+});

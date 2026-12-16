@@ -1,3 +1,4 @@
+import { resetModelProbeLimitsForTests } from './route';
 import { resolveModelDirectoryOptions } from '@/lib/model-directory-options';
 import { createAccessToken } from '@/lib/server-runtime';
 import { NextRequest } from 'next/server';
@@ -7,6 +8,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 let originalEnv: NodeJS.ProcessEnv;
 
 beforeEach(() => {
+    resetModelProbeLimitsForTests();
     originalEnv = { ...process.env };
     delete process.env.AGENT_API_TOKEN;
     delete process.env.APP_PASSWORD;
@@ -168,5 +170,26 @@ describe('GET /api/agent/models', { concurrency: false }, () => {
             })
         );
         assert.equal(response.status, 200);
+    });
+});
+
+describe('probe rate limiting', () => {
+    it('caps repeated probes at 5 per minute per client', async () => {
+        process.env.AGENT_API_TOKEN = 'probe-token-0123456789';
+        const { GET } = await import('./route');
+        const request = () =>
+            new NextRequest('http://localhost/api/agent/models?probe=true', {
+                headers: {
+                    Authorization: 'Bearer probe-token-0123456789',
+                    'X-Forwarded-For': '203.0.113.50'
+                }
+            });
+
+        for (let index = 1; index <= 5; index += 1) {
+            assert.notEqual((await GET(request())).status, 429, `第 ${index} 次探测应放行`);
+        }
+        const limited = await GET(request());
+        assert.equal(limited.status, 429);
+        assert.equal((await limited.json()).error.code, 'rate_limited');
     });
 });
