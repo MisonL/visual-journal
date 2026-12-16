@@ -73,8 +73,8 @@ function resetCachedWindows(): void {
     cachedGlobalSignature = '';
 }
 
-function clientKeyOf(request: NextRequest, env: Record<string, string | undefined>): string {
-    return `login:${resolveClientKey(request.headers, readTrustedProxyHops(env))}`;
+function clientKeyOf(headers: Headers, env: Record<string, string | undefined>): string {
+    return `login:${resolveClientKey(headers, readTrustedProxyHops(env))}`;
 }
 
 /** 已超限时返回 429，否则返回 null（此时还没计数）。 */
@@ -91,7 +91,7 @@ export function enforceAuthAttemptLimit(
     if (!window) return null;
     // 全局桶先查：伪造来源的攻击者在来源桶之外由它兜底。
     const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(GLOBAL_BUCKET_KEY);
-    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(request, env));
+    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(request.headers, env));
     if (!decision.blocked) return null;
 
     appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', {
@@ -115,7 +115,7 @@ export function recordAuthFailure(request: NextRequest, env: Record<string, stri
         resetCachedWindows();
         return;
     }
-    getAuthAttemptWindow(env)?.consume(clientKeyOf(request, env));
+    getAuthAttemptWindow(env)?.consume(clientKeyOf(request.headers, env));
     getGlobalAttemptWindow(env)?.consume(GLOBAL_BUCKET_KEY);
 }
 
@@ -133,11 +133,56 @@ export function clearAuthAttempts(request: NextRequest, env: Record<string, stri
         resetCachedWindows();
         return;
     }
-    getAuthAttemptWindow(env)?.clear(clientKeyOf(request, env));
+    getAuthAttemptWindow(env)?.clear(clientKeyOf(request.headers, env));
     getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
 }
 
 /** 测试用：丢弃缓存的窗口实例。 */
 export function resetAuthAttemptLimitForTests(): void {
     resetCachedWindows();
+}
+
+/**
+ * 同一个限流器给「只有 headers、没有 NextRequest」的调用方（Agent JSON 接口）用。
+ * 访问码是共享口令：任何校验入口都必须计失败次数，否则换个接口就能无限试码。
+ */
+export function enforceAuthAttemptLimitForHeaders(
+    headers: Headers,
+    env: Record<string, string | undefined> = process.env
+): { retryAfterSeconds: number } | null {
+    if (readAuthAttemptConfig(env).max === 0) {
+        resetCachedWindows();
+        return null;
+    }
+    const window = getAuthAttemptWindow(env);
+    if (!window) return null;
+    const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(GLOBAL_BUCKET_KEY);
+    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env));
+    if (!decision.blocked) return null;
+    appLogger.warn('访问码校验失败次数过多，已暂时拒绝。', { retryAfterSeconds: decision.retryAfterSeconds });
+    return { retryAfterSeconds: decision.retryAfterSeconds };
+}
+
+export function recordAuthFailureForHeaders(
+    headers: Headers,
+    env: Record<string, string | undefined> = process.env
+): void {
+    if (readAuthAttemptConfig(env).max === 0) {
+        resetCachedWindows();
+        return;
+    }
+    getAuthAttemptWindow(env)?.consume(clientKeyOf(headers, env));
+    getGlobalAttemptWindow(env)?.consume(GLOBAL_BUCKET_KEY);
+}
+
+export function clearAuthAttemptsForHeaders(
+    headers: Headers,
+    env: Record<string, string | undefined> = process.env
+): void {
+    if (readAuthAttemptConfig(env).max === 0) {
+        resetCachedWindows();
+        return;
+    }
+    getAuthAttemptWindow(env)?.clear(clientKeyOf(headers, env));
+    getGlobalAttemptWindow(env)?.clear(GLOBAL_BUCKET_KEY);
 }
