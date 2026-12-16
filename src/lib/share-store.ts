@@ -53,7 +53,8 @@ function shareContentPath(contentFilename: string): string {
 }
 
 function isShareToken(value: string): boolean {
-    return /^[a-f0-9]{24}$/i.test(value);
+    // 生成的 token 一律小写，库里也是小写：大写变体直接判非法，不再走一次注定 404 的查询。
+    return /^[a-f0-9]{24}$/.test(value);
 }
 
 function shareContentFilename(token: string, mimeType: string): string {
