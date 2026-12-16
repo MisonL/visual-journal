@@ -167,6 +167,8 @@ AGENT_API_TOKEN=<足够长的随机 Agent 令牌>
 
 `OPENAI_UPSTREAM_PROXY_URL` 只影响 Space 服务端到上游 API 的出站连接，不影响用户浏览器访问 Space。它仅接受无认证、无路径、无查询参数和无片段的 `http://` 或 `https://` 根代理地址，不支持 SOCKS。多渠道部署可用 `OPENAI_CHANNEL_N_PROXY_URL` 覆盖全局代理，渠道级值优先。代理地址即使不含凭据也建议作为 Space Secret 管理；修改后需要重新启动或重新部署 Space。运行态和 Agent 诊断只公开是否配置及协议，不公开主机或端口。
 
+公网部署还应在反向代理或平台入口设置入站请求体上限（例如 nginx `client_max_body_size 110m`）。应用层对 multipart 只在声明了 `Content-Length` 时按 100MB（上传图片字节上限 + 1MB 余量）快速拒绝，chunked 传输没有长度头，会被完整读入后处理；平台入口的体积上限是这一路径唯一可靠的兜底。
+
 公网部署建议至少设置访问码 `APP_PASSWORD` 和 `AGENT_API_TOKEN`。如果不设置 `APP_PASSWORD`，任何人都可以打开网页并消耗服务端 API 密钥。
 
 如果要把这个 Space 当成客户可见的公网服务，`npm run doctor:hf-space` 的 `remote-secrets` 必须通过，且应同时看到 `APP_PASSWORD` 和 `AGENT_API_TOKEN` 已配置。没有这两个值时，只适合本地或受控内网试用，不适合直接给客户公开。

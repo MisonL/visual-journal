@@ -49,16 +49,19 @@ describe('share creation limit', () => {
 
     it('does not spend a source slot while the global bucket is full', () => {
         const now = 1_700_000_000_000;
-        // max=1 → 全局 10：先用 10 个来源打满全局。
+        // max=1 → 全局 10：t0 用 10 个来源打满全局。
         for (let index = 1; index <= 10; index += 1) {
             assert.equal(tryConsumeShareCreation(`10.1.0.${index}`, now, 1), true);
         }
-        // 全局已满时新来源被拒，且该来源没有白扣自己的额度：
-        assert.equal(tryConsumeShareCreation('10.1.0.200', now, 1), false);
-        // 窗口滑过后，这个来源仍是全新状态，能正常用满自己的 1 次额度。
-        const later = now + SHARE_CREATION_WINDOW_MS + 1;
-        assert.equal(tryConsumeShareCreation('10.1.0.200', later, 1), true);
-        assert.equal(tryConsumeShareCreation('10.1.0.200', later, 1), false);
+        // 受害者在 t0+1 撞上全局锁，被拒。
+        const victim = '10.1.0.200';
+        assert.equal(tryConsumeShareCreation(victim, now + 1, 1), false);
+        // 关键：浏览器窗口与全局窗口交错。全局在 t0+W 到期，而受害者如果被白扣了
+        // 槽位，它自己的窗口要到 (t0+1)+W 才到期——所以必须在 t0+W+1 检查：
+        // 此时全局已恢复，旧实现下受害者仍被自己的槽位挡住（false），新实现直接放行。
+        const afterGlobalExpiry = now + SHARE_CREATION_WINDOW_MS + 1;
+        assert.equal(tryConsumeShareCreation(victim, afterGlobalExpiry, 1), true);
+        assert.equal(tryConsumeShareCreation(victim, afterGlobalExpiry, 1), false);
     });
 
     it('does not let one client retrying past its own quota lock out everyone else', () => {
