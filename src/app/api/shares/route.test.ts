@@ -89,6 +89,34 @@ describe('POST /api/shares', { concurrency: false }, () => {
         assert.equal((await response.json()).code, 'request_too_large');
     });
 
+    it('does not spend the creation quota on an oversized body', async () => {
+        await withTempCwd();
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        process.env.VJ_SHARE_CREATION_MAX = '1';
+        const makeForm = () => {
+            const form = new FormData();
+            form.set('sourceFilename', 'result.png');
+            form.set('image', new File([VALID_PNG_BYTES], 'result.png', { type: 'image/png' }));
+            return form;
+        };
+
+        const oversized = await POST(
+            new NextRequest('http://localhost/api/shares', {
+                method: 'POST',
+                headers: {
+                    // 先过鉴权才会走到体积闸，所以带上有效 cookie。
+                    cookie: `gptImageAccess=${createAccessToken(PAGE_PASSWORD_FIXTURE)}`,
+                    'content-type': 'multipart/form-data; boundary=x',
+                    'content-length': String(200 * 1024 * 1024)
+                }
+            })
+        );
+        assert.equal(oversized.status, 413);
+        // 413 没有消耗配额：随后的第一次合法创建仍是 201，第二次才是 429。
+        assert.equal((await POST(createShareRequest(makeForm()))).status, 201);
+        assert.equal((await POST(createShareRequest(makeForm()))).status, 429);
+    });
+
     it('refuses share creation past the per-client quota with 429', async () => {
         await withTempCwd();
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
