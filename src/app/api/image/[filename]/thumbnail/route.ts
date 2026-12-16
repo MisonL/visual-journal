@@ -1,4 +1,5 @@
 import { appLogger } from '@/lib/app-logger';
+import { createConcurrencyGate } from '@/lib/concurrency-gate';
 import { isValidImageFilename } from '@/lib/image-request-utils';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { resolveImageOutputDir, verifyAccessToken } from '@/lib/server-runtime';
@@ -9,6 +10,10 @@ import path from 'path';
 import sharp from 'sharp';
 
 const THUMBNAIL_MAX_EDGE = 320;
+
+// 缩略图编码的进程级并发闸：状态必须在模块作用域，写在请求处理函数内部会
+// 退化成「每个请求一份计数器」，闸就完全失效（见 concurrency-gate.test.ts）。
+const thumbnailGenerationGate = createConcurrencyGate(2);
 
 /**
  * 历史卡片只有 150px 宽，直接回原图要浏览器解码一整张（一张 1536x1024 约 6MB 位图）。
@@ -37,27 +42,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const thumbnailDir = path.join(outputDir, '.thumbnails');
     const thumbnailPath = path.join(thumbnailDir, `${filename}.webp`);
 
-    const THUMBNAIL_GENERATION_CONCURRENCY = 2;
-    let activeThumbnailGenerations = 0;
-    const thumbnailGenerationWaiters: Array<() => void> = [];
-
-    /**
-     * 串行化 sharp 编码：历史列表首屏会同时请求几十张缩略图，2 vCPU 容器上
-     * 不加闸的话 sharp 会全部并行、挤占生成接口的 CPU。超出闸的请求排队。
-     */
-    async function withThumbnailGenerationSlot<T>(operation: () => Promise<T>): Promise<T> {
-        if (activeThumbnailGenerations >= THUMBNAIL_GENERATION_CONCURRENCY) {
-            await new Promise<void>((resolve) => thumbnailGenerationWaiters.push(resolve));
-        }
-        activeThumbnailGenerations += 1;
-        try {
-            return await operation();
-        } finally {
-            activeThumbnailGenerations -= 1;
-            thumbnailGenerationWaiters.shift()?.();
-        }
-    }
-
     try {
         const sourceStat = await fs.stat(sourcePath);
         if (!sourceStat.isFile()) {
@@ -76,7 +60,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             // 先写临时文件再改名：并发请求之间不会读到写了一半的缩略图。
             const tempPath = `${thumbnailPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
             try {
-                await withThumbnailGenerationSlot(async () => {
+                await thumbnailGenerationGate.run(async () => {
                     await sharp(sourcePath)
                         .resize({
                             width: THUMBNAIL_MAX_EDGE,

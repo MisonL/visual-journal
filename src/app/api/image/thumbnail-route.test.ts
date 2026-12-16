@@ -1,7 +1,7 @@
 import { GET } from './[filename]/thumbnail/route';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
@@ -114,6 +114,17 @@ describe('GET /api/image/[filename]/thumbnail', () => {
             const metadata = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
             assert.equal(metadata.format, 'webp');
         }
+    });
+
+    it('creates the generation gate at module scope so requests share it', async () => {
+        // 回归守卫：705c1a4 把闸写在 GET 函数体里，每请求一份计数器，闸形同虚设。
+        const source = await readFile(new URL('./[filename]/thumbnail/route.ts', import.meta.url), 'utf8');
+        const gateIndex = source.indexOf('const thumbnailGenerationGate = createConcurrencyGate(2)');
+        const getIndex = source.indexOf('export async function GET');
+        assert.ok(gateIndex >= 0, '未找到模块级闸的创建');
+        assert.ok(getIndex >= 0, '未找到 GET 处理函数');
+        assert.ok(gateIndex < getIndex, '闸必须在 GET 之外创建，否则每请求一份计数器');
+        assert.doesNotMatch(source, /let activeThumbnailGenerations/, '不应再有请求内的并发计数器');
     });
 
     it('answers 404 for a missing image and 400 for a bad filename', async () => {
