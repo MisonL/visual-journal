@@ -47,6 +47,15 @@ describe('share creation limit', () => {
         assert.equal(tryConsumeShareCreation('10.0.0.250', now, 1), false);
     });
 
+    it('does not let one client retrying past its own quota lock out everyone else', () => {
+        const now = 1_700_000_000_000;
+        // 同一来源打满自己的额度后继续重试：不得继续消耗全局槽位。
+        for (let index = 0; index < 50; index += 1) {
+            tryConsumeShareCreation('10.0.0.60', now, 1);
+        }
+        assert.equal(tryConsumeShareCreation('10.0.0.61', now, 1), true);
+    });
+
     it('honours an explicit max and treats non-positive max as disabled', () => {
         const now = 1_700_000_000_000;
         assert.equal(tryConsumeShareCreation('2.2.2.2', now, 1), true);

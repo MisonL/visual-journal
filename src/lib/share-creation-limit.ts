@@ -72,9 +72,10 @@ function consumeSlot(key: string, max: number, now: number): boolean {
 export function tryConsumeShareCreation(key: string, now = Date.now(), max = MAX_SHARE_CREATIONS_PER_WINDOW): boolean {
     // 上限 <= 0 表示显式关闭配额（本地调试或信任环境）。
     if (!(max > 0)) return true;
-    // 先占全局桶：伪造来源也绕不开总量上限。
-    if (!consumeSlot(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now)) return false;
-    return consumeSlot(key, max, now);
+    // 先判来源桶：被自己额度拒掉的请求不再消耗全局槽位。伪造 XFF 每次都是
+    // 新来源、必然通过，所以下面仍会消耗全局槽位，总量封顶不受影响。
+    if (!consumeSlot(key, max, now)) return false;
+    return consumeSlot(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now);
 }
 
 export function resetShareCreationLimitsForTests(): void {

@@ -31,9 +31,18 @@ export function resetGenerationRateLimitForTests(): void {
     cachedGlobalSignature = '';
 }
 
+function clearGlobalGenerationWindow(): void {
+    // 关闭期间丢弃缓存的全局窗口：重新打开时不能复用关闭前的累计额度。
+    cachedGlobalWindow = null;
+    cachedGlobalSignature = '';
+}
+
 function getGlobalGenerationWindow(env: Record<string, string | undefined>): RequestRateWindow | null {
     const config = readRequestRateLimitConfig(env);
-    if (!config) return null;
+    if (!config) {
+        clearGlobalGenerationWindow();
+        return null;
+    }
     const signature = `${config.max * GLOBAL_RATE_LIMIT_MULTIPLIER}:${config.windowMs}`;
     if (!cachedGlobalWindow || cachedGlobalSignature !== signature) {
         cachedGlobalWindow = new RequestRateWindow({
@@ -54,18 +63,26 @@ export function enforceGenerationRateLimit(
     env: Record<string, string | undefined> = process.env
 ): NextResponse | null {
     const window = getRequestRateWindow(env);
-    if (!window) return null;
+    if (!window) {
+        // 关闭限流时也要清掉全局窗口：上面 getRequestRateWindow 只清了自己的缓存。
+        clearGlobalGenerationWindow();
+        return null;
+    }
 
     const clientKey = resolveClientKey(request.headers, readTrustedProxyHops(env));
-    // 先记全局桶：伪造来源也绕不开总量上限（否则计费上限就是无限的）。
+    // 先判来源桶：已经被自己的额度拒掉的请求不再消耗全局槽位，否则单个客户端
+    // 超额后的重试风暴（重连、脚本重试）就能把所有人一起锁死。伪造 XFF 的请求
+    // 每次来源桶都是新的、必然放行，所以下面一定会消耗全局槽位，反伪造目标不变。
+    // 所有计费入口共用同一个桶：否则每个端点各有一份额度，等于把上限乘了端点数量。
+    const decision = window.consume(clientKey);
+    if (!decision.allowed) {
+        return rateLimitedResponse(scope, decision.retryAfterSeconds, clientKey);
+    }
     const globalDecision = getGlobalGenerationWindow(env)?.consume(GLOBAL_RATE_LIMIT_KEY);
     if (globalDecision && !globalDecision.allowed) {
         return rateLimitedResponse(scope, globalDecision.retryAfterSeconds, clientKey);
     }
-    // 所有计费入口共用同一个桶：否则每个端点各有一份额度，等于把上限乘了端点数量。
-    const decision = window.consume(clientKey);
-    if (decision.allowed) return null;
-    return rateLimitedResponse(scope, decision.retryAfterSeconds, clientKey);
+    return null;
 }
 
 function rateLimitedResponse(

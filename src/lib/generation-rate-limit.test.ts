@@ -55,6 +55,31 @@ describe('enforceGenerationRateLimit', () => {
         assert.equal(body.error.retryable, true);
     });
 
+    it('does not let one client retrying past its own quota lock out everyone else', () => {
+        const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        // 单个客户端打满自己的额度后继续重试：被来源桶拒掉的请求不得再消耗全局槽位。
+        for (let index = 0; index < 25; index += 1) {
+            enforceGenerationRateLimit(request('203.0.113.60'), 'page', env);
+        }
+        // 全新来源仍应放行（全局桶只被前 2 次真实放行消耗过）。
+        assert.equal(enforceGenerationRateLimit(request('198.51.100.60'), 'page', env), null);
+    });
+
+    it('resets the cached global window when rate limiting is disabled', () => {
+        const enabled = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        // 用 10 个来源打满全局桶（max × 10 = 10）。
+        for (let index = 1; index <= 10; index += 1) {
+            enforceGenerationRateLimit(request(`198.18.0.${index}`), 'page', enabled);
+        }
+        assert.equal(enforceGenerationRateLimit(request('198.18.0.200'), 'page', enabled)?.status, 429);
+        // 关闭再打开：不能复用关闭前攒下的全局额度。
+        assert.equal(
+            enforceGenerationRateLimit(request('198.18.0.200'), 'page', { VJ_RATE_LIMIT_DISABLED: '1' }),
+            null
+        );
+        assert.equal(enforceGenerationRateLimit(request('198.18.0.201'), 'page', enabled), null);
+    });
+
     it('does nothing when rate limiting is disabled', () => {
         const env = { VJ_RATE_LIMIT_DISABLED: '1' };
         for (let index = 0; index < 5; index += 1) {
