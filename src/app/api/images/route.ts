@@ -16,6 +16,7 @@ import {
     resolveEffectiveCredential
 } from '@/lib/channel-router';
 import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
+import { MAX_IMAGE_REQUEST_BODY_BYTES } from '@/lib/image-request-limits';
 import {
     RequestValidationError,
     assertSafeApiOverride,
@@ -73,6 +74,7 @@ import {
 } from '@/lib/image-upstream-strategy';
 import { createOpenAIImageClientOptions } from '@/lib/openai-image-transport';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { getServerChannelState } from '@/lib/server-channel-router';
 import { buildAccessCookie, readAffinityKey, verifyPasswordHash } from '@/lib/server-runtime';
@@ -638,6 +640,26 @@ export async function POST(request: NextRequest) {
         ) {
             return NextResponse.json({ error: '请求正文无效：必须是 multipart/form-data。' }, { status: 400 });
         }
+        // 鉴权/跨站/体积是纯请求头判断，全部前置到 multipart 解析之前：
+        // 未授权的超大正文不该先被整份读进内存。
+        const oversizedBody = rejectOversizedRequestBody(request, MAX_IMAGE_REQUEST_BODY_BYTES);
+        if (oversizedBody) return oversizedBody;
+        const appPassword = process.env.APP_PASSWORD?.trim();
+        // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
+        // 不触发预检，也能把上游额度刷掉。这里至少拦住其它站点的来源。
+        if (!appPassword && isCrossSiteRequest(request)) {
+            appLogger.warn('拒绝跨站来源的图片请求。', requestLogContext);
+            return NextResponse.json(
+                { error: '未授权：不允许跨站来源发起的请求。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
+                { status: 403 }
+            );
+        }
+        if (appPassword) {
+            // 已经超限的客户端直接 429，不进入正文解析。
+            const authRateLimited = enforceAuthAttemptLimit(request);
+            if (authRateLimited) return authRateLimited;
+        }
+
         const formData = await request.formData();
         clientRequestId = readClientRequestId(formData);
         const upstreamIdempotencyKey = clientRequestId || crypto.randomUUID();
@@ -661,20 +683,8 @@ export async function POST(request: NextRequest) {
         const requestedImageCount = readOptionalPositiveCount(formData, 'n');
         const requestedPartialImages = readOptionalPartialImages(formData);
         const requestModePlan = resolvePageChannelRequestModePlan({ streamMode, imageBackend, streamingStrategy });
-        const appPassword = process.env.APP_PASSWORD?.trim();
-        // 未设访问码时，本机端口对任意网页都是开放的：跨站 multipart 请求
-        // 不触发预检，也能把上游额度刷掉。这里至少拦住其它站点的来源。
-        if (!appPassword && isCrossSiteRequest(request)) {
-            appLogger.warn('拒绝跨站来源的图片请求。', requestLogContext);
-            return NextResponse.json(
-                { error: '未授权：不允许跨站来源发起的请求。', code: PAGE_PASSWORD_AUTH_ERROR_CODES.missing },
-                { status: 403 }
-            );
-        }
         if (appPassword) {
             // 访问码校验失败要计入登录限流，否则这里会成为无限试码的入口。
-            const authRateLimited = enforceAuthAttemptLimit(request);
-            if (authRateLimited) return authRateLimited;
             const clientPasswordHash = formData.get('passwordHash');
             if (typeof clientPasswordHash !== 'string' || !clientPasswordHash) {
                 appLogger.error('缺少访问码哈希。', requestLogContext);
@@ -1115,7 +1125,8 @@ export async function POST(request: NextRequest) {
             }
         } else if (typeof error === 'object' && error !== null) {
             if ('message' in error && typeof error.message === 'string') {
-                errorMessage = error.message;
+                // 非 Error 对象也要走同一套脱敏，别让上游把密钥/绝对路径带出去。
+                errorMessage = redactErrorText(error.message);
             }
             if ('status' in error && typeof error.status === 'number') {
                 status = error.status;

@@ -11,12 +11,28 @@ import {
     startStreamingImageUpstream
 } from './route-test-helpers';
 import { registerRouteTestLifecycle } from './route-test-setup';
+import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 registerRouteTestLifecycle();
 
 describe('POST /api/images Images API streaming', { concurrency: false }, () => {
+    it('rejects an oversized multipart body before parsing it', async () => {
+        const { POST } = await import('./route');
+        const response = await POST(
+            new NextRequest('http://localhost/api/images', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'multipart/form-data; boundary=x',
+                    'content-length': String(200 * 1024 * 1024)
+                }
+            })
+        );
+        assert.equal(response.status, 413);
+        assert.equal((await response.json()).code, 'request_too_large');
+    });
+
     it('normalizes OtokAPI image stream events into the stable client SSE contract', async () => {
         const { POST } = await import('./route');
         let upstreamBody = '';
