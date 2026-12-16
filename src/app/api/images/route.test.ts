@@ -1121,6 +1121,44 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         }
     });
 
+    it('keeps request-controlled model text out of the log message', async () => {
+        const { POST } = await import('./route');
+        const { appLogger } = await import('@/lib/app-logger');
+        const originalInfo = appLogger.info.bind(appLogger);
+        const messages: string[] = [];
+        appLogger.info = (...args: Parameters<typeof appLogger.info>) => {
+            if (typeof args[0] === 'string') messages.push(args[0]);
+            originalInfo(...args);
+        };
+        const upstream = await startHangingImagesJsonUpstream();
+        const abortController = new AbortController();
+        try {
+            const forgedModel = 'gpt-image-2\n[error] 伪造日志行\u001b[31m';
+            const pending = POST(
+                imageFormRequest({
+                    apiBaseUrl: upstream.baseUrl,
+                    apiKey: 'test-key',
+                    stream: false,
+                    model: forgedModel,
+                    signal: abortController.signal
+                })
+            );
+            await upstream.waitForRequest();
+            // model 来自请求体：message 必须是静态文案，否则换行/ANSI 能在终端伪造日志行。
+            const requestLog = messages.find((message) => message.includes('开始处理图片请求'));
+            assert.ok(requestLog, '应记录一条开始处理日志');
+            assert.equal(requestLog.includes('\n'), false);
+            assert.equal(requestLog.includes('\u001b'), false);
+            assert.equal(requestLog.includes('伪造日志行'), false);
+            abortController.abort();
+            await pending;
+        } finally {
+            appLogger.info = originalInfo;
+            abortController.abort();
+            await upstream.close();
+        }
+    });
+
     it('answers 499 instead of 500 when the caller cancels a non-streaming request', async () => {
         const { POST } = await import('./route');
         const { getServerChannelState } = await import('@/lib/server-channel-router');

@@ -921,11 +921,16 @@ export async function POST(request: NextRequest) {
         const prompt = readRequiredText(formData, 'prompt');
         const upstreamStartedAtMs = Date.now();
 
-        appLogger.info(`开始处理图片请求。模式：${mode}，模型：${model}`, requestLogContext);
-        appLogger.debug(
-            `模式：${mode}，模型：${model}，提示词：${prompt ? prompt.substring(0, 50) + '...' : 'N/A'}`,
-            requestLogContext
-        );
+        // 请求数据只进 context（持久化走 JSON.stringify、console 走 util.inspect，都会转义），
+        // 不拼进 message：否则 model 里的换行/ANSI 能在终端伪造日志行。
+        // 提示词正文不落日志（可能含用户内容），只记长度。
+        appLogger.info('开始处理图片请求。', { ...requestLogContext, mode, model });
+        appLogger.debug('图片请求参数摘要。', {
+            ...requestLogContext,
+            mode,
+            model,
+            promptLength: prompt ? prompt.length : 0
+        });
 
         assertResponsesImageBackendAllowed({ imageBackend, mode });
         const streamResolution = resolvePageStream({
