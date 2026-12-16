@@ -524,6 +524,42 @@ describe('Agent route integration', () => {
         assert.equal(serialized.includes('global-agent-secret'), false);
     });
 
+    it('rejects a same-key retry once the recorded request expired', async () => {
+        process.env.AGENT_STATE_BACKEND = 'memory';
+        const { generateImage } = await loadAgentRoutes();
+        const { ensureAgentStateStoreReady } = await import('@/lib/agent-state-runtime');
+        let upstreamCalls = 0;
+        const upstream = await startImageUpstream(() => {
+            upstreamCalls += 1;
+            return { data: [{ b64_json: PNG_BASE64 }] };
+        });
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        try {
+            const request = () => agentJsonRequest('expired-route-key', { prompt: 'expired route retry' });
+            const first = await generateImage(request());
+            assert.equal(first.status, 200);
+
+            // 把记录改成已过期：同键重试应当明确要求换新键，而不是回放成功响应
+            //（旧行为是 202/200 replay + 状态摘要 state=expired，前后矛盾）。
+            const store = (await ensureAgentStateStoreReady()) as unknown as {
+                requestsByIdempotencyKey: Map<string, { expiresAt: string }>;
+            };
+            const record = store.requestsByIdempotencyKey.get('expired-route-key');
+            assert.ok(record, 'memory store should hold the recorded request');
+            record.expiresAt = new Date(Date.now() - 60_000).toISOString();
+
+            const second = await generateImage(request());
+            assert.equal(second.status, 409);
+            const body = await second.json();
+            assert.equal(body.error.code, 'idempotency_conflict');
+            assert.match(body.error.message, /过期/);
+            assert.equal(upstreamCalls, 1, '过期重试不应再次调用上游');
+        } finally {
+            await upstream.close();
+        }
+    });
+
     it('generates through a compatible upstream once and exposes request diagnostics for the same state record', async () => {
         const { generateImage, getAgentRequestDiagnostics, getArtifactContent, lookupAgentRequestDiagnostics } =
             await loadAgentRoutes();

@@ -9,8 +9,24 @@ import {
     SHARE_CREATION_WINDOW_MS,
     readShareCreationMax,
     resolveShareCreationKey,
+    shareCreationSlotExceeded,
     tryConsumeShareCreation
 } from './share-creation-limit';
+
+/**
+ * 不扣额的预检：解析 multipart 之前先看配额，否则 chunked 大正文会被整份
+ * 解析完才 429。扣额仍在解析成功后做，保证 413 不烧名额。
+ */
+export function shareCreationQuotaExceeded(
+    request: Request,
+    env: Record<string, string | undefined> = process.env
+): { retryAfterSeconds: number } | null {
+    const max = readShareCreationMax(env);
+    if (shareCreationSlotExceeded(resolveShareCreationKey(request, env), Date.now(), max)) {
+        return { retryAfterSeconds: Math.ceil(SHARE_CREATION_WINDOW_MS / 1000) };
+    }
+    return null;
+}
 
 export function tryConsumeShareCreationQuota(
     request: Request,

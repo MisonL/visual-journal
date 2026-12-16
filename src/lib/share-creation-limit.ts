@@ -86,6 +86,17 @@ export function tryConsumeShareCreation(key: string, now = Date.now(), max = MAX
     return consumeSlot(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now);
 }
 
+/** 只查不扣：解析大正文之前先看配额是否已满，满了就先 429，不必整份解析。 */
+export function shareCreationSlotExceeded(
+    key: string,
+    now = Date.now(),
+    max = MAX_SHARE_CREATIONS_PER_WINDOW
+): boolean {
+    if (!(max > 0)) return false;
+    if (slotExceeded(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now)) return true;
+    return slotExceeded(key, max, now);
+}
+
 export function resetShareCreationLimitsForTests(): void {
     creations.clear();
 }

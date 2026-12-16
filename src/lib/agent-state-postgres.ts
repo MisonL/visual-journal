@@ -141,7 +141,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 const artifacts = await this.listArtifactsForRequestInTransaction(client, record.requestId);
                 if (artifacts.length > 0) {
                     await client.query(
-                        "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3 AND status IN ('running', 'pending', 'succeeded')",
+                        "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3",
                         [buildRecoveredResponse(record, artifacts), nowIso, record.requestId]
                     );
                 } else if (record.errorJson) {
@@ -277,7 +277,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             const params: unknown[] = [input.response, nowIso, input.requestId];
             if (input.ownerId) params.push(input.ownerId);
             const result = await client.query(
-                `UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3${ownerCondition}`,
+                `UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3 AND status IN ('running', 'pending', 'succeeded')${ownerCondition}`,
                 params
             );
             // 租约已经不在自己手里：结果属于别人，产物也不该落库。

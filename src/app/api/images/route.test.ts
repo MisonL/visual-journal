@@ -66,6 +66,44 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         assert.equal((await limited.json()).code, 'rate_limited');
     });
 
+    it('rejects the 31st upload attempt without reading the body', async () => {
+        process.env.APP_PASSWORD = 'page-access-code';
+        const { POST } = await import('./route');
+        let pulls = 0;
+        const attempt = () => {
+            pulls = 0;
+            const body = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    pulls += 1;
+                    if (pulls > 200) {
+                        controller.close();
+                        return;
+                    }
+                    controller.enqueue(new Uint8Array(1024));
+                }
+            });
+            return new NextRequest('http://localhost/api/images', {
+                method: 'POST',
+                headers: {
+                    'x-forwarded-for': '198.51.100.88',
+                    'content-type': 'multipart/form-data; boundary=x'
+                },
+                body,
+                duplex: 'half'
+            } as never);
+        };
+
+        for (let index = 1; index <= 30; index += 1) {
+            assert.notEqual((await POST(attempt())).status, 429);
+        }
+        const limited = await POST(attempt());
+        assert.equal(limited.status, 429);
+        assert.equal((await limited.json()).retry_after_seconds >= 1, true);
+        // 关键：超限请求在解析之前就被拒；ReadableStream 会预填一个 chunk，所以最多 1 次。
+        assert.ok(pulls <= 1, `超限请求不应读取正文，实际 pull 了 ${pulls} 次`);
+        delete process.env.APP_PASSWORD;
+    });
+
     it('rejects an oversized multipart body before parsing it', async () => {
         const { POST } = await import('./route');
         const response = await POST(

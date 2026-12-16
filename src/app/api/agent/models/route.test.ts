@@ -192,4 +192,24 @@ describe('probe rate limiting', () => {
         assert.equal(limited.status, 429);
         assert.equal((await limited.json()).error.code, 'rate_limited');
     });
+
+    it('caps probes globally even when every request spoofs a new source', async () => {
+        process.env.AGENT_API_TOKEN = 'probe-token-0123456789';
+        const { GET } = await import('./route');
+        const request = (source: number) =>
+            new NextRequest('http://localhost/api/agent/models?probe=true', {
+                headers: {
+                    Authorization: 'Bearer probe-token-0123456789',
+                    'X-Forwarded-For': `203.0.113.${source}`
+                }
+            });
+
+        // 每个来源只打一次（来源桶不会拦），全局桶 5×10=50 是唯一兜底。
+        for (let index = 1; index <= 50; index += 1) {
+            assert.notEqual((await GET(request(index))).status, 429, `第 ${index} 次探测应放行`);
+        }
+        const limited = await GET(request(51));
+        assert.equal(limited.status, 429);
+        assert.equal((await limited.json()).error.code, 'rate_limited');
+    });
 });

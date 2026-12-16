@@ -100,6 +100,13 @@ describe('POST /api/shares', { concurrency: false }, () => {
         );
         assert.equal(response.status, 413);
         assert.equal((await response.json()).code, 'request_too_large');
+
+        // 413 不能烧掉创建名额：随后的合法创建仍应 201（否则同 IP 会被自己的垃圾请求 429）。
+        const form = new FormData();
+        form.set('sourceFilename', 'result.png');
+        form.set('image', new File([VALID_PNG_BYTES], 'result.png', { type: 'image/png' }));
+        const created = await POST(createShareRequest(form));
+        assert.equal(created.status, 201);
     });
 
     it('rejects an oversized share body before parsing the form', async () => {
