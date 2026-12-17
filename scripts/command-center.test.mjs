@@ -594,6 +594,62 @@ describe('Command center scripts', () => {
         }
     });
 
+    it('treats a Compose interpolation that resolves to enabled as enabled', async () => {
+        // Compose 会把 env_file 里的 ${VAR} 展开后再交给容器：字面读到 'true'
+        // 说明开启的是解析后的值，门禁不能只看原始字符串。
+        const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-interp-'));
+        const previousEnv = process.env.VJ_INTERP_CLEANUP;
+        process.env.VJ_INTERP_CLEANUP = 'true';
+        try {
+            await writeFile(
+                path.join(temporaryDirectory, '.env.local'),
+                'WEBUI_IMAGE_AUTO_CLEANUP_ENABLED=${VJ_INTERP_CLEANUP:-false}\n'
+            );
+            assert.throws(
+                () => assertComposeImageAutoCleanupDeploymentAllowed({}, temporaryDirectory),
+                /--allow-image-auto-cleanup/
+            );
+            assert.doesNotThrow(() =>
+                assertComposeImageAutoCleanupDeploymentAllowed({ allowImageAutoCleanup: true }, temporaryDirectory)
+            );
+        } finally {
+            if (previousEnv === undefined) delete process.env.VJ_INTERP_CLEANUP;
+            else process.env.VJ_INTERP_CLEANUP = previousEnv;
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the default of an interpolation expression closed', async () => {
+        const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-default-'));
+        delete process.env.VJ_INTERP_CLEANUP_UNSET;
+        try {
+            await writeFile(
+                path.join(temporaryDirectory, '.env.local'),
+                'WEBUI_IMAGE_AUTO_CLEANUP_ENABLED=${VJ_INTERP_CLEANUP_UNSET:-false}\n'
+            );
+            assert.doesNotThrow(() => assertComposeImageAutoCleanupDeploymentAllowed({}, temporaryDirectory));
+        } finally {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    });
+
+    it('fails closed for an interpolation expression it cannot resolve', async () => {
+        const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-unknown-'));
+        delete process.env.VJ_INTERP_CLEANUP_MISSING;
+        try {
+            await writeFile(
+                path.join(temporaryDirectory, '.env.local'),
+                'WEBUI_IMAGE_AUTO_CLEANUP_ENABLED=${VJ_INTERP_CLEANUP_MISSING}\n'
+            );
+            assert.throws(
+                () => assertComposeImageAutoCleanupDeploymentAllowed({}, temporaryDirectory),
+                /--allow-image-auto-cleanup/
+            );
+        } finally {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    });
+
     it('blocks the deploy CLI before Docker runs unless automatic cleanup is explicitly confirmed', async () => {
         const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-cli-'));
         const fakeBinDirectory = path.join(temporaryDirectory, 'bin');

@@ -207,9 +207,41 @@ export function readImageAutoCleanupValueFromComposeEnvFile(cwd = process.cwd())
     return configuredValue;
 }
 
+/**
+ * Compose 会把 env_file 里的 ${VAR} 和 ${VAR:-default} 展开后再放进容器，
+ * 字面值读出来是表达式，直接判开关会漏掉「实际已开启」的配置。
+ * 这里按 Compose 的来源优先级（shell 环境 > .env.local）求值；遇到无法解析的
+ * 表达式返回一个保守的开启值，让门禁在没有显式确认时拒绝继续。
+ */
+function resolveComposeInterpolation(value, envFileValues, shellEnv = process.env) {
+    if (typeof value !== 'string' || !value.includes('$')) return value;
+    let unresolved = false;
+    const resolved = value.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g, (_, bracedName, op, fallback, bareName) => {
+        const name = bracedName || bareName;
+        const shellValue = shellEnv?.[name];
+        const fileValue = envFileValues?.get(name);
+        const chosen = shellValue !== undefined ? shellValue : fileValue;
+        if (chosen !== undefined) return chosen;
+        if (op) return fallback ?? '';
+        unresolved = true;
+        return '';
+    });
+    if (unresolved) return 'true';
+    return resolved;
+}
+
 export function assertComposeImageAutoCleanupDeploymentAllowed(options = {}, cwd = process.cwd()) {
+    const filepath = path.join(cwd, COMPOSE_ENV_FILE);
+    let rawValue;
+    const envFileValues = new Map();
+    if (existsSync(filepath)) {
+        for (const entry of parseEnvContent(readFileSync(filepath, 'utf8'))) {
+            envFileValues.set(entry.name, entry.value);
+            if (entry.name === IMAGE_AUTO_CLEANUP_ENABLED_ENV) rawValue = entry.value;
+        }
+    }
     return assertImageAutoCleanupDeploymentAllowed(
-        { [IMAGE_AUTO_CLEANUP_ENABLED_ENV]: readImageAutoCleanupValueFromComposeEnvFile(cwd) },
+        { [IMAGE_AUTO_CLEANUP_ENABLED_ENV]: resolveComposeInterpolation(rawValue, envFileValues) },
         options
     );
 }

@@ -1,5 +1,6 @@
 import {
     GIT_ARCHIVE_MAX_BUFFER_BYTES,
+    prepareSourceTree,
     assertDeployMarkerMatches,
     buildDeployMarker,
     buildDeployMarkerRouteSource,
@@ -15,9 +16,43 @@ import {
     waitForRunning
 } from './deploy-hf-space.mjs';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
 
+const deployScriptUrl = pathToFileURL(join(process.cwd(), 'scripts', 'deploy-hf-space.mjs')).href;
+
 describe('HF Space deploy script', () => {
+    it('removes the temporary source tree when preparation fails', () => {
+        // 在非 git 目录里跑：git archive 一定失败。失败后不能把半个源码树
+        // 留在系统临时目录里（调用方的 finally 只在成功返回后才生效）。
+        const before = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('gpt-image-hf-space-')));
+        const probeDirectory = mkdtempSync(join(tmpdir(), 'vj-deploy-nogit-'));
+        let failed = false;
+        try {
+            const result = spawnSync(
+                process.execPath,
+                [
+                    '--input-type=module',
+                    '-e',
+                    `import { prepareSourceTree } from '${deployScriptUrl}'; prepareSourceTree('owner/repo', 'a'.repeat(40));`
+                ],
+                { cwd: probeDirectory, encoding: 'utf8' }
+            );
+            failed = result.status !== 0;
+            assert.ok(failed, 'git archive should fail outside a repository');
+        } finally {
+            rmSync(probeDirectory, { force: true, recursive: true });
+        }
+        const after = readdirSync(tmpdir()).filter((name) => name.startsWith('gpt-image-hf-space-'));
+        const leaked = after.filter((name) => !before.has(name));
+        assert.deepEqual(leaked, []);
+    });
+
+
     it('recognizes the existing Docker Space create-policy error for the Git deployment fallback', () => {
         const policyError = [
             'Set HF_DEBUG=1 as environment variable for full traceback.',

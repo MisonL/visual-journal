@@ -108,17 +108,24 @@ export function rewriteSpaceReadmeImageSources(readme, repoSlug, localSha) {
     });
 }
 
-function prepareSourceTree(repoSlug, localSha) {
+export function prepareSourceTree(repoSlug, localSha) {
     const sourceDir = mkdtempSync(join(tmpdir(), 'gpt-image-hf-space-'));
-    const archive = runBinary('git', ['archive', '--format=tar', 'HEAD']);
-    runText('tar', ['-x', '-C', sourceDir], { input: archive });
-    rmSync(join(sourceDir, 'readme-images'), { force: true, recursive: true });
-    const readmePath = join(sourceDir, 'README.md');
-    writeFileSync(
-        readmePath,
-        rewriteSpaceReadmeImageSources(readFileSync(readmePath, 'utf8'), repoSlug, localSha),
-        'utf8'
-    );
+    // 失败路径也要清掉临时目录：调用方的 try/finally 只在函数成功返回后开始，
+    // 解包或改 README 抛错时会把半个源码树留在系统临时目录里。
+    try {
+        const archive = runBinary('git', ['archive', '--format=tar', 'HEAD']);
+        runText('tar', ['-x', '-C', sourceDir], { input: archive });
+        rmSync(join(sourceDir, 'readme-images'), { force: true, recursive: true });
+        const readmePath = join(sourceDir, 'README.md');
+        writeFileSync(
+            readmePath,
+            rewriteSpaceReadmeImageSources(readFileSync(readmePath, 'utf8'), repoSlug, localSha),
+            'utf8'
+        );
+    } catch (error) {
+        rmSync(sourceDir, { force: true, recursive: true });
+        throw error;
+    }
     return sourceDir;
 }
 
