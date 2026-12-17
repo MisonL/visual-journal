@@ -170,6 +170,7 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
     const commonAgentErrors = {
         '401': jsonContent('#/components/schemas/AgentError'),
         '403': jsonContent('#/components/schemas/AgentError'),
+        '413': jsonContent('#/components/schemas/AgentError'),
         '415': jsonContent('#/components/schemas/AgentError'),
         // 本地限流也会走 429：带 Retry-After，且所有 Agent 错误都带 X-Request-Id。
         '429': {
@@ -179,7 +180,8 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                 'X-Request-Id': { schema: { type: 'string' } }
             }
         },
-        '502': jsonContent('#/components/schemas/AgentError')
+        '502': jsonContent('#/components/schemas/AgentError'),
+        '503': jsonContent('#/components/schemas/AgentError')
     };
     return {
         openapi: '3.1.0',
@@ -212,7 +214,14 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                     ],
                     responses: {
                         '200': jsonContent('#/components/schemas/AgentModelDirectory'),
-                        '401': jsonContent('#/components/schemas/AgentError')
+                        '401': jsonContent('#/components/schemas/AgentError'),
+                        '429': {
+                            ...jsonContent('#/components/schemas/AgentError'),
+                            headers: {
+                                'Retry-After': { schema: { type: 'integer', minimum: 1 } }
+                            }
+                        },
+                        '500': jsonContent('#/components/schemas/AgentError')
                     }
                 }
             },
@@ -286,7 +295,6 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                         ...jsonContent('#/components/schemas/GenerateRequest')
                     },
                     responses: {
-                        '200': jsonContent('#/components/schemas/AgentJobStatusResponse'),
                         '202': {
                             ...jsonContent('#/components/schemas/AgentJobStatusResponse'),
                             headers: {
@@ -311,7 +319,6 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                         ...jsonContent('#/components/schemas/GenerateRequest')
                     },
                     responses: {
-                        '200': jsonContent('#/components/schemas/AgentJobStatusResponse'),
                         '202': {
                             ...jsonContent('#/components/schemas/AgentJobStatusResponse'),
                             headers: {
@@ -419,6 +426,13 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                         '400': jsonContent('#/components/schemas/AgentError'),
                         '401': jsonContent('#/components/schemas/AgentError'),
                         '404': jsonContent('#/components/schemas/AgentError'),
+                        '413': jsonContent('#/components/schemas/AgentError'),
+                        '429': {
+                            ...jsonContent('#/components/schemas/AgentError'),
+                            headers: {
+                                'Retry-After': { schema: { type: 'integer', minimum: 1 } }
+                            }
+                        },
                         '500': jsonContent('#/components/schemas/AgentError')
                     }
                 }
@@ -638,6 +652,31 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                                             },
                                             additionalProperties: false
                                         }
+                                    },
+                                    extended_quality_tiers: {
+                                        type: 'array',
+                                        description: '该模型族额外支持的质量档（超出 low/medium/high/auto）。',
+                                        items: { type: 'string' }
+                                    },
+                                    supports_complexity: {
+                                        type: 'boolean',
+                                        description: '该模型族是否支持 complexity 参数（与 quality 正交）。'
+                                    },
+                                    upstream_only_capabilities: {
+                                        type: 'array',
+                                        description: '上游支持但本服务尚未代理的能力（如 markup、svg、gif）。',
+                                        items: { type: 'string' }
+                                    },
+                                    lifecycle: {
+                                        type: 'object',
+                                        description: '模型生命周期信息；即将下线或已弃用时给出。',
+                                        required: ['status', 'note'],
+                                        properties: {
+                                            status: { type: 'string' },
+                                            shutdown_date: { type: 'string' },
+                                            note: { type: 'string' }
+                                        },
+                                        additionalProperties: false
                                     }
                                 },
                                 additionalProperties: false
@@ -2075,7 +2114,12 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                                 : {})
                         },
                         size: { type: 'string' },
-                        quality: { type: 'string', enum: AGENT_QUALITIES, default: 'high' },
+                        quality: {
+                            type: 'string',
+                            enum: [...AGENT_GPT_IMAGE_25_QUALITIES],
+                            default: 'high',
+                            description: 'xhigh/max 仅 gpt-image-2.5/2.6 族支持，其它模型传这些值会被拒绝。'
+                        },
                         complexity: {
                             type: 'string',
                             enum: AGENT_COMPLEXITY_LEVELS,
@@ -2089,8 +2133,9 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                         response_mode: { type: 'string', enum: AGENT_RESPONSE_MODES, default: 'path' },
                         image_backend: {
                             type: 'string',
-                            enum: AGENT_IMAGE_BACKENDS,
-                            default: 'images-api'
+                            enum: [...AGENT_IMAGE_BACKENDS, 'images', 'responses'],
+                            default: 'images-api',
+                            description: 'images/responses 是 images-api/responses-image-generation 的兼容别名。'
                         },
                         responsesModel: {
                             type: 'string',
@@ -2169,7 +2214,12 @@ export function buildAgentOpenApiDocument(env: Record<string, string | undefined
                                 : {})
                         },
                         size: { type: 'string', default: 'auto' },
-                        quality: { type: 'string', enum: AGENT_QUALITIES, default: 'auto' },
+                        quality: {
+                            type: 'string',
+                            enum: [...AGENT_GPT_IMAGE_25_QUALITIES],
+                            default: 'auto',
+                            description: 'xhigh/max 仅 gpt-image-2.5/2.6 族支持，其它模型传这些值会被拒绝。'
+                        },
                         response_mode: { type: 'string', enum: AGENT_RESPONSE_MODES, default: 'path' },
                         stream_mode: { type: 'string', enum: AGENT_STREAM_MODES, default: 'auto' },
                         streaming_strategy: {

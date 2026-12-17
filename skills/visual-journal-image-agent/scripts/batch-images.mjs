@@ -81,6 +81,7 @@ const PAGE_ADVANCED_FIELDS = [
     'gptModel',
     'gpt_model',
     'thinking',
+    'complexity',
     'promptOptimization',
     'prompt_optimization',
     'force_web',
@@ -95,6 +96,7 @@ const PAGE_SSE_ONLY_FIELDS = PAGE_ADVANCED_FIELDS.filter(
 const EDIT_ONLY_FIELDS = ['image_path', 'image_paths', 'mask_path'];
 const BOOLEAN_ROUTING_FIELDS = ['page_sse', 'complex_ui', 'long_image', 'resume_or_recover'];
 const THINKING_VALUES = new Set(['minimal', 'none', 'low', 'medium', 'high', 'xhigh']);
+const COMPLEXITY_LEVELS = new Set(['low', 'medium', 'high']);
 
 const TASK_FIELDS = new Set([
     'id',
@@ -416,6 +418,7 @@ function validateTaskFields(raw, id, mode) {
     if (hasOwn(raw, 'background')) normalizeEnumValue(raw.background, BACKGROUNDS, `${id}.background`);
     if (hasOwn(raw, 'moderation')) normalizeEnumValue(raw.moderation, MODERATIONS, `${id}.moderation`);
     if (hasOwn(raw, 'thinking')) normalizeEnumValue(raw.thinking, THINKING_VALUES, `${id}.thinking`);
+    if (hasOwn(raw, 'complexity')) normalizeEnumValue(raw.complexity, COMPLEXITY_LEVELS, `${id}.complexity`);
     readPromptOptimization(raw, id);
     if (hasOwn(raw, 'force_web')) readBooleanAlias(raw.force_web, `${id}.force_web`);
     if (hasOwn(raw, 'forceWeb')) readBooleanAlias(raw.forceWeb, `${id}.forceWeb`);
@@ -1162,6 +1165,7 @@ function buildPageSseRequestPreview(task) {
     if (raw.image_backend) preview.image_backend = normalizeImageBackendForPage(String(raw.image_backend));
     if (readResponsesModel(raw, task.id)) preview.responsesModel = readResponsesModel(raw, task.id);
     if (raw.thinking) preview.thinking = String(raw.thinking);
+    if (raw.complexity) preview.complexity = String(raw.complexity);
     if (readPromptOptimization(raw, task.id) !== undefined)
         preview.promptOptimization = readPromptOptimization(raw, task.id);
     if (readForceWeb(raw, task.id) !== undefined) preview.force_web = readForceWeb(raw, task.id);
@@ -1429,6 +1433,9 @@ function buildGenerateBody(raw, model = DEFAULT_MODEL) {
     const thinking = hasOwn(raw, 'thinking')
         ? normalizeEnumValue(raw.thinking, THINKING_VALUES, 'thinking')
         : undefined;
+    const complexity = hasOwn(raw, 'complexity')
+        ? normalizeEnumValue(raw.complexity, COMPLEXITY_LEVELS, 'complexity')
+        : undefined;
     const promptOptimization = readPromptOptimization(raw, String(raw.id || 'generate'));
     const forceWeb = readForceWeb(raw, String(raw.id || 'generate'));
     const forceRequest = readForceRequest(raw, String(raw.id || 'generate'));
@@ -1452,6 +1459,7 @@ function buildGenerateBody(raw, model = DEFAULT_MODEL) {
             : {}),
         ...(responsesModel ? { responsesModel } : {}),
         ...(thinking ? { thinking } : {}),
+        ...(complexity ? { complexity } : {}),
         ...(promptOptimization !== undefined ? { promptOptimization } : {}),
         ...(forceWeb !== undefined ? { force_web: forceWeb } : {}),
         ...(forceRequest !== undefined ? { force_request: forceRequest } : {}),
@@ -1493,6 +1501,7 @@ function buildPageSseTaskFormData(task, model = DEFAULT_MODEL) {
     if (raw.image_backend) formData.append('image_backend', normalizeImageBackendForPage(String(raw.image_backend)));
     if (readResponsesModel(raw, task.id)) formData.append('responsesModel', readResponsesModel(raw, task.id));
     if (raw.thinking) formData.append('thinking', String(raw.thinking));
+    if (raw.complexity) formData.append('complexity', String(raw.complexity));
     if (readPromptOptimization(raw, task.id) !== undefined) {
         formData.append('promptOptimization', String(readPromptOptimization(raw, task.id)));
     }

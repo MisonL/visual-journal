@@ -201,13 +201,24 @@ describe('readImageFiles', () => {
         formData.append('avatar', makePngFile('ignored-avatar.png'));
         formData.append('image_backend', 'responses-image-generation');
         formData.append('image_streaming_strategy', 'force-sse');
+        formData.append('image_0', makePngFile('accepted-0.png'));
         formData.append('image_1', makePngFile('accepted-1.png'));
-        formData.append('image_9', makePngFile('accepted-9.png'));
 
         assert.deepEqual(
             readImageFiles(formData).map((file) => file.name),
-            ['accepted-1.png', 'accepted-9.png']
+            ['accepted-0.png', 'accepted-1.png']
         );
+    });
+
+    it('rejects gapped image indices instead of silently renumbering', () => {
+        const gapped = new FormData();
+        gapped.append('image_0', makePngFile('first.png'));
+        gapped.append('image_2', makePngFile('third.png'));
+        assert.throws(() => readImageFiles(gapped), /必须从 image_0 开始连续/);
+
+        const startsAtOne = new FormData();
+        startsAtOne.append('image_1', makePngFile('second.png'));
+        assert.throws(() => readImageFiles(startsAtOne), /必须从 image_0 开始连续/);
     });
 
     it('rejects undocumented image-like upload fields instead of ignoring them', () => {
@@ -254,10 +265,10 @@ describe('readImageFiles', () => {
 
     it('uses Matsca upload limits from the upstream profile', () => {
         const validFormData = new FormData();
-        validFormData.append('image_7', makePngFile('accepted-7.png'));
+        validFormData.append('image_0', makePngFile('accepted-0.png'));
         assert.deepEqual(
             readImageFiles(validFormData, IMAGE_UPSTREAM_PROFILES.matsca).map((file) => file.name),
-            ['accepted-7.png']
+            ['accepted-0.png']
         );
 
         const outOfRangeFormData = new FormData();

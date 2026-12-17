@@ -446,7 +446,8 @@ export async function prepareAgentEdit(formData: FormData, headers: Headers): Pr
     const size = readSize(formData, 'size', 'auto', model, credentialContext.upstreamProfile, {
         forceRequest
     }) as OpenAI.Images.ImageEditParams['size'];
-    const quality = readEditQuality(formData) as OpenAI.Images.ImageEditParams['quality'];
+    // 必须带上 model：不带的话 2.5/2.6 的 xhigh/max 在 edit 路径会被一律拒绝。
+    const quality = readEditQuality(formData, model) as OpenAI.Images.ImageEditParams['quality'];
     const responseMode = readAgentResponseModeFromForm(formData);
     const streamRequest = readAgentEditStreamRequest(
         formData,

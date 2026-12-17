@@ -1837,7 +1837,12 @@ describe('buildAgentCapabilities', () => {
         assert.ok(document.paths[AGENT_ENDPOINTS.agent_request_diagnostics].get.responses['200']);
         assert.ok(document.paths[AGENT_ENDPOINTS.agent_request_diagnostics].get.responses['404']);
         const generateProperties = document.components.schemas.GenerateRequest.properties;
-        assert.deepEqual(generateProperties.image_backend.enum, ['images-api', 'responses-image-generation']);
+        assert.deepEqual(generateProperties.image_backend.enum, [
+            'images-api',
+            'responses-image-generation',
+            'images',
+            'responses'
+        ]);
         assert.deepEqual(generateProperties.streaming_strategy.enum, [
             'off',
             'auto',

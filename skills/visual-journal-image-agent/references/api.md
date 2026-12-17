@@ -33,7 +33,7 @@ Agent API 是给自动化客户端使用的机器接口，不是自治 Agent 平
 
 生成、编辑和批量脚本默认只做预演（dry-run），不触发真实生图或编辑。预演输出的 `verification_scope.mode=local_planning_only` 表示只完成本地请求构造、参数归一化和静态路由规划；它不会读取远端能力声明，不会验证远端鉴权、渠道容量或清单写入。generate 可添加 `--check-remote` 做只读远端检查，输出 `verification_scope.mode=remote_contract_and_local_planning`，仅访问 `/api/agent/capabilities` 和 `/api/runtime-capabilities`，不会发送真实生图请求。必须显式添加 `--allow-billable` 才会调用真实端点。generate 默认提交到 `/api/agent/image-requests` 服务端编排入口；`--agent`、`--job`、`--page-sse` 才会显式改用 `/api/agent/images/generate`、`/api/agent/jobs/images/generate` 或页面端 `/api/images` SSE。
 上游探针默认只检查 DNS、TLS 和 `/models`，必须显式添加 `--allow-billable` 才会调用上游 `/images/generations`。
-脚本支持 `GPT_IMAGE_AGENT_CONTRACT_CHECK=1` 或 `--contract-check` 做只读契约检查，会覆盖服务声明的默认编排入口和页面 SSE 边界，不触发真实生图或编辑。
+生成与编辑脚本支持 `GPT_IMAGE_AGENT_CONTRACT_CHECK=1` 或 `--contract-check` 做只读契约检查，会覆盖服务声明的默认编排入口和页面 SSE 边界，不触发真实生图或编辑（批量脚本不支持该开关）。
 位于仓库根目录且是首次配置、换机器、服务地址不确定或 token 不确定时，先运行 `npm run first-run`。它只读、非计费、不写 env 文件，默认输出中文摘要，并报告 `service_base_url_source`、`interactive_confirmation_required`、服务可达性、当前进程鉴权、页面 SSE 鉴权和下一步动作。
 自动化消费时使用 `npm run first-run -- --json`。
 Agent 端点鉴权以 capabilities 的 `auth.schemes` 为准。配置 `AGENT_API_TOKEN` 时机器客户端使用 Bearer token；Skill 独立脚本优先读取本机环境中的 `GPT_IMAGE_AGENT_TOKEN`，未设置时兼容读取 `AGENT_API_TOKEN`。DSH 插件优先读取服务端约定的 `AGENT_API_TOKEN`，未设置时回退 `GPT_IMAGE_AGENT_TOKEN`。仅配置 `APP_PASSWORD` 时使用访问码哈希 `GPT_IMAGE_APP_PASSWORD_HASH`。工作台已验证的 `gptImageAccess` cookie 也可用于同源模型目录请求，即使同时配置了 Agent token。页面端 `/api/images` SSE 另看 `agent_streaming.page_sse.auth`；当其声明 `required=true` 时，form-data 必须包含 `passwordHash`。Agent token 不能替代页面 SSE 表单鉴权。非回环部署应使用 HTTPS，避免访问码哈希在传输中被重放。
@@ -500,7 +500,7 @@ DELETE /api/agent/artifacts/{id}
 
 所有产物端点都需要和生成接口相同的鉴权。
 
-`GET /api/agent/artifacts/{id}` 返回 Agent 产物元数据；`GET /content` 返回产物图片二进制；`POST /share` 为已有 Agent 产物复制出独立分享产物，返回 `share_url`、`direct_content_url`、过期时间和是否需要访问码；`DELETE /api/agent/artifacts/{id}` 会删除 Agent 产物文件和状态库元数据，并把关联请求标记为 `artifact_not_found`。不存在的产物返回 `artifact_not_found`。页面端 `POST /api/image-delete` 是按文件名删除页面图片文件的 WebUI API，使用页面访问码哈希和 `filenames` JSON，不等同于 Agent 产物删除。
+`GET /api/agent/artifacts/{id}` 返回 Agent 产物元数据；`GET /content` 返回产物图片二进制；`POST /share` 为已有 Agent 产物复制出独立分享产物，返回 `share_url`、`direct_content_url`、过期时间和是否需要访问码；`DELETE /api/agent/artifacts/{id}` 会删除 Agent 产物文件和状态库元数据；请求仍有其它产物时保留 succeeded 并按剩余产物重写响应，删掉最后一张时才把关联请求标记为 `artifact_not_found`。运行中的请求不能删产物（`409 request_in_progress`）。不存在的产物返回 `artifact_not_found`。页面端 `POST /api/image-delete` 是按文件名删除页面图片文件的 WebUI API，使用页面访问码哈希和 `filenames` JSON，不等同于 Agent 产物删除。
 
 Agent 创建分享链接的请求示例：
 
@@ -535,7 +535,7 @@ GET /api/agent/diagnostics/channel-health
 
 Agent request diagnostics 来自 Agent state 后端，适用于 `/api/agent/images/generate`、`/api/agent/images/edit` 和 Agent job 产生的请求。响应包含 `request`、`timeline`、`artifacts`、成功 `response`、失败 `error`、可选 `feedback`、`state_backend`、`diagnostics_retention` 和 `diagnostics_boundary`。该接口不会返回完整 prompt、API key、图片 base64 或本地文件路径。
 
-渠道健康诊断来自当前服务进程已初始化的 `channel-router` 内存状态，返回渠道、凭证和请求方式的状态、冷却时间、恢复探测门禁和脱敏失败元数据。它不返回 API key、base URL、错误原文或完整上游响应；`state_initialized=false` 表示当前进程尚无可读取的路由状态，`channels` 为空，不代表未配置渠道；`healthy` 表示至少有一个有效 request mode 可用，`probe_pending` 表示恢复探测门禁仍未解除，因此可以与尚未到期的 `cooldown_until` 同时出现。`GET /api/agent/diagnostics/channel-health` 是非计费只读接口，不会为了读取而初始化路由或启动恢复探测，不触发上游探测或图片生成，也不替代页面 `/api/runtime-capabilities` 的运行态与并发配置摘要。
+渠道健康诊断来自当前服务进程已初始化的 `channel-router` 内存状态，返回渠道、凭证和请求方式的状态、冷却时间、恢复探测门禁和脱敏失败元数据。它不返回 API key、base URL、错误原文或完整上游响应；`state_initialized=false` 表示当前进程尚无可读取的路由状态，`snapshot.channels` 为空，不代表未配置渠道；`healthy` 表示至少有一个有效 request mode 可用，`probe_pending` 表示恢复探测门禁仍未解除，因此可以与尚未到期的 `cooldown_until` 同时出现。`GET /api/agent/diagnostics/channel-health` 是非计费只读接口，不会为了读取而初始化路由或启动恢复探测，不触发上游探测或图片生成，也不替代页面 `/api/runtime-capabilities` 的运行态与并发配置摘要。
 
 调用示例：
 
@@ -808,6 +808,7 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 - `job_orphaned`（执行中断但记录可复用，`409` + `retryable=true` + `Retry-After`；同键重试）
 - `rate_limited`（服务端按来源 IP 的本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
 - `channel_unavailable`（没有健康渠道可用，`503`）
+- `image_dimension_mismatch`（服务端按请求尺寸归一后与上游返回尺寸偏差过大，`502`）
 - `upstream_rate_limited`
 - `upstream_quota_exhausted`（上游余额/配额耗尽，`403`）
 - `upstream_auth_failed`
@@ -817,6 +818,6 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 脚本参数的别名（不写也能跑，排障时更省事）：
 
 - `--output-format`：`convert-image-format.mjs`、`generate-image.mjs`、`edit-image.mjs`、`probe-upstream-image.mjs` 都接受，等价于各脚本的 `--format` 系列参数。
-- `--request-id`：`diagnose-request.mjs` 的别名，直接按请求 ID 查。
+- `--request-id`：`diagnose-request.mjs` 的别名，等价于 `--client-request-id`（页面请求 ID），不是 Agent 的 `request_id`；查 Agent 状态请用 `--agent-request-id` 或 `--idempotency-key`。
 - `--no-job`：`generate-image.mjs` 兼容别名，强制走同步 JSON 入口而不建 job。
 - `channel-capability-matrix.mjs` 另有 `--channel-index`、`--channel-id`（默认 1 和按 host 推导）与 `--overwrite`（默认拒绝覆盖已存在的私有配置，确认要覆盖时显式传）。

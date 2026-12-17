@@ -463,9 +463,13 @@ export function readImageFiles(formData: FormData, profile: ImageUpstreamProfile
         }
         imageFilesByIndex.set(imageIndex, value);
     }
-    const imageFiles = Array.from(imageFilesByIndex.entries())
-        .sort(([left], [right]) => left - right)
-        .map(([, file]) => file);
+    const sortedEntries = Array.from(imageFilesByIndex.entries()).sort(([left], [right]) => left - right);
+    // 文档承诺「跳号会被显式拒绝」：以前 image_0 + image_2 会被静默重排成两张，
+    // 可能造成源图/蒙版对应错位。这里要求索引必须从 0 连续。
+    if (sortedEntries.some(([index], position) => index !== position)) {
+        throw new RequestValidationError('图片字段索引必须从 image_0 开始连续，不能跳号（例如 image_0、image_1）。');
+    }
+    const imageFiles = sortedEntries.map(([, file]) => file);
     if (imageFiles.length === 0) {
         throw new RequestValidationError('编辑时必须提供图片文件。');
     }

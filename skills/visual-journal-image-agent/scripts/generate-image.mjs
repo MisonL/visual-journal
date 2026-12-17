@@ -50,6 +50,7 @@ const STREAMING_STRATEGIES = new Set([
     'force-sse'
 ]);
 const STREAM_MODES = new Set(['auto', 'stream', 'non_stream']);
+const COMPLEXITY_LEVELS = new Set(['low', 'medium', 'high']);
 const THINKING_VALUES = new Set(['minimal', 'none', 'low', 'medium', 'high', 'xhigh']);
 const OUTPUT_FORMATS = new Set(['png', 'jpeg', 'webp']);
 const DEFAULT_OUTPUT_FORMAT = 'webp';
@@ -292,6 +293,7 @@ function parseArgs(argv) {
         modelExplicit: false,
         size: '1024x1024',
         quality: 'high',
+        complexity: undefined,
         n: '1',
         format: DEFAULT_OUTPUT_FORMAT,
         outputCompression: undefined,
@@ -335,6 +337,7 @@ function parseArgs(argv) {
             parsed.modelExplicit = true;
         } else if (arg === '--size') parsed.size = readOptionValue(expandedArgv, (index += 1), arg);
         else if (arg === '--quality') parsed.quality = readOptionValue(expandedArgv, (index += 1), arg);
+        else if (arg === '--complexity') parsed.complexity = readOptionValue(expandedArgv, (index += 1), arg);
         else if (arg === '--n') parsed.n = readOptionValue(expandedArgv, (index += 1), arg);
         else if (arg === '--format' || arg === '--output-format')
             parsed.format = readOptionValue(expandedArgv, (index += 1), arg);
@@ -448,6 +451,7 @@ function addUpstreamStrategyFields(body, parsed) {
             ? { responsesModel: readNonEmptyString(parsed.responsesModel, '--responses-model') }
             : {}),
         ...(parsed.thinking ? { thinking: parsed.thinking } : {}),
+        ...(parsed.complexity ? { complexity: parsed.complexity } : {}),
         ...(parsed.promptOptimization !== undefined
             ? { promptOptimization: readBooleanOption(parsed.promptOptimization, '--prompt-optimization') }
             : {}),
@@ -477,6 +481,9 @@ function validateUpstreamStrategyOptions(parsed) {
     }
     if (parsed.thinking && !THINKING_VALUES.has(parsed.thinking)) {
         throw new Error('--thinking 必须是 minimal、none、low、medium、high 或 xhigh。');
+    }
+    if (parsed.complexity && !COMPLEXITY_LEVELS.has(parsed.complexity)) {
+        throw new Error('--complexity 必须是 low、medium 或 high。');
     }
     if (parsed.promptOptimization !== undefined) readBooleanOption(parsed.promptOptimization, '--prompt-optimization');
     if (parsed.streamMode && !STREAM_MODES.has(parsed.streamMode)) {
@@ -871,6 +878,7 @@ function buildPageSseFormData() {
         formData.append('image_backend', normalizeImageBackendForPage(requestBody.image_backend));
     if (requestBody.responsesModel) formData.append('responsesModel', requestBody.responsesModel);
     if (requestBody.thinking) formData.append('thinking', requestBody.thinking);
+    if (requestBody.complexity) formData.append('complexity', requestBody.complexity);
     if (requestBody.promptOptimization !== undefined) {
         formData.append('promptOptimization', String(requestBody.promptOptimization));
     }
@@ -1759,7 +1767,7 @@ function printUsage() {
     console.error('用法：generate-image.mjs [options] <prompt>');
     console.error('默认只输出 dry-run；添加 --allow-billable 才会真实生图。');
     console.error(
-        '常用参数：--model --size --quality --n --format --output-compression --response-mode --image-backend --responses-model --gpt-model --thinking --prompt-optimization --force-web --force-request --stream-mode --streaming-strategy --partial-images --share --share-expires-minutes --dimension-check --sse-log --timeout-ms --base-url --prompt-file --idempotency-key --check-remote --page-sse --agent --job --no-job(兼容别名)'
+        '常用参数：--model --size --quality --complexity --n --format --output-compression --response-mode --image-backend --responses-model --gpt-model --thinking --prompt-optimization --force-web --force-request --stream-mode --streaming-strategy --partial-images --share --share-expires-minutes --dimension-check --sse-log --timeout-ms --base-url --prompt-file --idempotency-key --check-remote --page-sse --agent --job --no-job(兼容别名)'
     );
     console.error(
         '契约检查：GPT_IMAGE_AGENT_CONTRACT_CHECK=1 generate-image.mjs 或 generate-image.mjs --contract-check'
