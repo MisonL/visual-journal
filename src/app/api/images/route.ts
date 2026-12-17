@@ -49,6 +49,7 @@ import {
     type RequestLogContext,
     type UpstreamResponseDiagnostics
 } from '@/lib/image-route-support';
+import { readRetryAfterSecondsHeader } from '@/lib/image-service';
 import {
     ImageDimensionMismatchError,
     InvalidOpenAiImagesResponseError,
@@ -541,6 +542,33 @@ function appendChannelQueueHeaders(response: Response, lease: ChannelCapacityLea
         statusText: response.statusText,
         headers
     });
+}
+
+/** 从上游错误的 Retry-After 头（秒数或 HTTP 日期）读等待时间。 */
+function readRetryAfterSecondsFromError(error: unknown): number | undefined {
+    if (typeof error !== 'object' || error === null) return undefined;
+    const headers = 'headers' in error ? (error as { headers?: unknown }).headers : undefined;
+    let raw: string | null | undefined;
+    if (headers instanceof Headers) {
+        raw = headers.get('retry-after');
+    } else if (
+        typeof headers === 'object' &&
+        headers !== null &&
+        'get' in headers &&
+        typeof (headers as { get?: unknown }).get === 'function'
+    ) {
+        raw = (headers as { get: (name: string) => string | null }).get('retry-after');
+    }
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    const seconds = readRetryAfterSecondsHeader(trimmed);
+    if (seconds !== undefined) return seconds;
+    const dateMs = Date.parse(trimmed);
+    if (Number.isFinite(dateMs)) {
+        const diff = Math.ceil((dateMs - Date.now()) / 1000);
+        return diff > 0 ? diff : undefined;
+    }
+    return undefined;
 }
 
 /** abort 在不同 SDK 里名字不一样，统一在这里认。 */
@@ -1226,13 +1254,18 @@ export async function POST(request: NextRequest) {
         } else if (error instanceof Error) {
             errorMessage = redactErrorText(error.message);
             errorCode = classifyApiErrorCode(readErrorCode(error), errorMessage);
-            if (errorMessage.includes('<!DOCTYPE html') || errorMessage.includes('<html')) {
+            // 上游 429 一般把等待时间放在 Retry-After 头里：SDK 把它挂在 error.headers 上，
+            // 以前只认 details.retry_after_seconds，页面侧拿不到秒数。
+            retryAfterSeconds = readRetryAfterSecondsFromError(error) ?? retryAfterSeconds;
+            const loweredErrorMessage = errorMessage.toLowerCase();
+            if (loweredErrorMessage.includes('<!doctype html') || loweredErrorMessage.includes('<html')) {
                 errorMessage = describeInvalidImagesResponse(errorMessage);
             }
             if (typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number') {
                 status = error.status;
             }
         } else if (typeof error === 'object' && error !== null) {
+            retryAfterSeconds = readRetryAfterSecondsFromError(error) ?? retryAfterSeconds;
             if ('message' in error && typeof error.message === 'string') {
                 // 非 Error 对象也要走同一套脱敏，别让上游把密钥/绝对路径带出去。
                 errorMessage = redactErrorText(error.message);

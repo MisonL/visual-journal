@@ -2,6 +2,7 @@ import { readImageDimensions } from './agent-file-utils';
 import {
     AcceptedImageTaskResponseError,
     assertOpenAiImagesResponse,
+    InvalidOpenAiImagesResponseError,
     MissingOpenAiImageDataError,
     persistOpenAiImages,
     ImageDimensionMismatchError,
@@ -81,6 +82,20 @@ describe('persistOpenAiImages', () => {
         assert.equal(image.height, 1);
         assert.equal(Buffer.from(image.b64Json, 'base64').toString('ascii', 8, 12), 'WEBP');
         assert.equal(Buffer.from(image.responseJson ?? '', 'base64').toString('ascii', 8, 12), 'WEBP');
+    });
+
+    it('rejects a base64 payload that decodes to no recognizable image', async () => {
+        // base64 解码是宽松的：'!!!!' 解成空 buffer，以前会落一个 0 字节的「图片」并报成功。
+        await assert.rejects(
+            () =>
+                persistOpenAiImages({
+                    result: { data: [{ b64_json: '!!!!' }] } as OpenAI.Images.ImagesResponse,
+                    outputFormat: 'png',
+                    storageMode: 'indexeddb',
+                    includeBase64: true
+                }),
+            (error) => error instanceof InvalidOpenAiImagesResponseError
+        );
     });
 
     it('preserves the upstream response on missing image data errors', async () => {

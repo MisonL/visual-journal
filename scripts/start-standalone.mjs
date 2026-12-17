@@ -90,6 +90,14 @@ async function main() {
         process.exit(1);
     }
 
+    // 把终止信号转给 next-server：否则包装进程一退，子进程会被过继给 PID 1
+    // 继续占着端口（systemd / 容器会以为服务已停，重启时端口冲突或旧代码继续接流量）。
+    const forwardSignal = (signal) => {
+        if (!child.killed) child.kill(signal);
+    };
+    process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+    process.on('SIGINT', () => forwardSignal('SIGINT'));
+
     child.on('exit', (code, signal) => {
         if (signal) {
             process.kill(process.pid, signal);

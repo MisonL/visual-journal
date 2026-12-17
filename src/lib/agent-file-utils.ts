@@ -209,6 +209,11 @@ function readWebpDimensions(buffer: Buffer): ImageDimensions {
     return { width: null, height: null };
 }
 
+/** 解码后的图片至少要有 PNG/JPEG/WebP 的魔数：宽松的 base64 解码会把垃圾解成空 buffer。 */
+export function hasSupportedImageMagic(buffer: Buffer): boolean {
+    return isPng(buffer) || isJpeg(buffer) || isWebp(buffer);
+}
+
 function isPng(buffer: Buffer): boolean {
     return (
         buffer.length >= 8 &&

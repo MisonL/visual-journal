@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -110,3 +110,49 @@ describe('standalone 监听地址', () => {
         });
     });
 });
+
+describe('standalone 终止信号', () => {
+    it('把 SIGTERM 转发给 server.js 子进程', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-signal-'));
+        const marker = path.join(root, 'marker.txt');
+        const wrapper = spawn(process.execPath, [scriptPath], {
+            cwd: root,
+            env: {
+                ...process.env,
+                START_STANDALONE_SKIP_ENV_FILES: '1',
+                SIGNAL_MARKER: marker,
+                HOSTNAME: '127.0.0.1',
+                PORT: '0'
+            },
+            stdio: 'ignore'
+        });
+        try {
+            await mkdir(path.join(root, '.next', 'standalone'), { recursive: true });
+            await writeFile(
+                path.join(root, '.next', 'standalone', 'server.js'),
+                `import { writeFileSync } from 'node:fs';
+                 writeFileSync(process.env.SIGNAL_MARKER, 'started');
+                 process.on('SIGTERM', () => { writeFileSync(process.env.SIGNAL_MARKER, 'term'); process.exit(0); });
+                 setInterval(() => {}, 1000);`
+            );
+            // 子进程启动后再给包装进程发信号；不转发的话子进程会继续活着（被过继给 PID 1）。
+            await waitForText(marker, 'started');
+            wrapper.kill('SIGTERM');
+            await new Promise((resolve) => wrapper.on('exit', resolve));
+            await waitForText(marker, 'term');
+        } finally {
+            if (!wrapper.killed) wrapper.kill('SIGKILL');
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});
+
+async function waitForText(filepath, expected) {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+        const text = await readFile(filepath, 'utf8').catch(() => '');
+        if (text === expected) return;
+        if (Date.now() > deadline) throw new Error(`等待 ${expected} 超时，当前内容：${text}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+}

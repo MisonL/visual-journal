@@ -5,6 +5,9 @@ const nextConfig: NextConfig = {
     output: 'standalone',
     // 不对外宣告框架版本，少给扫描器一条线索。
     poweredByHeader: false,
+    // 注意：Turbopack 构建下这个排除项不生效（实测 16.5.1 仍全量输出），
+    // 真正清理产物靠 scripts/patch-standalone-runtime.mjs；这里留着是为了将来换回
+    // webpack 构建时仍然排除运行期数据目录。
     outputFileTracingExcludes: {
         '*': ['./generated-images/**/*', './artifacts/**/*', './dist/**/*', './.next/cache/**/*']
     },

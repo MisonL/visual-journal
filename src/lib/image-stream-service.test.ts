@@ -416,6 +416,33 @@ describe('createImageStreamResponse', () => {
         }
     });
 
+    it('redacts credentials from stream error events', async () => {
+        async function* failingStream() {
+            throw new Error('upstream rejected key sk-live-secret123456 with Bearer abcdefgh12345678');
+        }
+        const response = createImageStreamResponse({
+            stream: failingStream(),
+            modeLabel: '生成',
+            outputFormat: 'png',
+            storageMode: 'indexeddb',
+            apiKey: 'test-key',
+            model: 'gpt-image-2',
+            startedAtMs: 1000,
+            resolveActualCost,
+            logProviderDiagnostics: false
+        });
+        const events = await readSseEvents(response);
+        assert.deepEqual(
+            events.map((event) => event.type),
+            ['error']
+        );
+        const message = String(events[0].error);
+        // 上游回显可能带 key 或 Bearer：流式错误事件与非流式路径一样要先脱敏。
+        assert.equal(message.includes('sk-live-secret123456'), false);
+        assert.equal(message.includes('abcdefgh12345678'), false);
+        assert.match(message, /sk-\*\*\*/);
+    });
+
     it('cancels the upstream iterator when the response body is cancelled', async () => {
         let returnCalled = false;
         let resolveNextStarted: (() => void) | undefined;

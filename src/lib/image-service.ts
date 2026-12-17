@@ -1,5 +1,5 @@
 import { readAcceptedImageTaskDetails } from './accepted-image-task';
-import { detectImageFormat, readImageDimensions, writeFileAtomic } from './agent-file-utils';
+import { detectImageFormat, hasSupportedImageMagic, readImageDimensions, writeFileAtomic } from './agent-file-utils';
 import {
     createImageResult,
     RequestValidationError,
@@ -269,6 +269,10 @@ export async function persistOpenAiImages(options: {
             throw new MissingOpenAiImageDataError(index, result);
         }
         const sourceBuffer = Buffer.from(b64Json, 'base64');
+        if (!hasSupportedImageMagic(sourceBuffer)) {
+            // base64 解码是宽松的：'!!!!' 会解成空 buffer，以前会落一个 0 字节的「图片」并报成功。
+            throw new InvalidOpenAiImagesResponseError(result);
+        }
         const targetDimensions = options.enforceTargetDimensions === false ? undefined : options.targetDimensions;
         const buffer =
             options.normalizeOutputFormat || targetDimensions

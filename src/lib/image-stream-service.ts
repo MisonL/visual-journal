@@ -1,5 +1,6 @@
-import { writeFileAtomic } from './agent-file-utils';
+import { hasSupportedImageMagic, writeFileAtomic } from './agent-file-utils';
 import { classifyApiErrorCode } from './api-error-guidance';
+import { redactErrorText } from './api-error-response';
 import { appLogger } from './app-logger';
 import { createImageResult, type StorageMode, type ValidOutputFormat } from './image-request-utils';
 import { ImageDimensionMismatchError, normalizeImageBuffer, type RequestedImageDimensions } from './image-service';
@@ -273,12 +274,12 @@ async function emitCompletedImage(
     if (!b64Json) {
         throw new Error('流式图片完成事件缺少 b64_json。');
     }
+    const decodedBuffer = Buffer.from(b64Json, 'base64');
+    if (!hasSupportedImageMagic(decodedBuffer)) {
+        throw new Error('流式图片完成事件的 base64 不是有效图片。');
+    }
     const normalizedB64Json = (
-        await normalizeImageBuffer(
-            Buffer.from(b64Json, 'base64'),
-            runtime.options.outputFormat,
-            runtime.options.targetDimensions
-        )
+        await normalizeImageBuffer(decodedBuffer, runtime.options.outputFormat, runtime.options.targetDimensions)
     ).toString('base64');
     const currentIndex = runtime.state.imageIndex;
     const filename = createImageFilename(runtime.batchId, currentIndex, runtime.options.outputFormat);
@@ -448,10 +449,12 @@ function emitErrorEvent(runtime: StreamRuntime, error: unknown): boolean {
             ? error.code
             : undefined;
     const code = classifyApiErrorCode(rawCode, rawMessage);
+    // 上游错误体可能带 key、Bearer 或绝对路径：和非流式路径一样先脱敏再下发。
+    const safeMessage = redactErrorText(rawMessage);
     const dimensionError = error instanceof ImageDimensionMismatchError ? error : undefined;
     return runtime.sse.send({
         type: 'error',
-        error: rawMessage,
+        error: safeMessage,
         ...(code || dimensionError ? { code: dimensionError?.code || code } : {}),
         ...(dimensionError
             ? {
