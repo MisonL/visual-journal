@@ -23,7 +23,7 @@ import {
     type ApiErrorNotice
 } from '@/lib/api-error-guidance';
 import { findBatchPromptOverLimitIndex, formatBatchPromptHistory, readBatchPromptLines } from '@/lib/batch-prompts';
-import { db } from '@/lib/db';
+import { loadImageDb } from '@/lib/db-lazy';
 import {
     formatEditSourceValidationFailure,
     hasReachedEditSourceImageLimit,
@@ -85,7 +85,8 @@ import {
     createDexieHistoryBackend,
     loadStoredHistory,
     migrateLegacyHistory,
-    saveStoredHistory
+    saveStoredHistory,
+    type HistoryStorageBackend
 } from '@/lib/history-store';
 import { useI18n } from '@/lib/i18n';
 import { MAX_PROMPT_LENGTH } from '@/lib/image-request-limits';
@@ -278,7 +279,20 @@ function readLegacyLocalStorageHistory(): HistoryMetadata[] | null {
 }
 
 const HISTORY_SYNC_CHANNEL = 'visual-journal-history';
-const historyBackend = createDexieHistoryBackend(db.history, (body) => db.transaction('rw', db.history, body));
+let historyBackendPromise: Promise<HistoryStorageBackend> | null = null;
+
+/**
+ * IndexedDB 后端按需创建：首屏不碰本地库，没必要把 Dexie 打进首屏包。
+ * 首次真正读写历史时才加载（并复用同一个实例）。
+ */
+async function getHistoryBackend(): Promise<HistoryStorageBackend> {
+    if (!historyBackendPromise) {
+        historyBackendPromise = loadImageDb().then((db) =>
+            createDexieHistoryBackend(db.history, (body) => db.transaction('rw', db.history, body))
+        );
+    }
+    return historyBackendPromise;
+}
 
 /**
  * 写回历史时与库里当前内容合并：事务外读一次拿 knownIds，再在事务内重读，
@@ -289,11 +303,12 @@ async function saveMergedHistory(
     entries: HistoryMetadata[],
     knownIds: ReadonlySet<string>
 ): Promise<{ entries: HistoryMetadata[]; merged: HistoryMetadata[] }> {
-    if (!historyBackend.mergeWithKnown) {
-        await saveStoredHistory(historyBackend, entries);
+    const backend = await getHistoryBackend();
+    if (!backend.mergeWithKnown) {
+        await saveStoredHistory(backend, entries);
         return { entries, merged: entries };
     }
-    const merged = await historyBackend.mergeWithKnown(entries, knownIds);
+    const merged = await backend.mergeWithKnown(entries, knownIds);
     return { entries, merged };
 }
 
@@ -306,8 +321,9 @@ async function saveMergedHistory(
  */
 async function readStoredHistory(): Promise<HistoryMetadata[]> {
     if (typeof window === 'undefined') return [];
-    const stored = await loadStoredHistory(historyBackend);
-    const migrated = await migrateLegacyHistory(historyBackend, readLegacyLocalStorageHistory());
+    const backend = await getHistoryBackend();
+    const stored = await loadStoredHistory(backend);
+    const migrated = await migrateLegacyHistory(backend, readLegacyLocalStorageHistory());
     if (migrated) {
         window.localStorage.removeItem('openaiImageHistory');
         return migrated;
@@ -334,6 +350,7 @@ async function pruneOrphanedIndexedDbImages(
         }
     }
     try {
+        const db = await loadImageDb();
         const filenames = (await db.images.toCollection().primaryKeys()) as string[];
         const orphans = filenames.filter((filename) => !referenced.has(filename));
         if (orphans.length === 0) return;
@@ -1450,8 +1467,8 @@ export default function HomePage() {
         // 取到之后 bump 一次版本号触发重渲染。同一张图只取一次。
         if (!pendingDbImageLoadsRef.current.has(filename) && !missingDbImageRef.current.has(filename)) {
             pendingDbImageLoadsRef.current.add(filename);
-            void db.images
-                .get(filename)
+            void loadImageDb()
+                .then((db) => db.images.get(filename))
                 .then((record) => {
                     pendingDbImageLoadsRef.current.delete(filename);
                     if (!record?.blob) {
@@ -1503,6 +1520,7 @@ export default function HomePage() {
                     const stored = await getImageThumbnail(filename);
                     thumbnail = stored?.blob;
                     if (!thumbnail) {
+                        const db = await loadImageDb();
                         const record = await db.images.get(filename);
                         if (!record?.blob) {
                             missingThumbnailRef.current.add(filename);
@@ -2211,6 +2229,7 @@ export default function HomePage() {
                         // 用户已经付过费的，先保证这一次看得见，再明确告诉用户
                         // 「刷新就没了」。别的写库错误照旧抛出。
                         try {
+                            const db = await loadImageDb();
                             await db.images.put({ filename: img.filename, blob });
                         } catch (storageError) {
                             if (!isIndexedDbQuotaError(storageError)) throw storageError;
@@ -3924,6 +3943,7 @@ export default function HomePage() {
 
             try {
                 if (effectiveStorageModeClient === 'indexeddb') {
+                    const db = await loadImageDb();
                     await db.images.clear();
                     await db.thumbnails.clear().catch(() => {});
                     blobUrlCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
@@ -3932,7 +3952,7 @@ export default function HomePage() {
                     thumbnailUrlCacheRef.current.clear();
                 }
                 localStorage.removeItem('openaiImageHistory');
-                await clearStoredHistory(historyBackend);
+                await clearStoredHistory(await getHistoryBackend());
                 // 整库清空后没有「别的标签页新增」需要保留，knownIds 一起清掉。
                 historyKnownIdsRef.current = new Set();
                 historySyncRef.current = { payload: '[]', source: 'local' };
@@ -3959,6 +3979,7 @@ export default function HomePage() {
     const resolveImageBlob = React.useCallback(
         async (filename: string, storageMode: ImageStorageMode = effectiveStorageModeClient): Promise<Blob> => {
             if (storageMode === 'indexeddb') {
+                const db = await loadImageDb();
                 const record = await db.images.get(filename);
                 if (!record?.blob) {
                     throw new ApiRequestError(t('error.imageNotFoundDb', { filename }));
@@ -4112,6 +4133,7 @@ export default function HomePage() {
             let mimeType: string = 'image/png';
 
             if (sourceStorageMode === 'indexeddb') {
+                const db = await loadImageDb();
                 const record = await db.images.get(filename);
                 if (record?.blob) {
                     blob = record.blob;
@@ -4271,6 +4293,7 @@ export default function HomePage() {
 
             try {
                 if (storageModeUsed === 'indexeddb') {
+                    const db = await loadImageDb();
                     await db.images.where('filename').anyOf(filenamesToDelete).delete();
                     await db.thumbnails
                         .where('filename')

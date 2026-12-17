@@ -546,7 +546,10 @@ describe('page state regressions', () => {
 
         // 存储满了不该让整批生成看起来像失败：图已经生成且计费过，
         // 至少要留在当前页面，并明确提示刷新会丢。
-        assert.match(source, /try \{\s*await db\.images\.put\(\{ filename: img\.filename, blob \}\);/);
+        assert.match(
+            source,
+            /try \{\s*const db = await loadImageDb\(\);\s*await db\.images\.put\(\{ filename: img\.filename, blob \}\);/
+        );
         assert.match(source, /if \(!isIndexedDbQuotaError\(storageError\)\) throw storageError;/);
         assert.match(source, /setError\(createErrorNotice\(t\('error\.storageFull'\)\)\)/);
         assert.match(source, /function isIndexedDbQuotaError\(error: unknown\): boolean/);
@@ -612,10 +615,14 @@ describe('page state regressions', () => {
             /createDexieHistoryBackend\(\s*db\.history,\s*\(body\) => db\.transaction\('rw', db\.history, body\)\s*\)/
         );
         assert.match(source, /const \{ merged \} = await saveMergedHistory\(history, historyKnownIdsRef\.current\);/);
-        assert.match(source, /await clearStoredHistory\(historyBackend\);/);
+        assert.match(source, /await clearStoredHistory\(await getHistoryBackend\(\)\);/);
         assert.doesNotMatch(source, /localStorage\.setItem\('openaiImageHistory'/, '不该再往 localStorage 写历史');
         // 旧数据还要能搬过来，搬完把 key 删掉，免得下次启动又被旧快照覆盖。
-        assert.match(source, /migrateLegacyHistory\(historyBackend, readLegacyLocalStorageHistory\(\)\)/);
+        assert.match(source, /migrateLegacyHistory\(backend, readLegacyLocalStorageHistory\(\)\)/);
+        // 首屏不碰 IndexedDB：Dexie 必须按需加载，不能进首屏包。
+        assert.match(source, /async function getHistoryBackend\(\): Promise<HistoryStorageBackend>/);
+        assert.match(source, /historyBackendPromise = loadImageDb\(\)\.then\(\(db\) =>/);
+        assert.match(source, /import \{ loadImageDb \} from '@\/lib\/db-lazy';/);
         assert.match(source, /window\.localStorage\.removeItem\('openaiImageHistory'\);/);
         // 预算放到 16MB 兜底，正常使用不会裁剪。
         assert.match(source, /HISTORY_INDEXEDDB_MAX_BYTES/);

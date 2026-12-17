@@ -1,4 +1,5 @@
-import { db, type ThumbnailRecord } from './db';
+import type { ThumbnailRecord } from './db';
+import { loadImageDb } from './db-lazy';
 
 export type ThumbnailCacheInput = {
     filename: string;
@@ -23,11 +24,13 @@ export async function putImageThumbnail(input: ThumbnailCacheInput): Promise<Thu
         height: resized.height,
         updatedAt: input.now?.() ?? Date.now()
     };
+    const db = await loadImageDb();
     await db.thumbnails.put(record);
     return record;
 }
 
 export async function getImageThumbnail(filename: string): Promise<ThumbnailRecord | undefined> {
+    const db = await loadImageDb();
     return db.thumbnails.get(filename);
 }
 
