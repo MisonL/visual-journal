@@ -1,4 +1,4 @@
-import { createImagesApiGenerateStream } from './images-api-stream';
+import { createImagesApiGenerateStream, ImagesApiStreamTimeoutError } from './images-api-stream';
 import { readDefaultUpstreamUserAgent } from '@/lib/upstream-request-headers';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
@@ -82,7 +82,10 @@ describe('createImagesApiGenerateStream', () => {
                         partial_images: 2
                     }
                 }),
-            /aborted|AbortError/
+            (error: unknown) => {
+                assert.ok(error instanceof ImagesApiStreamTimeoutError);
+                return true;
+            }
         );
     });
 
@@ -115,10 +118,19 @@ describe('createImagesApiGenerateStream', () => {
             }
         });
 
-        await assert.rejects(async () => {
-            for await (const event of stream) {
-                assert.fail(`unexpected stream event: ${JSON.stringify(event)}`);
+        // 内部超时有自己的错误类型：上层要能把它和「用户取消」区分开，
+        // 否则 SSE 会当成取消直接关流，不发 error 事件。
+        await assert.rejects(
+            async () => {
+                for await (const event of stream) {
+                    assert.fail(`unexpected stream event: ${JSON.stringify(event)}`);
+                }
+            },
+            (error: unknown) => {
+                assert.ok(error instanceof ImagesApiStreamTimeoutError);
+                assert.equal((error as Error).name, 'ImagesApiStreamTimeoutError');
+                return true;
             }
-        }, /aborted|AbortError/);
+        );
     });
 });

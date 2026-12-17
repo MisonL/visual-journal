@@ -179,6 +179,36 @@ describe('orphaned job mapping', () => {
         expiresAt: '2030-01-01T00:00:00.000Z'
     };
 
+    it('keeps a running job with an active lease readable even when its TTL passed', () => {
+        // 长任务超过 TTL 时，轮询不能收到 410：任务还在跑，完成后结果也要能回放。
+        const running = {
+            ...record,
+            status: 'running',
+            lockedUntil: '2026-05-14T08:05:00.000Z',
+            expiresAt: '2026-05-14T07:00:00.000Z'
+        };
+        const now = new Date('2026-05-14T08:00:00.000Z');
+        assert.equal(readAgentJobState(running as never, now), 'running');
+        // assertReadableJobRecord 用真实当前时间，所以这条夹具按 now 相对真实时间构造。
+        const liveNow = Date.now();
+        const liveRunning = {
+            ...record,
+            status: 'running',
+            lockedUntil: new Date(liveNow + 5 * 60_000).toISOString(),
+            expiresAt: new Date(liveNow - 60_000).toISOString()
+        };
+        assert.doesNotThrow(() => assertReadableJobRecord(liveRunning as never, 'req-running'));
+
+        const terminal = { ...record, status: 'succeeded', expiresAt: '2026-05-14T07:00:00.000Z' };
+        assert.equal(readAgentJobState(terminal as never, now), 'expired');
+
+        // 租约已经丢的 running 不能被 TTL 豁免，否则过期任务会永远停在「运行中」。
+        const lostLease = { ...running, lockedUntil: '2026-05-14T07:50:00.000Z' };
+        assert.equal(readAgentJobState(lostLease as never, now), 'expired');
+        const noLease = { ...running, lockedUntil: null };
+        assert.equal(readAgentJobState(noLease as never, now), 'expired');
+    });
+
     it('does not tell the client the job expired when it can be resumed', () => {
         assert.equal(readAgentJobState(record as never, now), 'orphaned');
         assert.doesNotThrow(() => assertReadableJobRecord(record as never, 'req-orphan'));

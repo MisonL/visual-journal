@@ -7,6 +7,7 @@ import { ImageDimensionMismatchError, normalizeImageBuffer, type RequestedImageD
 import { normalizeUpstreamImageStreamEventWithDiagnostics } from './image-stream-events';
 import type { UpstreamRequestHeaders } from './image-upstream-profile';
 import { downloadSameOriginImageAsBase64 } from './image-url-result';
+import { isUpstreamTimeoutError } from './images-api-stream';
 import { readImageStreamDataIntervalTimeoutMs } from './openai-image-transport';
 import { createBatchId, createImageFilename, resolveImageOutputDir } from './server-runtime';
 import { withStreamDataIntervalTimeout } from './stream-data-interval-timeout';
@@ -78,6 +79,8 @@ export type ImageStreamResponseOptions = {
     clientRequestId?: string;
     requestLogContext?: { clientRequestId: string };
     resolveActualCost: (input: ResolveStreamCostInput) => Promise<ActualCostDetails>;
+    /** 请求的图片数量：上游少返回时不再静默按成功处理（可选，未知时不校验）。 */
+    expectedImageCount?: number;
     logProviderDiagnostics?: boolean;
     onError?: (error: unknown) => void;
     onStreamUnavailable?: (error: unknown, reason: string) => void;
@@ -407,6 +410,12 @@ async function emitDoneEvent(runtime: StreamRuntime): Promise<boolean> {
     if (runtime.state.completedImages.length === 0) {
         throw new Error('流式图片响应未返回最终图片 b64_json。');
     }
+    const expected = runtime.options.expectedImageCount;
+    if (expected && runtime.state.completedImages.length < expected) {
+        // 上游只回了一部分就正常结束：按成功下发会让用户以为 n 张都好了，
+        // 实际既没有结果也没有报错。少图必须走错误路径（带已收到的张数）。
+        throw new Error(`流式图片响应只返回了 ${runtime.state.completedImages.length} 张，请求了 ${expected} 张。`);
+    }
 
     const actualCost = await runtime.options.resolveActualCost({
         apiBaseUrl: runtime.options.apiBaseUrl,
@@ -497,7 +506,9 @@ export function createImageStreamResponse(options: ImageStreamResponseOptions): 
                 if (!(await emitDoneEvent(runtime))) return;
                 sse.close();
             } catch (error) {
-                if (isAbortLikeError(error, runtimeOptions.abortSignal)) {
+                // 内部超时也会以 AbortError 的形状出现，但它不是用户取消：
+                // 当成取消会不发 error/done 直接关流，客户端只能干等。
+                if (isAbortLikeError(error, runtimeOptions.abortSignal) && !isUpstreamTimeoutError(error)) {
                     sse.close();
                     return;
                 }

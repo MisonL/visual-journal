@@ -14,7 +14,6 @@ import {
     createLeaseOwnerId,
     createRequestId,
     isoDate,
-    ownsRequestLease,
     type AgentArtifactRecord,
     type AgentRequestRecord,
     type AgentStateStore,
@@ -299,13 +298,23 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         try {
             await client.query('BEGIN');
             if (ownerId) {
-                // 逐条校验归属：只查第一行的话，跨请求拼进来的其余产物会绕过租约检查。
+                // 逐条校验归属并锁行（FOR UPDATE）：只查第一行、或校验与插入之间
+                // 被新租约接管的话，旧执行的产物会混进别人的请求。
+                const requestIds = [...new Set(artifacts.map((artifact) => artifact.requestId))];
+                const locked = await client.query(
+                    `SELECT request_id, lease_owner FROM agent_requests
+                     WHERE request_id = ANY($1::text[])
+                     FOR UPDATE`,
+                    [requestIds]
+                );
+                const ownerByRequest = new Map(
+                    (locked.rows as Array<{ request_id: string; lease_owner: string | null }>).map((row) => [
+                        row.request_id,
+                        row.lease_owner
+                    ])
+                );
                 for (const artifact of artifacts) {
-                    const ownership = await client.query(
-                        'SELECT lease_owner FROM agent_requests WHERE request_id = $1',
-                        [artifact.requestId]
-                    );
-                    const owner: string | null = ownership.rows[0]?.lease_owner ?? null;
+                    const owner = ownerByRequest.get(artifact.requestId);
                     if (owner && owner !== ownerId) {
                         await client.query('ROLLBACK');
                         return;
@@ -334,14 +343,21 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
     }
 
     async releaseRequest(input: ReleaseAgentRequestInput): Promise<void> {
-        const record = await this.getRequest(input.requestId);
-        if (!record) return;
-        // 已完成的结果不能释放：那会把一次真实成功抹掉。
-        if (record.status === 'succeeded') return;
-        if (!ownsRequestLease(record, input.ownerId)) return;
         const client = await this.pool.connect();
         try {
             await client.query('BEGIN');
+            // 事务内锁行再判：事务外校验 owner 的话，校验通过到删除之间可能被
+            // 新执行方接管并完成，随后旧方仍会把新租约和结果删掉。
+            const owned = await client.query(
+                input.ownerId
+                    ? "SELECT 1 FROM agent_requests WHERE request_id = $1 AND status <> 'succeeded' AND (lease_owner IS NULL OR lease_owner = $2) FOR UPDATE"
+                    : "SELECT 1 FROM agent_requests WHERE request_id = $1 AND status <> 'succeeded' FOR UPDATE",
+                input.ownerId ? [input.requestId, input.ownerId] : [input.requestId]
+            );
+            if ((owned.rowCount ?? 0) === 0) {
+                await client.query('ROLLBACK');
+                return;
+            }
             await client.query(
                 "DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id IN (SELECT id FROM agent_artifacts WHERE request_id = $1)",
                 [input.requestId]

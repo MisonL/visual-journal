@@ -8,7 +8,6 @@ import {
     createRequestId,
     isoDate,
     createLeaseOwnerId,
-    ownsRequestLease,
     parseJson,
     serializeJson,
     type AgentArtifactRecord,
@@ -423,29 +422,33 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
 
     async releaseRequest(input: ReleaseAgentRequestInput): Promise<void> {
         const db = this.requireDb();
-        const record = await this.getRequest(input.requestId);
-        if (!record) return;
-        // 已完成的结果不能释放：那会把一次真实成功抹掉。
-        if (record.status === 'succeeded') return;
-        if (!ownsRequestLease(record, input.ownerId)) return;
-        const artifactIds = (
-            db.prepare('SELECT id FROM agent_artifacts WHERE request_id = ?').all(input.requestId) as Array<{
-                id: string;
-            }>
-        ).map((row) => row.id);
+        // 事务内重查：事务外读到的 owner/状态可能在读与删之间被接管或完成，
+        // 那时旧执行方会把新租约和它的结果一起删掉。
         const transaction = db.transaction(() => {
-            for (const artifactId of artifactIds) {
-                db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id = ?").run(
-                    artifactId
-                );
-            }
+            const countRow = (
+                input.ownerId
+                    ? db
+                          .prepare(
+                              "SELECT COUNT(*) AS n FROM agent_requests WHERE request_id = ? AND status <> 'succeeded' AND (lease_owner IS NULL OR lease_owner = ?)"
+                          )
+                          .get(input.requestId, input.ownerId)
+                    : db
+                          .prepare(
+                              "SELECT COUNT(*) AS n FROM agent_requests WHERE request_id = ? AND status <> 'succeeded'"
+                          )
+                          .get(input.requestId)
+            ) as { n: number };
+            if (countRow.n === 0) return;
+            db.prepare(
+                "DELETE FROM result_feedback WHERE target_type = 'agent_artifact' AND target_id IN (SELECT id FROM agent_artifacts WHERE request_id = ?)"
+            ).run(input.requestId);
             db.prepare("DELETE FROM result_feedback WHERE target_type = 'agent_request' AND target_id = ?").run(
                 input.requestId
             );
             db.prepare('DELETE FROM agent_artifacts WHERE request_id = ?').run(input.requestId);
             db.prepare('DELETE FROM agent_requests WHERE request_id = ?').run(input.requestId);
         });
-        transaction();
+        transaction.immediate();
     }
 
     async getRequest(requestId: string): Promise<AgentRequestRecord | undefined> {

@@ -416,6 +416,33 @@ describe('createImageStreamResponse', () => {
         }
     });
 
+    it('reports an upstream timeout as an error event instead of a silent cancel', async () => {
+        async function* timedOutStream() {
+            yield {
+                type: 'agent.partial_image',
+                b64_json: 'partial',
+                partial_image_index: 0
+            };
+            const error = new Error('上游流式响应超时。');
+            error.name = 'ImagesApiStreamTimeoutError';
+            throw error;
+        }
+        const response = createImageStreamResponse({
+            stream: timedOutStream(),
+            modeLabel: '生成',
+            outputFormat: 'png',
+            storageMode: 'indexeddb',
+            apiKey: 'test-key',
+            model: 'gpt-image-2',
+            startedAtMs: 1000,
+            resolveActualCost,
+            logProviderDiagnostics: false
+        });
+        const events = await readSseEvents(response);
+        // 超时不是用户取消：必须给客户端一个 error 事件，不能静默关流。
+        assert.equal(events.at(-1)?.type, 'error');
+    });
+
     it('redacts credentials from stream error events', async () => {
         async function* failingStream() {
             throw new Error('upstream rejected key sk-live-secret123456 with Bearer abcdefgh12345678');

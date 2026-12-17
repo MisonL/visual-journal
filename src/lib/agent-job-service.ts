@@ -44,7 +44,15 @@ export function buildAgentJobStatusResponse(
 }
 
 export function readAgentJobState(record: AgentRequestRecord, now = new Date()): AgentJobState {
-    if (isExpiredJobRecord(record, now)) return 'expired';
+    // TTL 过期不再抹掉还活着的工作：running/pending 只要租约（locked_until）仍在续期
+    // 就继续可读，否则 TTL 略短于长任务时，客户端轮询会收到 410、任务完成后也回放不了。
+    // 租约已丢或根本没有租约的 running 仍然算过期。
+    const lockedUntil = record.lockedUntil;
+    const leaseStillHeld = Boolean(lockedUntil) && new Date(lockedUntil as string).getTime() > now.getTime();
+    const leaseProtected = leaseStillHeld && (record.status === 'running' || record.status === 'pending');
+    if (isExpiredJobRecord(record, now) && !leaseProtected) {
+        return 'expired';
+    }
     if (record.status === 'pending') return 'queued';
     if (record.status === 'running') return 'running';
     if (record.status === 'succeeded') return 'succeeded';
