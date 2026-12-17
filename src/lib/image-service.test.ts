@@ -66,6 +66,19 @@ describe('assertOpenAiImagesResponse', () => {
 });
 
 describe('persistOpenAiImages', () => {
+    it('skips the base64 encoding when the caller does not inline image data', async () => {
+        const [image] = await persistOpenAiImages({
+            result: { data: [{ b64_json: PNG_BASE64 }] } as OpenAI.Images.ImagesResponse,
+            outputFormat: 'png',
+            storageMode: 'indexeddb',
+            includeBase64: false
+        });
+        // path 模式只需要文件名/尺寸等元数据，base64 既不进响应也不该留在结果对象里。
+        assert.equal(image.b64Json, '');
+        assert.equal(image.responseJson, undefined);
+        assert.ok(image.sizeBytes > 0);
+    });
+
     it('normalizes upstream image bytes to the requested output format before returning base64', async () => {
         const [image] = await persistOpenAiImages({
             result: { data: [{ b64_json: PNG_BASE64 }] } as OpenAI.Images.ImagesResponse,

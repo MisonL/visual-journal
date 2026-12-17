@@ -282,8 +282,9 @@ export async function persistOpenAiImages(options: {
             await writeFileAtomic(filepath, buffer);
         }
         const dimensions = readImageDimensions(buffer);
-        // 只编码一次 base64；调用方不要内联数据时不生成第二个字符串。
-        const persistedB64Json = buffer.toString('base64');
+        // 调用方不要内联数据时完全不编码：Agent 的 path 模式只用 responseJson，
+        // 以前每张图仍会生成一份 base64 字符串并留在结果里（10 张 1MiB 图 = 14MB）。
+        const persistedB64Json = options.includeBase64 ? buffer.toString('base64') : '';
         const legacyResult = createImageResult(
             filename,
             persistedB64Json,

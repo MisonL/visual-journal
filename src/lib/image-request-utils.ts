@@ -11,8 +11,7 @@ import {
 import { isLoopbackIpAddress, isPublicIpAddress, isSyntheticDnsIpAddress } from './network-security';
 import { validateGptImage2Size, validatePositiveIntegerImageSize } from './size-utils';
 import net from 'node:net';
-import { promisify } from 'node:util';
-import { inflate } from 'node:zlib';
+import { createInflate } from 'node:zlib';
 import type OpenAI from 'openai';
 
 // 本服务写出的产物名带 13 位时间戳前缀，但运行目录也可以放手工导入的图片，
@@ -50,7 +49,6 @@ const PNG_CHUNK_HEADER_BYTES = 8;
 const PNG_CHUNK_CRC_BYTES = 4;
 const PNG_SCANLINE_FILTER_BYTES = 1;
 const MAX_PNG_MASK_DECODE_BYTES = 128 * 1024 * 1024;
-const inflateAsync = promisify(inflate);
 
 type ImageDimensions = {
     width: number;
@@ -566,10 +564,96 @@ async function assertPngMaskHasTransparentPixel(info: PngInfo): Promise<void> {
     if (!pngCanRepresentTransparency(info)) {
         throw new RequestValidationError('mask 必须包含透明区域。');
     }
-    const pixels = await decodePngPixels(info);
-    if (!hasTransparentPixel(info, pixels)) {
+    if (!(await hasTransparentPngPixelStreamed(info))) {
         throw new RequestValidationError('mask 必须包含透明区域。');
     }
+}
+
+/**
+ * 逐行解压 + 逐行判断透明，找到即停：整图解进内存的话一张 8191x4096 的
+ * 蒙版会先 inflate 128MB、再 unfilter 出另一份全图像素数组（实测单次校验
+ * RSS +465MB）。行缓冲复用，不保留整图。
+ */
+async function hasTransparentPngPixelStreamed(info: PngInfo): Promise<boolean> {
+    const channels = getPngChannelCount(info.colorType);
+    if (info.bitDepth !== 8 || info.interlace !== 0) {
+        throw new RequestValidationError('mask PNG 必须使用 8-bit 非交错格式以便校验透明区域。');
+    }
+    const rowBytes = info.width * channels;
+    const expectedBytes = (rowBytes + PNG_SCANLINE_FILTER_BYTES) * info.height;
+    if (expectedBytes > MAX_PNG_MASK_DECODE_BYTES) {
+        throw new RequestValidationError('mask PNG 像素数据过大，无法安全校验透明区域。');
+    }
+    if (info.idatChunks.length === 0) throw new RequestValidationError('mask PNG 缺少 IDAT。');
+
+    // 边解压边按行 unfilter、边找透明像素：不再把整张 128MB 解压数据同时
+    // 放进内存，也不为每行新建数组。找到透明像素就停，后续数据不再解。
+    const previousRow = new Uint8Array(rowBytes);
+    const currentRow = new Uint8Array(rowBytes);
+    const inflator = createInflate();
+    let pending: Uint8Array = new Uint8Array(0);
+    let totalBytes = 0;
+    let rowsDone = 0;
+    let found = false;
+    try {
+        for (const chunk of info.idatChunks) inflator.write(chunk);
+        inflator.end();
+        for await (const chunk of inflator) {
+            const piece = chunk as Uint8Array;
+            totalBytes += piece.byteLength;
+            if (totalBytes > expectedBytes) {
+                throw new RequestValidationError('mask PNG 像素数据无法解压。');
+            }
+            pending = pending.byteLength === 0 ? piece : concatUint8Arrays([pending, piece]);
+            while (rowsDone < info.height && pending.byteLength >= rowBytes + PNG_SCANLINE_FILTER_BYTES) {
+                const filter = pending[0] ?? 0;
+                for (let column = 0; column < rowBytes; column += 1) {
+                    currentRow[column] = unfilterPngByte(
+                        filter,
+                        pending[column + 1],
+                        column,
+                        channels,
+                        currentRow,
+                        previousRow
+                    );
+                }
+                pending = pending.subarray(rowBytes + PNG_SCANLINE_FILTER_BYTES);
+                rowsDone += 1;
+                if (rowHasTransparentPixel(info, currentRow)) {
+                    found = true;
+                    break;
+                }
+                previousRow.set(currentRow);
+            }
+            if (found) break;
+        }
+    } catch (error) {
+        if (error instanceof RequestValidationError) throw error;
+        if (!found) throw new RequestValidationError('mask PNG 像素数据无法解压。');
+    } finally {
+        inflator.destroy();
+    }
+    if (found) return true;
+    if (totalBytes < expectedBytes || rowsDone < info.height) {
+        throw new RequestValidationError('mask PNG 像素数据不完整。');
+    }
+    return false;
+}
+
+function rowHasTransparentPixel(info: PngInfo, row: Uint8Array): boolean {
+    if (info.colorType === 6) return rowHasTransparentAlpha(row, 4, 3);
+    if (info.colorType === 4) return rowHasTransparentAlpha(row, 2, 1);
+    if (info.colorType === 3) return hasTransparentPalettePixel(row, info.paletteAlpha);
+    if (info.colorType === 0 && info.transparentGray !== undefined) return row.includes(info.transparentGray);
+    if (info.colorType === 2 && info.transparentRgb) return hasTransparentRgbPixel(row, info.transparentRgb);
+    return false;
+}
+
+function rowHasTransparentAlpha(row: Uint8Array, stride: number, alphaOffset: number): boolean {
+    for (let offset = alphaOffset; offset < row.length; offset += stride) {
+        if ((row[offset] ?? 255) < 255) return true;
+    }
+    return false;
 }
 
 function pngCanRepresentTransparency(info: PngInfo): boolean {
@@ -633,58 +717,6 @@ function applyPngTransparencyChunk(info: PngInfo, data: Uint8Array): void {
     }
 }
 
-async function decodePngPixels(info: PngInfo): Promise<Uint8Array> {
-    const channels = getPngChannelCount(info.colorType);
-    if (info.bitDepth !== 8 || info.interlace !== 0) {
-        throw new RequestValidationError('mask PNG 必须使用 8-bit 非交错格式以便校验透明区域。');
-    }
-    const rowBytes = info.width * channels;
-    const expectedBytes = (rowBytes + PNG_SCANLINE_FILTER_BYTES) * info.height;
-    if (expectedBytes > MAX_PNG_MASK_DECODE_BYTES) {
-        throw new RequestValidationError('mask PNG 像素数据过大，无法安全校验透明区域。');
-    }
-    const raw = await inflatePngIdat(info.idatChunks, expectedBytes);
-    if (raw.length < expectedBytes) throw new RequestValidationError('mask PNG 像素数据不完整。');
-    return unfilterPngScanlines(raw, rowBytes, info.height, channels);
-}
-
-async function inflatePngIdat(chunks: Uint8Array[], maxOutputBytes: number): Promise<Uint8Array> {
-    if (chunks.length === 0) throw new RequestValidationError('mask PNG 缺少 IDAT。');
-    const compressed = chunks.length === 1 ? chunks[0] : concatUint8Arrays(chunks);
-    try {
-        return await inflateAsync(compressed, {
-            maxOutputLength: maxOutputBytes
-        });
-    } catch {
-        throw new RequestValidationError('mask PNG 像素数据无法解压。');
-    }
-}
-
-function unfilterPngScanlines(raw: Uint8Array, rowBytes: number, height: number, bytesPerPixel: number): Uint8Array {
-    const output = new Uint8Array(rowBytes * height);
-    let rawOffset = 0;
-    let outputOffset = 0;
-    let previousRow = new Uint8Array(rowBytes);
-    for (let row = 0; row < height; row += 1) {
-        const filter = raw[rawOffset++];
-        const currentRow = new Uint8Array(rowBytes);
-        for (let column = 0; column < rowBytes; column += 1) {
-            currentRow[column] = unfilterPngByte(
-                filter,
-                raw[rawOffset++],
-                column,
-                bytesPerPixel,
-                currentRow,
-                previousRow
-            );
-        }
-        output.set(currentRow, outputOffset);
-        outputOffset += rowBytes;
-        previousRow = currentRow;
-    }
-    return output;
-}
-
 function unfilterPngByte(
     filter: number | undefined,
     value: number | undefined,
@@ -703,22 +735,6 @@ function unfilterPngByte(
     if (filter === 3) return (rawValue + Math.floor((left + up) / 2)) & 255;
     if (filter === 4) return (rawValue + paethPredictor(left, up, upLeft)) & 255;
     throw new RequestValidationError('mask PNG 使用了无效的扫描线过滤器。');
-}
-
-function hasTransparentPixel(info: PngInfo, pixels: Uint8Array): boolean {
-    if (info.colorType === 6) return hasTransparentAlphaChannel(pixels, 4, 3);
-    if (info.colorType === 4) return hasTransparentAlphaChannel(pixels, 2, 1);
-    if (info.colorType === 3) return hasTransparentPalettePixel(pixels, info.paletteAlpha);
-    if (info.colorType === 0 && info.transparentGray !== undefined) return pixels.includes(info.transparentGray);
-    if (info.colorType === 2 && info.transparentRgb) return hasTransparentRgbPixel(pixels, info.transparentRgb);
-    return false;
-}
-
-function hasTransparentAlphaChannel(pixels: Uint8Array, stride: number, alphaOffset: number): boolean {
-    for (let offset = alphaOffset; offset < pixels.length; offset += stride) {
-        if ((pixels[offset] ?? 255) < 255) return true;
-    }
-    return false;
 }
 
 function hasTransparentPalettePixel(pixels: Uint8Array, paletteAlpha: Uint8Array | undefined): boolean {
