@@ -1,9 +1,8 @@
 import { assertAgentAuthorized } from '@/lib/agent-auth';
-import { assertArtifactFilepathAllowed } from '@/lib/agent-file-utils';
+import { readArtifactFileWithinOutputDir } from '@/lib/agent-file-utils';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
 import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
-import fs from 'fs/promises';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -21,10 +20,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                 retryable: false
             });
         }
-        assertArtifactFilepathAllowed(artifact.filepath);
         let fileBuffer: Buffer;
         try {
-            fileBuffer = await fs.readFile(artifact.filepath);
+            fileBuffer = await readArtifactFileWithinOutputDir(artifact.filepath);
         } catch (error) {
             if (isMissingArtifactFileError(error)) {
                 throw new AgentApiError({

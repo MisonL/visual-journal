@@ -1,13 +1,12 @@
 import { readAgentPublicBaseUrl } from '@/lib/agent-api-contracts';
 import { assertAgentAuthorized } from '@/lib/agent-auth';
-import { assertArtifactFilepathAllowed } from '@/lib/agent-file-utils';
+import { readArtifactFileWithinOutputDir } from '@/lib/agent-file-utils';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
 import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
 import { createImageShare } from '@/lib/share-store';
-import fs from 'fs/promises';
 import { NextRequest, NextResponse } from 'next/server';
 
 const DEFAULT_EXPIRES_MINUTES = 7 * 24 * 60;
@@ -203,10 +202,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                 retryAfterSeconds: quota.retryAfterSeconds
             });
         }
-        assertArtifactFilepathAllowed(artifact.filepath);
         let imageBuffer: Buffer;
         try {
-            imageBuffer = await fs.readFile(artifact.filepath);
+            imageBuffer = await readArtifactFileWithinOutputDir(artifact.filepath);
         } catch (error) {
             if (isMissingArtifactFileError(error)) {
                 throw new AgentApiError({

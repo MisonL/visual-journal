@@ -482,6 +482,30 @@ export function readImageFiles(formData: FormData, profile: ImageUpstreamProfile
     return imageFiles;
 }
 
+/** JPEG 以 0xFFD8 开头（SOI）。 */
+function hasJpegSignature(bytes: Uint8Array): boolean {
+    return bytes[0] === 0xff && bytes[1] === 0xd8;
+}
+
+/** WebP：RIFF 容器 + 偏移 8 处的 WEBP 标记。 */
+function hasWebpSignature(bytes: Uint8Array): boolean {
+    return readAscii(bytes, 0, 4) === 'RIFF' && readAscii(bytes, 8, 4) === 'WEBP';
+}
+
+/**
+ * 上传的源图按文件头再核一遍签名：File.type 是客户端声称的 MIME，伪造的 MIME
+ * 会让非图片字节原样转发给上游（上游报错、白耗一次调用与额度）。允许的类型与
+ * VALID_UPLOAD_IMAGE_TYPES 一致（PNG/JPEG/WebP）。
+ */
+export async function assertUploadedImageMagicBytes(imageFiles: File[]): Promise<void> {
+    for (const file of imageFiles) {
+        const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+        if (!hasPngSignature(head) && !hasJpegSignature(head) && !hasWebpSignature(head)) {
+            throw new RequestValidationError(`${file.name || 'image'} 的内容不是有效的 PNG、JPEG 或 WebP 图片。`);
+        }
+    }
+}
+
 export function assertImageFilesPresent(formData: FormData): void {
     let hasImageFile = false;
     for (const [key, value] of formData.entries()) {

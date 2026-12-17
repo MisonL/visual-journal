@@ -121,6 +121,60 @@ export function assertArtifactFilepathAllowed(filepath: string): void {
     });
 }
 
+/**
+ * 读取产物文件内容：先做字符串级路径校验，再 realpath 复核。
+ * 产物目录里的文件被换成指向目录外的符号链接时，readFile 会跟随链接
+ * 读到目标文件——realpath 复核能挡住这种逃逸（需要本地写权限才能布置，
+ * 属纵深防御）。
+ */
+export async function readArtifactFileWithinOutputDir(filepath: string): Promise<Buffer> {
+    assertArtifactFilepathAllowed(filepath);
+    let realFilepath: string;
+    try {
+        realFilepath = await fs.realpath(filepath);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw artifactFileMissing();
+        throw error;
+    }
+    if (!(await isArtifactRealpathAllowed(realFilepath))) {
+        throw new AgentApiError({
+            code: 'artifact_not_found',
+            message: '产物文件路径位于已配置图片目录之外。',
+            status: 404,
+            retryable: false
+        });
+    }
+    try {
+        return await fs.readFile(realFilepath);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw artifactFileMissing();
+        throw error;
+    }
+}
+
+/** 真实路径复核：输出目录本身也可能是符号链接（macOS 的 /tmp），两边都解析后再比。 */
+async function isArtifactRealpathAllowed(realFilepath: string): Promise<boolean> {
+    const resolvedOutputDir = resolveImageOutputDir();
+    if (realFilepath === resolvedOutputDir || realFilepath.startsWith(`${resolvedOutputDir}${path.sep}`)) {
+        return true;
+    }
+    try {
+        const realOutputDir = await fs.realpath(resolvedOutputDir);
+        return realFilepath === realOutputDir || realFilepath.startsWith(`${realOutputDir}${path.sep}`);
+    } catch {
+        return false;
+    }
+}
+
+function artifactFileMissing(): AgentApiError {
+    return new AgentApiError({
+        code: 'artifact_not_found',
+        message: '产物内容不存在。',
+        status: 404,
+        retryable: false
+    });
+}
+
 export function isArtifactFilepathAllowed(filepath: string): boolean {
     const resolvedFilepath = path.resolve(filepath);
     const resolvedOutputDir = resolveImageOutputDir();

@@ -57,6 +57,7 @@ import { MAX_IMAGE_MULTIPART_BODY_BYTES } from './image-request-limits';
 import {
     RequestValidationError,
     assertMaskCompatibility,
+    assertUploadedImageMagicBytes,
     assertImageFilesPresent,
     readCount,
     readEditQuality,
@@ -456,6 +457,7 @@ export async function prepareAgentEdit(formData: FormData, headers: Headers): Pr
     );
     const imageFiles = readImageFiles(formData, credentialContext.upstreamProfile);
     const maskFile = readMaskFile(formData, credentialContext.upstreamProfile);
+    await assertUploadedImageMagicBytes(imageFiles);
     await assertMaskCompatibility(maskFile, imageFiles);
     return { credentialContext, prompt, model, n, size, quality, responseMode, streamRequest, imageFiles, maskFile };
 }

@@ -1,5 +1,6 @@
 import {
     assertMaskCompatibility,
+    assertUploadedImageMagicBytes,
     assertSafeApiOverride,
     readBackground,
     readEditQuality,
@@ -392,6 +393,46 @@ describe('Matsca upstream image parameter compatibility', () => {
         formData.append('mask', new File([Buffer.alloc(10 * 1024 * 1024 + 1)], 'mask.png', { type: 'image/png' }));
 
         assert.throws(() => readMaskFile(formData, IMAGE_UPSTREAM_PROFILES.matsca), /10 MB/);
+    });
+});
+
+describe('assertUploadedImageMagicBytes', () => {
+    it('accepts real PNG, JPEG and WebP headers', async () => {
+        const png = makePngFile('source.png');
+        const jpeg = new File([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0])], 'source.jpg', { type: 'image/jpeg' });
+        // VP8 chunk: 3 字节帧头(9d 01 2a) + 2 字节宽 + 2 字节高
+        const vp8Payload = Buffer.concat([
+            Buffer.from([0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a]),
+            Buffer.from([0x10, 0x00, 0x10, 0x00]),
+            Buffer.alloc(2)
+        ]);
+        const riffSize = Buffer.alloc(4);
+        riffSize.writeUInt32LE(4 + 4 + 8 + vp8Payload.length, 0);
+        const webp = new File(
+            [
+                Buffer.concat([
+                    Buffer.from('RIFF'),
+                    riffSize,
+                    Buffer.from('WEBP'),
+                    Buffer.from('VP8 '),
+                    (() => {
+                        const length = Buffer.alloc(4);
+                        length.writeUInt32LE(vp8Payload.length, 0);
+                        return length;
+                    })(),
+                    vp8Payload
+                ])
+            ],
+            'source.webp',
+            { type: 'image/webp' }
+        );
+        await assertUploadedImageMagicBytes([png, jpeg, webp]);
+    });
+
+    it('rejects a file whose bytes are not an image even when the type claims one', async () => {
+        // File.type 是客户端声称的 MIME，不能作为内容校验依据。
+        const fake = new File(['not-an-image'], 'source.png', { type: 'image/png' });
+        await assert.rejects(() => assertUploadedImageMagicBytes([fake]), /不是有效的 PNG、JPEG 或 WebP/);
     });
 });
 

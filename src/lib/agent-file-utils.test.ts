@@ -1,4 +1,5 @@
 import {
+    readArtifactFileWithinOutputDir,
     detectImageFormat,
     discardArtifactFiles,
     discardMovedFile,
@@ -10,12 +11,66 @@ import {
     writeFileAtomic
 } from './agent-file-utils';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
+
+describe('readArtifactFileWithinOutputDir', () => {
+    it('reads a file inside the output directory', async () => {
+        const root = await mkdtemp(path.join(os.tmpdir(), 'vj-artifact-read-'));
+        const previousRoot = process.env.WORKBENCH_ROOT;
+        const previousOutputDir = process.env.IMAGE_OUTPUT_DIR;
+        process.env.WORKBENCH_ROOT = root;
+        process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+        try {
+            const outputDir = path.join(root, 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'a.png');
+            await writeFile(filepath, Buffer.from(PNG_BASE64, 'base64'));
+            const read = await readArtifactFileWithinOutputDir(filepath);
+            assert.equal(read.toString('base64'), PNG_BASE64);
+        } finally {
+            if (previousRoot === undefined) delete process.env.WORKBENCH_ROOT;
+            else process.env.WORKBENCH_ROOT = previousRoot;
+            if (previousOutputDir === undefined) delete process.env.IMAGE_OUTPUT_DIR;
+            else process.env.IMAGE_OUTPUT_DIR = previousOutputDir;
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses a symlink that escapes the output directory', async () => {
+        // 产物目录里的文件被换成指向目录外的符号链接时，readFile 会跟随链接；
+        // realpath 复核必须挡住这种逃逸。
+        const root = await mkdtemp(path.join(os.tmpdir(), 'vj-artifact-link-'));
+        const outside = await mkdtemp(path.join(os.tmpdir(), 'vj-artifact-outside-'));
+        const previousRoot = process.env.WORKBENCH_ROOT;
+        const previousOutputDir = process.env.IMAGE_OUTPUT_DIR;
+        process.env.WORKBENCH_ROOT = root;
+        process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+        try {
+            const outputDir = path.join(root, 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const secretPath = path.join(outside, 'secret.png');
+            await writeFile(secretPath, Buffer.from(PNG_BASE64, 'base64'));
+            const linkPath = path.join(outputDir, 'linked.png');
+            await symlink(secretPath, linkPath);
+            await assert.rejects(
+                () => readArtifactFileWithinOutputDir(linkPath),
+                /artifact_not_found|位于已配置图片目录之外/
+            );
+        } finally {
+            if (previousRoot === undefined) delete process.env.WORKBENCH_ROOT;
+            else process.env.WORKBENCH_ROOT = previousRoot;
+            if (previousOutputDir === undefined) delete process.env.IMAGE_OUTPUT_DIR;
+            else process.env.IMAGE_OUTPUT_DIR = previousOutputDir;
+            await rm(root, { recursive: true, force: true });
+            await rm(outside, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('readImageDimensions', () => {
     it('reads PNG dimensions without external image libraries', () => {

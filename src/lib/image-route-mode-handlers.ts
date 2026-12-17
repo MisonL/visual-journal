@@ -4,6 +4,7 @@ import type { ChannelCredential } from './channel-router';
 import {
     RequestValidationError,
     assertMaskCompatibility,
+    assertUploadedImageMagicBytes,
     readBackground,
     readCount,
     readEditQuality,
@@ -611,6 +612,7 @@ async function createEditStreamResponse(input: CommonModeInput, options: EditOpt
 export async function handleEditImageMode(input: CommonModeInput): Promise<ImageModeResult> {
     assertBackendSpecificFields(input.formData, input.imageBackend);
     const options = readEditOptions(input);
+    await assertUploadedImageMagicBytes(options.imageFiles);
     await assertMaskCompatibility(options.maskFile, options.imageFiles);
     if (input.imageBackend === 'responses-image-generation') {
         if (options.n !== 1) {
