@@ -29,7 +29,10 @@ function encodeSseComment(encoder: TextEncoder, value: string): Uint8Array {
 
 export async function GET(request: NextRequest) {
     if (!process.env.APP_PASSWORD?.trim()) {
-        return NextResponse.json({ error: '日志查看需要先配置 APP_PASSWORD。' }, { status: 403 });
+        return NextResponse.json(
+            { error: '日志查看需要先配置 APP_PASSWORD。' },
+            { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
+        );
     }
 
     const rateLimited = enforceAuthAttemptLimit(request);
@@ -38,7 +41,10 @@ export async function GET(request: NextRequest) {
     if (rateLimited) return rateLimited;
 
     if (!isAuthorized(request)) {
-        return NextResponse.json({ error: '未授权：缺少或无效的访问码哈希。' }, { status: 401 });
+        return NextResponse.json(
+            { error: '未授权：缺少或无效的访问码哈希。' },
+            { status: 401, headers: { 'Cache-Control': 'private, no-store' } }
+        );
     }
 
     appLogger.info('日志查看器已连接。');

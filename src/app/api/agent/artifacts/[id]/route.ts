@@ -22,7 +22,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         }
         return NextResponse.json(
             { artifact: artifactRecordToResponseItem(artifact) },
-            { headers: { 'X-Request-Id': requestId } }
+            {
+                headers: {
+                    'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate',
+                    'X-Request-Id': requestId
+                }
+            }
         );
     } catch (error) {
         return agentErrorResponse(normalizeAgentError(error), requestId);

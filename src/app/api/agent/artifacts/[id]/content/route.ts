@@ -42,6 +42,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             headers: {
                 'Content-Type': artifact.mimeType,
                 'Content-Length': fileBuffer.length.toString(),
+                // 私有产物经 Bearer 鉴权后才下发：必须显式禁止共享代理/浏览器缓存，
+                // 否则中间缓存可能把用户生成的图留在后续无凭据也能命中的位置。
+                'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate',
                 'X-Request-Id': requestId
             }
         });

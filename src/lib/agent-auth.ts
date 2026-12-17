@@ -49,6 +49,8 @@ export function assertAgentAuthorized(
     }
 
     const appPassword = env.APP_PASSWORD?.trim();
+    // 两个凭据都没配时 Agent 端点不设防：这是本地开发的既有约定（部署侧由
+    // 回环绑定与启动断言兜底），不要在请求层改成默认拒绝，否则本地流程全断。
     if (!appPassword) return;
 
     // 访问码是共享口令、只有一层 SHA-256：和页面接口一样必须计失败次数。

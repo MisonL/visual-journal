@@ -494,7 +494,8 @@ export function createAgentErrorBody(error: AgentApiError, requestId: string): A
 
 export function agentErrorResponse(error: AgentApiError, requestId: string): NextResponse<AgentErrorBody> {
     const headers: Record<string, string> = {
-        'X-Request-Id': requestId
+        'X-Request-Id': requestId,
+        'Cache-Control': 'private, no-store'
     };
     if (error.retryable && error.retryAfterSeconds) {
         headers['Retry-After'] = String(error.retryAfterSeconds);
