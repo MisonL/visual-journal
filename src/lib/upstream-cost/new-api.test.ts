@@ -123,6 +123,8 @@ describe('NewApiCostResolver budget', () => {
                 });
             })) as typeof fetch;
         try {
+            const originalBudget = process.env.VJ_ACTUAL_COST_BUDGET_MS;
+            process.env.VJ_ACTUAL_COST_BUDGET_MS = '400';
             const startedAt = Date.now();
             const result = await NewApiCostResolver.prototype.resolve.call(new NewApiCostResolver(), {
                 ...baseInput,
@@ -137,7 +139,43 @@ describe('NewApiCostResolver budget', () => {
                 elapsed < COST_RESOLUTION_BUDGET_MS + 1_000,
                 `扣费查询耗时 ${elapsed}ms，超出预算 ${COST_RESOLUTION_BUDGET_MS}ms`
             );
+            if (originalBudget === undefined) delete process.env.VJ_ACTUAL_COST_BUDGET_MS;
+            else process.env.VJ_ACTUAL_COST_BUDGET_MS = originalBudget;
         } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
+
+    it('does a single short attempt instead of three polling rounds', async () => {
+        const originalFetch = globalThis.fetch;
+        let calls = 0;
+        globalThis.fetch = (async () => {
+            calls += 1;
+            return new Response(JSON.stringify({ success: true, data: [] }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' }
+            });
+        }) as typeof fetch;
+        const originalBudget = process.env.VJ_ACTUAL_COST_BUDGET_MS;
+        delete process.env.VJ_ACTUAL_COST_BUDGET_MS;
+        try {
+            const startedAt = Date.now();
+            const result = await new NewApiCostResolver().resolve({
+                apiBaseUrl: 'https://newapi.example.com/v1',
+                apiKey: 'sk-test',
+                model: 'gpt-image-2',
+                startedAtMs: baseInput.startedAtMs,
+                finishedAtMs: baseInput.finishedAtMs,
+                expectedImageCount: 1
+            });
+            const elapsed = Date.now() - startedAt;
+            assert.equal(result.source, 'unavailable');
+            // 上游不提供扣费日志时只查一次，不能再白等两轮 600ms 轮询。
+            assert.equal(calls, 1);
+            assert.ok(elapsed < 250, `单次查询应很快返回，实际 ${elapsed}ms`);
+        } finally {
+            if (originalBudget === undefined) delete process.env.VJ_ACTUAL_COST_BUDGET_MS;
+            else process.env.VJ_ACTUAL_COST_BUDGET_MS = originalBudget;
             globalThis.fetch = originalFetch;
         }
     });

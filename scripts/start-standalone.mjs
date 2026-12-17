@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import nextEnv from '@next/env';
 import { spawn } from 'node:child_process';
-import { cp, stat } from 'node:fs/promises';
+import { cp, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,7 +18,13 @@ async function exists(filepath) {
 
 async function copyIfPresent(source, destination) {
     if (!(await exists(source))) return;
+    // 每次启动都整棵拷贝（next-server 84MB/74 文件 ~6s）会把冷启动拖到 15 秒；
+    // 源目录的 mtime 没变且目标已存在时跳过，只做增量判断。
+    const sourceStat = await stat(source).catch(() => null);
+    const destinationStat = await stat(destination).catch(() => null);
+    if (sourceStat && destinationStat && destinationStat.mtimeMs >= sourceStat.mtimeMs) return;
     await cp(source, destination, { recursive: true, force: true });
+    await utimes(destination, sourceStat?.atime ?? new Date(), sourceStat?.mtime ?? new Date()).catch(() => {});
 }
 
 /** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */

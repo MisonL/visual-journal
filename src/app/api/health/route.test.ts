@@ -1,4 +1,4 @@
-import { GET } from './route';
+import { GET, resetHealthProbeCacheForTests } from './route';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +9,7 @@ let tempDir = '';
 let originalEnv: NodeJS.ProcessEnv;
 
 beforeEach(async () => {
+    resetHealthProbeCacheForTests();
     originalEnv = { ...process.env };
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'health-route-'));
     process.env.WORKBENCH_ROOT = tempDir;
@@ -43,5 +44,17 @@ describe('GET /api/health', () => {
         assert.equal(body.reason, 'output_dir_unwritable');
         // 不能把服务器路径回给未认证的调用方。
         assert.doesNotMatch(JSON.stringify(body), new RegExp(tempDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    });
+
+    it('reports low disk space once the free space drops under the threshold', async () => {
+        // 首次探针成功（缓存），随后把阈值抬到远超真实可用空间：不重写盘也应 503。
+        const first = await GET();
+        assert.equal(first.status, 200);
+        resetHealthProbeCacheForTests();
+        process.env.VJ_HEALTH_MIN_FREE_MB = String(Number.MAX_SAFE_INTEGER);
+        const limited = await GET();
+        assert.equal(limited.status, 503);
+        assert.equal(((await limited.json()) as { reason?: string }).reason, 'disk_space_low');
+        delete process.env.VJ_HEALTH_MIN_FREE_MB;
     });
 });

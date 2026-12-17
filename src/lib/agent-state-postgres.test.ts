@@ -722,7 +722,13 @@ describe(
                 const result = await admin.query(`SELECT id FROM ${schema}.state_schema_migrations ORDER BY id ASC`);
                 assert.deepEqual(
                     result.rows.map((row: { id: string }) => row.id),
-                    ['001_agent_state_core', '002_image_shares', '003_result_feedback', '004_agent_request_lease_owner']
+                    [
+                        '001_agent_state_core',
+                        '002_image_shares',
+                        '003_result_feedback',
+                        '004_agent_request_lease_owner',
+                        '005_listing_indexes'
+                    ]
                 );
             } finally {
                 await cleanup();

@@ -472,6 +472,7 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
     }
 
     async listArtifactFilepaths(): Promise<string[]> {
+        // DISTINCT + ORDER BY 走扫描；filepath 上的索引让去重排序走索引。
         const rows = this.requireDb()
             .prepare('SELECT DISTINCT filepath FROM agent_artifacts ORDER BY filepath ASC')
             .all() as Array<{ filepath: string }>;
@@ -855,6 +856,15 @@ CREATE INDEX IF NOT EXISTS idx_result_feedback_updated_at ON result_feedback(upd
 ALTER TABLE agent_requests ADD COLUMN lease_owner TEXT;
 `,
         skipIf: (db: Database.Database) => sqliteTableHasColumn(db, 'agent_requests', 'lease_owner')
+    },
+    {
+        id: '005_listing_indexes',
+        // 产物清理/列表按 filepath 去重排序、分享列表按 (created_at, token) 排序，
+        // 没有索引时是扫描 + 临时 B 树排序。
+        sql: `
+CREATE INDEX IF NOT EXISTS idx_image_shares_created_at ON image_shares(created_at, token);
+CREATE INDEX IF NOT EXISTS idx_agent_artifacts_filepath ON agent_artifacts(filepath);
+`
     }
 ];
 

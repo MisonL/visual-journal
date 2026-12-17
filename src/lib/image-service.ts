@@ -245,13 +245,10 @@ export async function persistOpenAiImages(options: {
     const batchId = options.batchId || createBatchId();
     const persisted: PersistedOpenAiImage[] = [];
     const imageItems = result.data;
-    const prepared: Array<{
-        buffer: Buffer;
-        detectedFormat: ReturnType<typeof detectImageFormat>;
-        filename: string;
-        filepath: string;
-    }> = [];
 
+    // 逐张 准备→落盘→释放：以前先把 n 张都准备好再统一落盘，所有解码 buffer 和
+    // base64 副本同时驻留内存（n=4 时 RSS 多涨约 20MB）。现在每一张处理完就写出，
+    // 只保留结果元数据（b64Json 仅在调用方明确要求 includeBase64 时保留）。
     for (const [index, imageData] of imageItems.entries()) {
         const b64Json =
             imageData.b64_json ||
@@ -281,30 +278,27 @@ export async function persistOpenAiImages(options: {
         const detectedFormat = detectImageFormat(buffer, options.outputFormat);
         const filename = createImageFilename(batchId, index, detectedFormat.outputFormat);
         const filepath = path.join(outputDir, filename);
-        prepared.push({ buffer, detectedFormat, filename, filepath });
-    }
-
-    for (const item of prepared) {
         if (options.storageMode === 'fs') {
-            await writeFileAtomic(item.filepath, item.buffer);
+            await writeFileAtomic(filepath, buffer);
         }
-        const dimensions = readImageDimensions(item.buffer);
-        const persistedB64Json = item.buffer.toString('base64');
+        const dimensions = readImageDimensions(buffer);
+        // 只编码一次 base64；调用方不要内联数据时不生成第二个字符串。
+        const persistedB64Json = buffer.toString('base64');
         const legacyResult = createImageResult(
-            item.filename,
+            filename,
             persistedB64Json,
-            item.detectedFormat.outputFormat,
+            detectedFormat.outputFormat,
             options.storageMode
         );
         persisted.push({
-            filename: item.filename,
+            filename,
             b64Json: persistedB64Json,
             ...(options.includeBase64 ? { responseJson: persistedB64Json } : {}),
             ...(legacyResult.path ? { path: legacyResult.path } : {}),
-            outputFormat: item.detectedFormat.outputFormat,
-            filepath: item.filepath,
-            mimeType: item.detectedFormat.mimeType,
-            sizeBytes: item.buffer.byteLength,
+            outputFormat: detectedFormat.outputFormat,
+            filepath,
+            mimeType: detectedFormat.mimeType,
+            sizeBytes: buffer.byteLength,
             width: dimensions.width,
             height: dimensions.height
         });

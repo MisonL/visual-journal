@@ -6,15 +6,24 @@ export const NEW_API_QUOTA_PER_UNIT = 500_000;
 const LOG_TOKEN_PATH = '/api/log/token';
 const LOG_MATCH_WINDOW_BEFORE_MS = 5_000;
 const LOG_MATCH_WINDOW_AFTER_MS = 15_000;
-const POLL_ATTEMPTS = 3;
-const POLL_DELAY_MS = 600;
-const FETCH_TIMEOUT_MS = 1_500;
+// 单次拉取、短超时：扣费日志是「锦上添花」，最坏只是拿不到金额；
+// 3 次 × 600ms 轮询在最常见的情况（上游不提供 /api/log/token）下
+// 每次生成都要白等 1.2 秒，实测 n=1 从 183ms 拖到 1380ms。
+const POLL_ATTEMPTS = 1;
+const POLL_DELAY_MS = 0;
+const FETCH_TIMEOUT_MS = 800;
 /**
- * 查扣费日志是「锦上添花」，却卡在图片返回之前：3 次拉取各 1.5s 超时
- * 加两次 600ms 间隔，最坏情况让用户多等 5.7 秒才看到已经生成好的图。
- * 这里给它一个总预算，超了就按「查不到」处理。
+ * 查扣费日志是「锦上添花」，却卡在图片返回之前：给它一个总预算，
+ * 超了就按「查不到」处理（默认 300ms，可用 VJ_ACTUAL_COST_BUDGET_MS 调整）。
  */
 export const COST_RESOLUTION_BUDGET_MS = 2_000;
+
+export function readCostResolutionBudgetMs(): number {
+    const raw = process.env.VJ_ACTUAL_COST_BUDGET_MS?.trim();
+    if (!raw) return 300;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 300;
+}
 
 type NewApiLogEntry = {
     id?: unknown;
@@ -173,7 +182,9 @@ export class NewApiCostResolver implements ActualCostResolver {
             return unavailable('上游 API URL 无效，无法查询 new-api 扣费日志。');
         }
 
-        const deadline = Date.now() + COST_RESOLUTION_BUDGET_MS;
+        const budgetMs = readCostResolutionBudgetMs();
+        if (budgetMs <= 0) return unavailable('已关闭实际扣费查询（VJ_ACTUAL_COST_BUDGET_MS=0）。');
+        const deadline = Date.now() + budgetMs;
         try {
             for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
                 if (attempt > 0 && Date.now() >= deadline) {

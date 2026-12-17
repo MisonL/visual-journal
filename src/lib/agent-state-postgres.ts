@@ -871,6 +871,13 @@ CREATE INDEX IF NOT EXISTS idx_result_feedback_updated_at ON result_feedback(upd
         sql: `
 ALTER TABLE agent_requests ADD COLUMN IF NOT EXISTS lease_owner TEXT;
 `
+    },
+    {
+        id: '005_listing_indexes',
+        sql: `
+CREATE INDEX IF NOT EXISTS idx_image_shares_created_at ON image_shares(created_at, token);
+CREATE INDEX IF NOT EXISTS idx_agent_artifacts_filepath ON agent_artifacts(filepath);
+`
     }
 ];
 

@@ -1067,7 +1067,13 @@ describe('SqliteAgentStateStore', () => {
             }>;
             assert.deepEqual(
                 rows.map((row) => row.id),
-                ['001_agent_state_core', '002_image_shares', '003_result_feedback', '004_agent_request_lease_owner']
+                [
+                    '001_agent_state_core',
+                    '002_image_shares',
+                    '003_result_feedback',
+                    '004_agent_request_lease_owner',
+                    '005_listing_indexes'
+                ]
             );
         } finally {
             db.close();
