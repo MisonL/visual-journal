@@ -556,9 +556,10 @@ export function EditingForm({
     const lastPos = React.useRef<{ x: number; y: number } | null>(null);
     const imageInputRef = React.useRef<HTMLInputElement>(null);
     const maskInputRef = React.useRef<HTMLInputElement>(null);
-    const primaryImagePreviewUrl = sourceImagePreviewUrls[0] ?? null;
+    // 占位项读完后才有 url；空串期间不渲染缩略图，也不影响首图取值。
+    const primaryImagePreviewUrl = sourceImagePreviewUrls[0] || null;
     const hasSourceImages = imageFiles.length > 0;
-    const hasSourcePreviews = sourceImagePreviewUrls.length > 0;
+    const hasSourcePreviews = sourceImagePreviewUrls.some((url) => url.length > 0);
     const canAddSourceImage = !isLoading && imageFiles.length < maxImages;
 
     React.useEffect(() => {
@@ -842,24 +843,36 @@ export function EditingForm({
                 return;
             }
 
+            // 先按选择顺序占位，再在各自的位置写入读好的预览：以前是等所有
+            // FileReader 完成后按完成顺序 append，后选的一批先读完时预览
+            // 顺序会和 imageFiles 不一致，删除按钮删错图、首图也会对不上。
+            const startIndex = imageFiles.length;
             setImageFiles((prevFiles) => [...prevFiles, ...newFiles]);
-
-            const newFilePromises = newFiles.map((file) => {
-                return new Promise<string>((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onloadend = () => resolve(reader.result as string);
-                    reader.onerror = reject;
-                    reader.readAsDataURL(file);
-                });
+            setSourceImagePreviewUrls((prevUrls) => {
+                const next = [...prevUrls];
+                for (let index = 0; index < newFiles.length; index += 1) {
+                    next[startIndex + index] = '';
+                }
+                return next;
             });
 
-            Promise.all(newFilePromises)
-                .then((newUrls) => {
-                    setSourceImagePreviewUrls((prevUrls) => [...prevUrls, ...newUrls]);
-                })
-                .catch((error) => {
-                    console.error('读取新图片文件失败：', error);
-                });
+            newFiles.forEach((file, index) => {
+                const slot = startIndex + index;
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                    const url = typeof reader.result === 'string' ? reader.result : '';
+                    setSourceImagePreviewUrls((prevUrls) => {
+                        if (slot >= prevUrls.length) return prevUrls;
+                        const next = [...prevUrls];
+                        next[slot] = url;
+                        return next;
+                    });
+                };
+                reader.onerror = () => {
+                    console.error('读取新图片文件失败：', file.name);
+                };
+                reader.readAsDataURL(file);
+            });
 
             event.target.value = '';
         }
@@ -1124,29 +1137,31 @@ export function EditingForm({
                         )}
                         {hasSourcePreviews && (
                             <div className='flex space-x-2 overflow-x-auto pt-1.5'>
-                                {sourceImagePreviewUrls.map((url, index) => (
-                                    <div
-                                        key={url}
-                                        className='group border-border bg-card relative shrink-0 rounded-sm border p-1 shadow-[0_6px_14px_rgb(15,23,42,0.1)]'>
-                                        <Image
-                                            src={url}
-                                            alt={t('edit.sourcePreview', { index: index + 1 })}
-                                            width={96}
-                                            height={96}
-                                            className='image-edge h-24 w-24 rounded-[3px] object-cover'
-                                            unoptimized
-                                        />
-                                        <Button
-                                            type='button'
-                                            variant='secondary'
-                                            size='icon'
-                                            className='border-background/80 absolute top-1.5 right-1.5 min-h-9 min-w-9 rounded-full border bg-slate-800/80 p-0 text-white opacity-100 shadow-sm transition-opacity hover:bg-slate-900 hover:text-white sm:min-h-7 sm:min-w-7 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100'
-                                            onClick={() => handleRemoveImage(index)}
-                                            aria-label={t('edit.removeImage', { index: index + 1 })}>
-                                            <X className='h-3 w-3' />
-                                        </Button>
-                                    </div>
-                                ))}
+                                {sourceImagePreviewUrls.map((url, index) =>
+                                    url.length === 0 ? null : (
+                                        <div
+                                            key={`${index}-${url.slice(0, 32)}`}
+                                            className='group border-border bg-card relative shrink-0 rounded-sm border p-1 shadow-[0_6px_14px_rgb(15,23,42,0.1)]'>
+                                            <Image
+                                                src={url}
+                                                alt={t('edit.sourcePreview', { index: index + 1 })}
+                                                width={96}
+                                                height={96}
+                                                className='image-edge h-24 w-24 rounded-[3px] object-cover'
+                                                unoptimized
+                                            />
+                                            <Button
+                                                type='button'
+                                                variant='secondary'
+                                                size='icon'
+                                                className='border-background/80 absolute top-1.5 right-1.5 min-h-9 min-w-9 rounded-full border bg-slate-800/80 p-0 text-white opacity-100 shadow-sm transition-opacity hover:bg-slate-900 hover:text-white sm:min-h-7 sm:min-w-7 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100'
+                                                onClick={() => handleRemoveImage(index)}
+                                                aria-label={t('edit.removeImage', { index: index + 1 })}>
+                                                <X className='h-3 w-3' />
+                                            </Button>
+                                        </div>
+                                    )
+                                )}
                             </div>
                         )}
                     </div>

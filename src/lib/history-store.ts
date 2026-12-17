@@ -8,6 +8,31 @@ export interface HistoryStorageBackend {
     readAll(): Promise<HistoryMetadata[]>;
     replaceAll(entries: HistoryMetadata[]): Promise<void>;
     clear(): Promise<void>;
+    /**
+     * 可选：在同一事务里把「本标签页的快照」与「库里当前的行」合并后写回，
+     * 返回真正落盘的列表。knownIds 是本标签页上一轮见过的条目 id：
+     * 库里有、快照没有、且 knownIds 里也没有的，只能是别的标签页刚写的，
+     * 必须保留；在 knownIds 里但快照没有的，是本页主动删掉的，要跟着删。
+     */
+    mergeWithKnown?(entries: HistoryMetadata[], knownIds: ReadonlySet<string>): Promise<HistoryMetadata[]>;
+}
+
+/** 合并两份历史快照：以 local 为主，保留 stored 里 local 没见过的新条目。 */
+export function mergeHistorySnapshots(
+    local: HistoryMetadata[],
+    stored: HistoryMetadata[],
+    knownIds: ReadonlySet<string>
+): HistoryMetadata[] {
+    const localIds = new Set(local.map((entry) => entry.id).filter((id): id is string => typeof id === 'string'));
+    const foreignAdditions = stored.filter((entry) => {
+        const id = entry.id;
+        if (typeof id !== 'string' || !id) return false;
+        if (localIds.has(id)) return false;
+        // 本页认识它却没再带上 → 是本页删的，不是别的标签页新加的。
+        return !knownIds.has(id);
+    });
+    if (foreignAdditions.length === 0) return local;
+    return sortNewestFirst(normalizeHistoryEntries([...local, ...foreignAdditions]));
 }
 
 /** 按时间倒序：最新的在最前面，界面和「最近生成」都依赖这个顺序。 */
@@ -71,6 +96,14 @@ export function createDexieHistoryBackend(
             runInTransaction(async () => {
                 await table.clear();
                 if (entries.length > 0) await table.bulkPut(entries);
+            }),
+        mergeWithKnown: (entries, knownIds) =>
+            runInTransaction(async () => {
+                const stored = await table.toArray();
+                const merged = mergeHistorySnapshots(normalizeHistoryEntries(entries), stored, knownIds);
+                await table.clear();
+                if (merged.length > 0) await table.bulkPut(merged);
+                return merged;
             }),
         clear: () => runInTransaction(() => table.clear())
     };

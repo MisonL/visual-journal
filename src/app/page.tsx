@@ -281,6 +281,23 @@ const HISTORY_SYNC_CHANNEL = 'visual-journal-history';
 const historyBackend = createDexieHistoryBackend(db.history, (body) => db.transaction('rw', db.history, body));
 
 /**
+ * 写回历史时与库里当前内容合并：事务外读一次拿 knownIds，再在事务内重读，
+ * 保留别的标签页在两次之间新加的条目，避免后提交的快照把对方刚生成的
+ * 记录覆盖掉，随后孤儿回收把对应图片也删了。
+ */
+async function saveMergedHistory(
+    entries: HistoryMetadata[],
+    knownIds: ReadonlySet<string>
+): Promise<{ entries: HistoryMetadata[]; merged: HistoryMetadata[] }> {
+    if (!historyBackend.mergeWithKnown) {
+        await saveStoredHistory(historyBackend, entries);
+        return { entries, merged: entries };
+    }
+    const merged = await historyBackend.mergeWithKnown(entries, knownIds);
+    return { entries, merged };
+}
+
+/**
  * 历史以 IndexedDB 为准。localStorage 只作为旧版本的迁移来源，
  * 迁移成功后立刻删掉旧 key，避免下次启动又拿旧快照覆盖新数据。
  *
@@ -662,6 +679,9 @@ export default function HomePage() {
     // 用户主动取消后的中性提示，与红色失败提示分开，避免读成"生成失败"。
     const [cancelNotice, setCancelNotice] = React.useState<string | null>(null);
     const generationAbortRef = React.useRef<AbortController | null>(null);
+    // 并行批次里每个子请求各有一个 controller；只保留最后一个的话，
+    // 取消只能中止其中一路，其余请求和调度器还会继续跑、继续计费。
+    const activeGenerationAbortControllersRef = React.useRef<Set<AbortController>>(new Set());
     const [isSendingToEdit, setIsSendingToEdit] = React.useState(false);
     const [error, setError] = React.useState<ApiErrorNotice | null>(null);
     // 历史超出本地容量时被裁掉的条数；不为空就提示用户，别让它悄悄消失。
@@ -683,6 +703,9 @@ export default function HomePage() {
     // 记录最后一次落盘/接收到的历史，用来判断这次变化是不是别的标签页写的，
     // 否则两个标签页会互相广播、互相覆盖，来回打成死循环。
     const historySyncRef = React.useRef<{ payload: string; source: 'local' | 'remote' } | null>(null);
+    // 本标签页上一轮见过的历史条目 id：合并写回时用来区分「别的标签页新增」
+    // 和「本页删除」，否则跨标签页并发保存会互相覆盖作品。
+    const historyKnownIdsRef = React.useRef<Set<string>>(new Set());
     // 历史没写进库里的时候要挡住孤儿回收，否则会删掉这次的图。
     const historyPersistFailedRef = React.useRef(false);
     const hasProcessedQueuedResultFeedbackDeletesRef = React.useRef(false);
@@ -745,9 +768,10 @@ export default function HomePage() {
     const [editSourceImagePreviewUrls, setEditSourceImagePreviewUrlsState] = React.useState<string[]>([]);
     const editSourceImagePreviewUrlsRef = React.useRef<string[]>([]);
     const updateEditSourceImagePreviewUrls = React.useCallback((nextUrls: string[]) => {
-        const nextUrlSet = new Set(nextUrls);
+        const nextUrlSet = new Set(nextUrls.filter((url) => url.length > 0));
         editSourceImagePreviewUrlsRef.current.forEach((url) => {
-            if (!nextUrlSet.has(url)) {
+            // 编辑表单在 FileReader 完成前会放空串占位，别把它当成要释放的 blob URL。
+            if (url && !nextUrlSet.has(url)) {
                 URL.revokeObjectURL(url);
             }
         });
@@ -1161,6 +1185,12 @@ export default function HomePage() {
     }, [isLoading]);
 
     const handleCancelGeneration = React.useCallback(() => {
+        // 取消要停掉所有在途请求，并让并行/提示词批次调度器不再领取新任务。
+        batchPauseRequestedRef.current = true;
+        for (const controller of activeGenerationAbortControllersRef.current) {
+            controller.abort();
+        }
+        activeGenerationAbortControllersRef.current.clear();
         generationAbortRef.current?.abort();
         generationAbortRef.current = null;
     }, []);
@@ -1529,6 +1559,9 @@ export default function HomePage() {
                 return;
             }
             setHistory(initialHistory);
+            historyKnownIdsRef.current = new Set(
+                initialHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
+            );
             historySyncRef.current = { payload: JSON.stringify(initialHistory), source: 'remote' };
             const storedInspirations = readStoredInspirations();
             setInspirations(storedInspirations.items);
@@ -1942,6 +1975,9 @@ export default function HomePage() {
             void (async () => {
                 try {
                     const nextHistory = await readStoredHistory();
+                    historyKnownIdsRef.current = new Set(
+                        nextHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
+                    );
                     historySyncRef.current = { payload: JSON.stringify(nextHistory), source: 'remote' };
                     setHistory(nextHistory);
                 } catch (e) {
@@ -1962,8 +1998,19 @@ export default function HomePage() {
         let cancelled = false;
         void (async () => {
             try {
-                await saveStoredHistory(historyBackend, history);
+                const { merged } = await saveMergedHistory(history, historyKnownIdsRef.current);
+                historyKnownIdsRef.current = new Set(
+                    merged.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
+                );
                 historyPersistFailedRef.current = false;
+                if (merged.length !== history.length) {
+                    // 合并进了别的标签页的新条目：让界面和后续孤儿回收都按落盘结果走。
+                    const mergedPayload = JSON.stringify(merged);
+                    if (historySyncRef.current?.payload !== mergedPayload) {
+                        historySyncRef.current = { payload: mergedPayload, source: 'local' };
+                    }
+                    setHistory(merged);
+                }
                 if (typeof BroadcastChannel !== 'undefined') {
                     const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
                     channel.postMessage({ type: 'history-changed' });
@@ -1972,7 +2019,7 @@ export default function HomePage() {
                 // 写成功了才回收：写失败说明这次的记录没落盘，
                 // 依据它去删图片会连用户还没看到的作品一起删掉。
                 if (!cancelled && effectiveStorageModeClient === 'indexeddb' && !isLoading && !isOtherTabGenerating()) {
-                    void pruneOrphanedIndexedDbImages(history, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
+                    void pruneOrphanedIndexedDbImages(merged, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
                 }
             } catch (e) {
                 // 写失败等于这次生成不会被记住：刷新后条目消失，图片随后按孤儿清掉。
@@ -2369,6 +2416,7 @@ export default function HomePage() {
             let response: Response;
             const abortController = new AbortController();
             generationAbortRef.current = abortController;
+            activeGenerationAbortControllersRef.current.add(abortController);
             try {
                 response = await fetch('/api/images', {
                     method: 'POST',
@@ -2391,6 +2439,9 @@ export default function HomePage() {
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
                 let buffer = '';
+                // 服务端以 done 事件收尾。连接在 completed 之后正常 EOF 而没有 done，
+                // 说明流被截断了：此时把已收到的图当成功提交会静默少图、丢用量。
+                let receivedDoneEvent = false;
                 let streamingState: StreamingClientState = {
                     completedImages: []
                 };
@@ -2434,6 +2485,7 @@ export default function HomePage() {
                         } catch {
                             throw new ApiRequestError(t('error.streaming'));
                         }
+                        if (event.type === 'done') receivedDoneEvent = true;
                     }
                 };
 
@@ -2461,6 +2513,9 @@ export default function HomePage() {
                 const remainingEvent = buffer.trim();
                 if (remainingEvent) {
                     await processSseEvent(remainingEvent);
+                }
+                if (!receivedDoneEvent) {
+                    throw new ApiRequestError(t('error.streaming'));
                 }
 
                 return {
@@ -2887,6 +2942,8 @@ export default function HomePage() {
                 const jobs = buildStreamingBatchJobs(imageCount);
                 const batchResults = await scheduleStreamingBatch(jobs, {
                     concurrency: currentStreamingBatchCapacity.concurrency,
+                    // 取消后不再领取剩余任务；否则已中止的请求结束后 worker 会继续发下一批。
+                    shouldPause: () => batchPauseRequestedRef.current,
                     runJob: async (job: StreamingBatchJob) => {
                         return executeImageRequestForCurrentOptions({
                             forceSingleImage: true,
@@ -3009,6 +3066,7 @@ export default function HomePage() {
             }
             // 整个请求（含流式读取）结束后才释放，保证流式过程中取消也能生效。
             generationAbortRef.current = null;
+            activeGenerationAbortControllersRef.current.clear();
             setActiveRequestStreaming(false);
             setIsLoading(false);
             markGenerationActivity(false);
@@ -3875,6 +3933,8 @@ export default function HomePage() {
                 }
                 localStorage.removeItem('openaiImageHistory');
                 await clearStoredHistory(historyBackend);
+                // 整库清空后没有「别的标签页新增」需要保留，knownIds 一起清掉。
+                historyKnownIdsRef.current = new Set();
                 historySyncRef.current = { payload: '[]', source: 'local' };
                 // 别的标签页也要跟着清空，否则它下次保存会把刚清掉的历史写回来。
                 if (typeof BroadcastChannel !== 'undefined') {
@@ -4388,7 +4448,8 @@ export default function HomePage() {
         isSendingToEdit ||
         Boolean(latestImageBatch) ||
         Boolean(outputFailureMessage) ||
-        (mode === 'edit' && Boolean(editSourceImagePreviewUrls[0]));
+        // 占位期间（FileReader 还没读完）首图还没有 URL，用已就绪的预览判断。
+        (mode === 'edit' && editSourceImagePreviewUrls.some((url) => url.length > 0));
     const canRetryLastGeneration = Boolean(lastApiCallArgs) && !isLoading && !isSendingToEdit;
     function handleRetryLastGeneration() {
         if (!lastApiCallArgs) return;
@@ -4812,7 +4873,9 @@ export default function HomePage() {
                                         canCreateVariant={canCreateResultVariant}
                                         canReusePrompt={canReuseResultPrompt}
                                         currentMode={mode}
-                                        baseImagePreviewUrl={editSourceImagePreviewUrls[0] || null}
+                                        baseImagePreviewUrl={
+                                            editSourceImagePreviewUrls.find((url) => url.length > 0) || null
+                                        }
                                         streamingPreviewImages={streamingPreviewImages}
                                         isStreamingRequest={activeRequestStreaming}
                                         elapsedSeconds={isLoading ? generationElapsedSeconds : 0}

@@ -3,6 +3,30 @@ import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 
 describe('page state regressions', () => {
+    it('treats an SSE stream that ends without a done event as a failure', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        assert.match(source, /let receivedDoneEvent = false;/);
+        assert.match(source, /if \(event\.type === 'done'\) receivedDoneEvent = true;/);
+        assert.match(source, /if \(!receivedDoneEvent\) \{\s*throw new ApiRequestError\(t\('error\.streaming'\)\);/);
+    });
+
+    it('aborts every in-flight request and pauses the scheduler when the user cancels', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        assert.match(source, /const activeGenerationAbortControllersRef = React\.useRef<Set<AbortController>>/);
+        assert.match(
+            source,
+            /batchPauseRequestedRef\.current = true;[\s\S]*?for \(const controller of activeGenerationAbortControllersRef\.current\)[\s\S]*?controller\.abort\(\)/
+        );
+        // 并行图片批次也要受取消影响，否则中止的请求结束后 worker 会继续领任务。
+        assert.match(
+            source,
+            /const batchResults = await scheduleStreamingBatch\(jobs, \{\s*concurrency: currentStreamingBatchCapacity\.concurrency,\s*\/\/[^\n]*\n\s*shouldPause: \(\) => batchPauseRequestedRef\.current,/
+        );
+        assert.match(source, /activeGenerationAbortControllersRef\.current\.add\(abortController\)/);
+    });
+
     it('keeps the locale selector available before and after entry authentication', async () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
@@ -488,7 +512,7 @@ describe('page state regressions', () => {
         assert.match(source, /const shouldExpandOutputStage =/);
         assert.match(source, /Boolean\(latestImageBatch\)/);
         assert.match(source, /Boolean\(outputFailureMessage\)/);
-        assert.match(source, /mode === 'edit' && Boolean\(editSourceImagePreviewUrls\[0\]\)/);
+        assert.match(source, /mode === 'edit' && editSourceImagePreviewUrls\.some\(\(url\) => url\.length > 0\)/);
         assert.match(source, /xl:h-dvh/);
         assert.match(source, /lg:pb-0/);
         // 底部操作条在 lg 就隐藏，占位也必须在 lg 撤掉，否则 1024–1279px 白吃一段高度。
@@ -541,10 +565,11 @@ describe('page state regressions', () => {
             source,
             /effectiveStorageModeClient === 'indexeddb' &&\s*!isLoading &&\s*!isOtherTabGenerating\(\)/
         );
-        // 历史已经在内存里了，直接按条目算引用，不用再序列化一遍大 JSON。
+        // 历史已经在内存里了，直接按条目算引用；用合并后的落盘结果，避免把
+        // 别的标签页刚写的条目当孤儿删掉。
         assert.match(
             source,
-            /void pruneOrphanedIndexedDbImages\(history, blobUrlCacheRef\.current, thumbnailUrlCacheRef\.current\);/
+            /void pruneOrphanedIndexedDbImages\(\s*merged,\s*blobUrlCacheRef\.current,\s*thumbnailUrlCacheRef\.current\s*\);/
         );
         // 生成过程中不能清理：刚写入的图还没进历史。
         assert.match(source, /\}, \[history, isLoading,/);
@@ -586,7 +611,7 @@ describe('page state regressions', () => {
             source,
             /createDexieHistoryBackend\(\s*db\.history,\s*\(body\) => db\.transaction\('rw', db\.history, body\)\s*\)/
         );
-        assert.match(source, /await saveStoredHistory\(historyBackend, history\);/);
+        assert.match(source, /const \{ merged \} = await saveMergedHistory\(history, historyKnownIdsRef\.current\);/);
         assert.match(source, /await clearStoredHistory\(historyBackend\);/);
         assert.doesNotMatch(source, /localStorage\.setItem\('openaiImageHistory'/, '不该再往 localStorage 写历史');
         // 旧数据还要能搬过来，搬完把 key 删掉，免得下次启动又被旧快照覆盖。

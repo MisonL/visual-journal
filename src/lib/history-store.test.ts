@@ -3,6 +3,7 @@ import {
     clearStoredHistory,
     createDexieHistoryBackend,
     loadStoredHistory,
+    mergeHistorySnapshots,
     migrateLegacyHistory,
     saveStoredHistory,
     type HistoryStorageBackend
@@ -197,6 +198,61 @@ describe('history store', () => {
 
         // clear 和写回必须在同一个事务里，否则配额失败一次历史就全没了。
         assert.deepEqual(calls, ['clear:true', 'put:true:2', 'clear:true']);
+    });
+
+    it("keeps another tab's new entry instead of letting a stale snapshot overwrite it", async () => {
+        // 两个标签页同时基于同一份旧历史各自新增：后保存的一方不能把对方的记录抹掉，
+        // 否则随后的孤儿回收会把对方刚生成的图片一起删掉。
+        const tabA = [createEntry('shared', 1000), createEntry('from-a', 3000)];
+        const storedInDb = [createEntry('shared', 1000), createEntry('from-b', 2500)];
+        const merged = mergeHistorySnapshots(tabA, storedInDb, new Set(['shared']));
+
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['from-a', 'from-b', 'shared']
+        );
+    });
+
+    it('still honours a local delete for entries the tab already knew', async () => {
+        const merged = mergeHistorySnapshots(
+            [createEntry('kept', 3000)],
+            [createEntry('kept', 3000), createEntry('deleted-locally', 2000), createEntry('added-elsewhere', 1000)],
+            new Set(['kept', 'deleted-locally'])
+        );
+
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['kept', 'added-elsewhere']
+        );
+    });
+
+    it('runs the merge inside one transaction and returns the persisted rows', async () => {
+        const rows: HistoryMetadata[] = [createEntry('shared', 1000), createEntry('from-b', 2500)];
+        const table = {
+            toArray: async () => rows.map((row) => ({ ...row })),
+            clear: async () => {
+                rows.length = 0;
+            },
+            bulkPut: async (items: HistoryMetadata[]) => {
+                rows.push(...items);
+            }
+        };
+        const backend = createDexieHistoryBackend(table, async (body) => body());
+        assert.ok(backend.mergeWithKnown);
+
+        const merged = await backend.mergeWithKnown(
+            [createEntry('shared', 1000), createEntry('from-a', 3000)],
+            new Set(['shared'])
+        );
+
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['from-a', 'from-b', 'shared']
+        );
+        assert.deepEqual(
+            rows.map((entry) => entry.id),
+            ['from-a', 'from-b', 'shared']
+        );
     });
 
     it('surfaces a failed transaction instead of reporting success', async () => {
