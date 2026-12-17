@@ -221,7 +221,10 @@ function resolveComposeInterpolation(value, envFileValues, shellEnv = process.en
         const shellValue = shellEnv?.[name];
         const fileValue = envFileValues?.get(name);
         const chosen = shellValue !== undefined ? shellValue : fileValue;
-        if (chosen !== undefined) return chosen;
+        // Compose 语义：${VAR:-default} 在变量为空或未设置时用默认值，
+        // ${VAR-default} 只在未设置时用。空字符串不等于未设置。
+        const useFallback = op === ':-' ? chosen === undefined || chosen === '' : chosen === undefined;
+        if (!useFallback && chosen !== undefined) return chosen;
         if (op) return fallback ?? '';
         unresolved = true;
         return '';

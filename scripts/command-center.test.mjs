@@ -619,6 +619,27 @@ describe('Command center scripts', () => {
         }
     });
 
+    it('uses the default of an empty variable', async () => {
+        // Compose 语义：${VAR:-default} 在 VAR 为空字符串时也要用默认值。
+        const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-empty-'));
+        const previousEnv = process.env.VJ_INTERP_CLEANUP_EMPTY;
+        process.env.VJ_INTERP_CLEANUP_EMPTY = '';
+        try {
+            await writeFile(
+                path.join(temporaryDirectory, '.env.local'),
+                'WEBUI_IMAGE_AUTO_CLEANUP_ENABLED=${VJ_INTERP_CLEANUP_EMPTY:-true}\n'
+            );
+            assert.throws(
+                () => assertComposeImageAutoCleanupDeploymentAllowed({}, temporaryDirectory),
+                /--allow-image-auto-cleanup/
+            );
+        } finally {
+            if (previousEnv === undefined) delete process.env.VJ_INTERP_CLEANUP_EMPTY;
+            else process.env.VJ_INTERP_CLEANUP_EMPTY = previousEnv;
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps the default of an interpolation expression closed', async () => {
         const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-default-'));
         delete process.env.VJ_INTERP_CLEANUP_UNSET;

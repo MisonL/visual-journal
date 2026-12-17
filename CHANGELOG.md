@@ -10,7 +10,9 @@
 
 - 全局响应头补上 `Strict-Transport-Security` 和 `X-Robots-Tag: noindex`，并关掉 `X-Powered-By`。浏览器只在 HTTPS 响应上采纳 HSTS，本地 http 调试不受影响。
 - Agent 产物内容与元数据接口此前没有任何 `Cache-Control`，Bearer 私有图片可能被共享反代缓存后对未认证请求复用；现在返回 `private, no-store, no-cache, max-age=0, must-revalidate`，Agent 错误响应与 `/api/logs` 的鉴权失败响应同样不再可缓存。
-- 本地部署门禁改为解析 `.env.local` 里的 Compose 插值（`${VAR}`、`${VAR:-default}`）后再判断自动清理开关：以前读到的是表达式字面值，写成 `${ENABLE_CLEANUP:-false}` 会绕过 `--allow-image-auto-cleanup` 确认；无法解析的表达式一律按已启用处理，缺确认就拒绝部署。
+- 上传的编辑源图按文件头核验 PNG/JPEG/WebP 签名：`File.type` 是客户端声称的 MIME，伪造类型会让非图片字节原样转发给上游。
+- Agent 产物内容与分享读取在真实路径上复核输出目录边界：产物目录里的文件被替换成指向目录外的符号链接时，读取会被拒绝（需要本地写权限才能布置，属纵深防御）。
+- 本地部署门禁改为解析 `.env.local` 里的 Compose 插值（`${VAR}`、`${VAR:-default}`）后再判断自动清理开关：以前读到的是表达式字面值，写成 `${ENABLE_CLEANUP:-false}` 会绕过 `--allow-image-auto-cleanup` 确认；解析遵循 Compose 语义（`${VAR:-default}` 在变量为空或未设置时用默认值），无法解析的表达式一律按已启用处理，缺确认就拒绝部署。
 
 ### 修复
 
@@ -26,6 +28,7 @@
 
 ### 性能
 
+- `dexie` 从首屏同步加载改为按需加载：首屏不碰 IndexedDB，约 30KB gzip 的 Dexie 代码移出首屏包，首次读写历史/图片时才加载。
 - 图片编辑的蒙版校验改为边解压边按行扫描透明像素，不再整图解码再复制一份像素数组：8191x4096 的蒙版单次校验内存从约 465MB 降到约 97MB。
 - Agent 的 `path` 响应模式不再为每张图片额外编码并保留 base64（10 张 1MiB 图可少留约 14MB 字符串），`b64` 模式行为不变。
 
