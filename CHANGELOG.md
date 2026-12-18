@@ -44,7 +44,7 @@
 - 失败任务已经到手的图片不再被丢掉：批处理按 job 顺序把失败 job 的部分图片与成功结果一起提交；单请求在 done 校验失败、传输中断、缺少 done 时也会把已收到的 completed 图片挂到错误上先落盘再提示失败。
 - 取消生成的失败上报不再能改写已回收记录：`failRequest` 加终态围栏（默认只允许 running/pending，显式释放成功结果时放行 succeeded），迟到的旧执行改不掉 orphaned/failed 记录。
 - 日志脱敏补上完整 Bearer token 字符集（含 `+ / ~ =`）、键名明确的凭据字段（`authorization`、`apiKey`、`token`、`password` 等，含嵌套转义 JSON 与带空格的 `key: value` 值）以及 `C:\...`、`/workspace/...` 等其它根目录的绝对路径；持续探测 304 响应也带同一条缓存策略。
-- 技能脚本的页面 SSE 失败输出带 `error.partial_images`（与成功输出同格式、含 base64）：部分成功后失败时已付费的图可以直接从失败 JSON 落盘，不再只报文件名；生成、编辑、批量三个脚本共用同一契约。
+- 技能脚本的页面 SSE 失败输出带 `error.partial_images`（与成功输出同格式、含 base64）：部分成功后失败时已付费的图可以直接从失败 JSON 落盘，不再只报文件名；生成、编辑、批量三个脚本共用同一契约，批量结果的 `results[].error.partial_images` 同样保留。
 
 ### 性能
 

@@ -1652,6 +1652,75 @@ describe('Agent skill script argument validation (1/4)', () => {
         }
     });
 
+    it('keeps completed images in the batch task failure output when page SSE breaks mid-stream', async () => {
+        // 批量任务的失败输出直接展开 buildPageSseFailureOutput 的 error：
+        // 部分成功后失败时，已付费的图片必须出现在 results[].error.partial_images。
+        const tempRoot = mkdtempSync(join(tmpdir(), 'gpt-image-batch-partial-'));
+        try {
+            const inputPath = join(tempRoot, 'tasks.jsonl');
+            const imagePath = join(tempRoot, 'source.png');
+            writeFileSync(imagePath, fakePngBuffer(2, 1));
+            writeFileSync(
+                inputPath,
+                JSON.stringify({
+                    mode: 'edit',
+                    id: 'edit-partial',
+                    prompt: 'edit prompt',
+                    image_path: imagePath,
+                    size: '1024x1024',
+                    idempotency_key: 'batch-partial-key'
+                })
+            );
+            await withServer(
+                (request, response) => {
+                    if (request.url === '/api/agent/capabilities') {
+                        response.writeHead(200, { 'content-type': 'application/json' });
+                        response.end(
+                            JSON.stringify({
+                                agent_streaming: { page_sse: { supported: true, endpoint: '/api/images' } }
+                            })
+                        );
+                        return;
+                    }
+                    if (request.url === '/api/images') {
+                        response.writeHead(200, { 'content-type': 'text/event-stream' });
+                        response.end(
+                            [
+                                'data: {"type":"completed","filename":"edit-partial.webp","b64_json":"partial-base64","path":"/generated/edit-partial.webp","output_format":"webp"}',
+                                '',
+                                'data: {"type":"error","error":"upstream dropped","status":502,"partial_image_count":1,"images":[{"filename":"edit-partial.webp","path":"/generated/edit-partial.webp","output_format":"webp"}]}',
+                                '',
+                                ''
+                            ].join('\n')
+                        );
+                        return;
+                    }
+                    response.writeHead(404, { 'content-type': 'application/json' });
+                    response.end(JSON.stringify({ error: 'missing' }));
+                },
+                async (baseUrl) => {
+                    const result = await runSkillScriptAsync(
+                        'batch-images.mjs',
+                        ['--allow-billable', '--input', inputPath],
+                        {
+                            GPT_IMAGE_PLAYGROUND_URL: baseUrl
+                        }
+                    );
+
+                    const body = JSON.parse(result.stdout);
+                    const failed = body.results[0];
+                    assert.equal(failed.status, 'failed');
+                    assert.equal(failed.error.code, 'page_sse_failed');
+                    assert.equal(failed.error.partial_images.length, 1);
+                    assert.equal(failed.error.partial_images[0].filename, 'edit-partial.webp');
+                    assert.equal(failed.error.partial_images[0].b64_json, 'partial-base64');
+                }
+            );
+        } finally {
+            rmSync(tempRoot, { recursive: true, force: true });
+        }
+    });
+
     it('uses the remote default before validating an omitted-model batch size', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'gpt-image-batch-remote-default-override-'));
         try {
