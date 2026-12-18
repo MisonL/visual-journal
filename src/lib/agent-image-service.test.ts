@@ -264,6 +264,41 @@ describe('completeAgentExecutionState', () => {
 
         assert.deepEqual(completedArtifacts, []);
     });
+
+    it('treats a store that does not report rejection as applied', async () => {
+        // 旧实现/测试桩的 completeRequest 返回 undefined：写入已经提交，
+        // 不能被当成围栏拒绝而把成功请求误报成 409 冲突。
+        const store = {
+            ...createReplayStore([]),
+            async completeRequest() {
+                return undefined as unknown as boolean;
+            }
+        } as AgentStateStore;
+
+        const applied = await completeAgentExecutionState(
+            store,
+            {
+                response: {
+                    request_id: 'request-legacy-store',
+                    idempotency_key: 'idem-legacy-store',
+                    cached: false,
+                    images: [],
+                    created_at: '2026-05-12T00:00:00.000Z'
+                },
+                stateResponse: {
+                    request_id: 'request-legacy-store',
+                    idempotency_key: 'idem-legacy-store',
+                    cached: false,
+                    images: [],
+                    created_at: '2026-05-12T00:00:00.000Z'
+                },
+                artifacts: []
+            },
+            'owner-legacy'
+        );
+
+        assert.equal(applied, true);
+    });
 });
 
 function makeEditForm(bytes: number[]): FormData {

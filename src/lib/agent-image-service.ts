@@ -1486,12 +1486,15 @@ export async function completeAgentExecutionState(
     execution: AgentRequestExecutionResult,
     ownerId?: string
 ): Promise<boolean> {
-    return store.completeRequest({
+    const applied = await store.completeRequest({
         requestId: execution.response.request_id,
         response: execution.stateResponse,
         artifacts: [],
         ...(ownerId ? { ownerId } : {})
     });
+    // 只有显式 false 才算被围栏拒绝：返回 undefined 的旧实现/测试桩已提交写入，
+    // 不能因为没返回值就把成功请求误判成 409 冲突。
+    return applied !== false;
 }
 
 export function createArtifactPersistenceError(): AgentApiError {
