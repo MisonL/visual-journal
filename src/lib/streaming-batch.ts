@@ -93,6 +93,8 @@ export type StreamingClientEvent = {
     output_format?: string;
     outputFormat?: string;
     images?: ApiImageResponseItem[];
+    /** error 事件里已成功图片的张数（部分成功后失败时才有）。 */
+    partial_image_count?: number;
     /** done 事件里的图片张数；图片字节只在 completed 事件里发。 */
     image_count?: number;
     usage?: unknown;
@@ -247,12 +249,30 @@ export function applyStreamingClientEvent(
         }
         // done 只带元数据：按索引合到已收到的 completed 图片上，展开顺序保证
         // 元数据覆盖旧值、而 done 里没有的 b64_json 仍沿用 completed 里的。
-        return {
-            completedImages: eventImages.map((image, index) => ({
+        // 长度取两者最大值：done 的元数据被代理截断时，已经收到的 completed
+        // 尾项不能跟着丢（那是已经付费的图）。
+        const mergedImages = Array.from(
+            { length: Math.max(eventImages.length, state.completedImages.length) },
+            (_, index) => ({
                 ...(state.completedImages[index] ?? {}),
-                ...image,
-                ...(image.clientRequestId || !clientRequestId ? {} : { clientRequestId })
-            })),
+                ...(eventImages[index] ?? {}),
+                ...((eventImages[index]?.clientRequestId ?? state.completedImages[index]?.clientRequestId) ||
+                !clientRequestId
+                    ? {}
+                    : { clientRequestId })
+            })
+        );
+        const imageCount =
+            typeof event.image_count === 'number' && Number.isFinite(event.image_count)
+                ? Math.floor(event.image_count)
+                : undefined;
+        if (imageCount !== undefined && mergedImages.length !== imageCount) {
+            throw new Error(
+                `流式完成事件的图片数量与 image_count 不一致：合并得到 ${mergedImages.length} 张，done 声明 ${imageCount} 张。`
+            );
+        }
+        return {
+            completedImages: mergedImages,
             usage: event.usage,
             actualCost
         };

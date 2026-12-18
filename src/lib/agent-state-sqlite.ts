@@ -17,7 +17,8 @@ import {
     type BeginAgentRequestResult,
     type CompleteAgentRequestInput,
     type FailAgentRequestInput,
-    type ReleaseAgentRequestInput
+    type ReleaseAgentRequestInput,
+    terminalExpiryIso
 } from './agent-state-store';
 import type { AgentErrorBody } from './api-error-response';
 import { appLogger } from './app-logger';
@@ -149,17 +150,20 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
             for (const row of expiredRows) {
                 const record = this.mapRequestRow(row);
                 const artifacts = this.listArtifactsForRequestSync(record.requestId);
+                // 回收出的终态同样要从现在起重新计算回放窗口（跑赢 TTL 的任务
+                // 否则一落地就按过期处理）；同时清掉旧执行的租约归属。
+                const expiry = terminalExpiryIso({ now, createdAt: record.createdAt, expiresAt: record.expiresAt });
                 if (artifacts.length > 0) {
                     db.prepare(
-                        "UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ? WHERE request_id = ?"
-                    ).run(serializeJson(buildRecoveredResponse(record, artifacts)), nowIso, record.requestId);
+                        "UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, lease_owner = NULL, updated_at = ?, expires_at = ? WHERE request_id = ?"
+                    ).run(serializeJson(buildRecoveredResponse(record, artifacts)), nowIso, expiry, record.requestId);
                 } else if (record.errorJson) {
                     db.prepare(
-                        "UPDATE agent_requests SET status = 'failed', locked_until = NULL, updated_at = ? WHERE request_id = ?"
-                    ).run(nowIso, record.requestId);
+                        "UPDATE agent_requests SET status = 'failed', locked_until = NULL, lease_owner = NULL, updated_at = ?, expires_at = ? WHERE request_id = ?"
+                    ).run(nowIso, expiry, record.requestId);
                 } else {
                     db.prepare(
-                        "UPDATE agent_requests SET status = 'orphaned', locked_until = NULL, updated_at = ? WHERE request_id = ?"
+                        "UPDATE agent_requests SET status = 'orphaned', locked_until = NULL, lease_owner = NULL, updated_at = ? WHERE request_id = ?"
                     ).run(nowIso, record.requestId);
                 }
             }
@@ -368,21 +372,31 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
 
     async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
         const db = this.requireDb();
-        const nowIso = isoDate(input.now ?? new Date());
+        const now = input.now ?? new Date();
+        const nowIso = isoDate(now);
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
-        const params: unknown[] = [serializeJson(input.response), nowIso, input.requestId];
-        if (input.ownerId) params.push(input.ownerId);
         const transaction = db.transaction(() => {
+            const current = db
+                .prepare('SELECT created_at, expires_at FROM agent_requests WHERE request_id = ?')
+                .get(input.requestId) as { created_at: string; expires_at: string } | undefined;
+            // 跑赢 TTL 的长任务：完成时把回放窗口从完成时刻重新起算，
+            // 否则结果一边被报 410 一边被清理扫描连文件一起删掉。
+            const expiry = current
+                ? terminalExpiryIso({ now, createdAt: current.created_at, expiresAt: current.expires_at })
+                : nowIso;
+            const params: unknown[] = [serializeJson(input.response), nowIso, expiry, input.requestId];
+            if (input.ownerId) params.push(input.ownerId);
             const result = db
                 .prepare(
-                    `UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending', 'succeeded')${ownerCondition}`
+                    `UPDATE agent_requests SET status = 'succeeded', response_json = ?, error_json = NULL, locked_until = NULL, updated_at = ?, expires_at = ? WHERE request_id = ? AND status IN ('running', 'pending', 'succeeded')${ownerCondition}`
                 )
                 .run(...(params as never[]));
             // 租约已经不在自己手里：结果属于别人，连产物都不该落库。
             if (result.changes === 0) return;
             this.insertArtifacts(input.artifacts);
         });
-        transaction();
+        // 事务里先读后写：deferred 事务会在升级写锁时撞 SQLITE_BUSY_SNAPSHOT。
+        transaction.immediate();
     }
 
     async saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void> {
@@ -397,26 +411,42 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
             }
             this.insertArtifacts(artifacts);
         });
-        transaction();
+        // 先读后写必须一开始就取写锁：deferred 事务在升级写锁时会撞
+        // SQLITE_BUSY_SNAPSHOT，一次已经付费的成功会被伪装成失败。
+        transaction.immediate();
     }
 
-    /** 记录仍在且没有别的执行持有租约时返回 true；记录不存在则放行（测试桩/已清理）。 */
+    /**
+     * 记录仍在、仍归本次执行、并且还在执行中时返回 true；记录不存在则放行（测试桩/已清理）。
+     *
+     * 状态判定不能省：租约超时被回收成 orphaned 之后 lease_owner 可能仍是旧执行，
+     * 只看 owner 会让迟到的旧执行继续往这条记录里写产物，之后回收会把两批产物
+     * 当成同一次结果返回。
+     */
     private leaseStillOurs(db: Database.Database, requestId: string, ownerId: string): boolean {
-        const row = db.prepare('SELECT lease_owner FROM agent_requests WHERE request_id = ?').get(requestId) as
-            { lease_owner?: string | null } | undefined;
+        const row = db.prepare('SELECT lease_owner, status FROM agent_requests WHERE request_id = ?').get(requestId) as
+            { lease_owner?: string | null; status?: string } | undefined;
         if (!row) return true;
+        if (row.status !== 'running' && row.status !== 'pending') return false;
         return !row.lease_owner || row.lease_owner === ownerId;
     }
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {
         const db = this.requireDb();
-        const nowIso = isoDate(input.now ?? new Date());
+        const now = input.now ?? new Date();
+        const nowIso = isoDate(now);
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
         const succeededCondition = input.releaseSucceededResult ? '' : " AND status <> 'succeeded'";
-        const params: unknown[] = [serializeJson(input.error), nowIso, input.requestId];
+        const current = db
+            .prepare('SELECT created_at, expires_at FROM agent_requests WHERE request_id = ?')
+            .get(input.requestId) as { created_at: string; expires_at: string } | undefined;
+        const expiry = current
+            ? terminalExpiryIso({ now, createdAt: current.created_at, expiresAt: current.expires_at })
+            : nowIso;
+        const params: unknown[] = [serializeJson(input.error), nowIso, expiry, input.requestId];
         if (input.ownerId) params.push(input.ownerId);
         db.prepare(
-            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ? WHERE request_id = ?${succeededCondition}${ownerCondition}`
+            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = ?, locked_until = NULL, updated_at = ?, expires_at = ? WHERE request_id = ?${succeededCondition}${ownerCondition}`
         ).run(...(params as never[]));
     }
 

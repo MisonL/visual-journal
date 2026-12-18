@@ -437,7 +437,12 @@ async function emitDoneEvent(runtime: StreamRuntime): Promise<boolean> {
         type: 'done',
         // 每张图的 b64 已经在 completed 事件里发过一次，done 再整批发一遍会让
         // 批量流的传输量和浏览器侧 JSON 解析内存翻倍（4 张 4K 图约多 8MB）。
-        images: runtime.state.completedImages.map(({ b64_json: _b64Json, ...metadata }) => metadata),
+        images: runtime.state.completedImages.map((image) => ({
+            filename: image.filename,
+            path: image.path,
+            output_format: image.output_format,
+            ...(image.clientRequestId ? { clientRequestId: image.clientRequestId } : {})
+        })),
         image_count: runtime.state.completedImages.length,
         usage: runtime.state.finalUsage,
         actual_cost: actualCost,
@@ -470,9 +475,23 @@ function emitErrorEvent(runtime: StreamRuntime, error: unknown): boolean {
     // 上游错误体可能带 key、Bearer 或绝对路径：和非流式路径一样先脱敏再下发。
     const safeMessage = redactErrorText(rawMessage);
     const dimensionError = error instanceof ImageDimensionMismatchError ? error : undefined;
+    const completedCount = runtime.state.completedImages.length;
     return runtime.sse.send({
         type: 'error',
         error: safeMessage,
+        // 部分成功后失败：告诉客户端已经到手几张（并附元数据），
+        // 不然它只能把已付费的前几张一起丢掉。
+        ...(completedCount > 0 ? { partial_image_count: completedCount } : {}),
+        ...(completedCount > 0
+            ? {
+                  images: runtime.state.completedImages.map((image) => ({
+                      filename: image.filename,
+                      path: image.path,
+                      output_format: image.output_format,
+                      ...(image.clientRequestId ? { clientRequestId: image.clientRequestId } : {})
+                  }))
+              }
+            : {}),
         ...(code || dimensionError ? { code: dimensionError?.code || code } : {}),
         ...(dimensionError
             ? {

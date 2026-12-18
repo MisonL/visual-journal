@@ -1,6 +1,11 @@
 import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { createRequestId } from '@/lib/agent-state-store';
-import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import {
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError,
+    AGENT_NO_STORE_CACHE_CONTROL
+} from '@/lib/api-error-response';
 import { MAX_MUTATION_JSON_BODY_BYTES, readBoundedJsonBody } from '@/lib/bounded-json-body';
 import {
     FeedbackValidationError,
@@ -26,7 +31,7 @@ export async function POST(request: NextRequest) {
                 targets: ids.map((id) => ({ type: 'page_request', id })),
                 feedback: feedback.map(feedbackRecordToResponse)
             },
-            { headers: { 'X-Request-Id': requestId } }
+            { headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL } }
         );
     } catch (error) {
         if (error instanceof FeedbackValidationError) {

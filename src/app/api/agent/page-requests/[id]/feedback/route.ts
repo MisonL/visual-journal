@@ -1,6 +1,11 @@
 import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { createRequestId } from '@/lib/agent-state-store';
-import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import {
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError,
+    AGENT_NO_STORE_CACHE_CONTROL
+} from '@/lib/api-error-response';
 import {
     FeedbackValidationError,
     feedbackRecordToResponse,
@@ -22,7 +27,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                 target: { type: 'page_request', id: targetId },
                 feedback: feedback ? feedbackRecordToResponse(feedback) : null
             },
-            { headers: { 'X-Request-Id': requestId } }
+            { headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL } }
         );
     } catch (error) {
         if (error instanceof FeedbackValidationError) {

@@ -588,6 +588,9 @@ async function createEditStreamResponse(input: CommonModeInput, options: EditOpt
     const response = createImageStreamResponse({
         stream,
         modeLabel: '编辑',
+        // 少图必须按错误收尾：编辑与生成一样，上游提前结束只回一部分时静默按成功
+        // 下发，客户端会把少量图当成全部结果写进历史。
+        expectedImageCount: options.n,
         outputFormat: options.outputFormat,
         targetDimensions: readEnforcedTargetDimensions(options.size, input.upstreamProfile),
         storageMode: input.storageMode,
@@ -655,6 +658,9 @@ export async function handleEditImageMode(input: CommonModeInput): Promise<Image
             const response = createImageStreamResponse({
                 stream,
                 modeLabel: '编辑',
+                // 少图必须按错误收尾：编辑与生成一样，上游提前结束只回一部分时静默按成功
+                // 下发，客户端会把少量图当成全部结果写进历史。
+                expectedImageCount: options.n,
                 outputFormat: options.outputFormat,
                 targetDimensions: readEnforcedTargetDimensions(options.size, input.upstreamProfile),
                 storageMode: input.storageMode,

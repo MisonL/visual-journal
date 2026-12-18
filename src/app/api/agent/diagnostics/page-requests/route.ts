@@ -5,7 +5,12 @@ import {
 import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { buildPageRequestDiagnostics } from '@/lib/agent-request-diagnostics';
 import { createRequestId } from '@/lib/agent-state-store';
-import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import {
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError,
+    AGENT_NO_STORE_CACHE_CONTROL
+} from '@/lib/api-error-response';
 import { readAppLogEntries } from '@/lib/app-logger';
 import { MAX_MUTATION_JSON_BODY_BYTES, readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { FeedbackValidationError, normalizeFeedbackTargetId } from '@/lib/feedback-store';
@@ -45,7 +50,7 @@ export async function POST(request: NextRequest) {
                     };
                 })
             },
-            { headers: { 'X-Request-Id': requestId } }
+            { headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL } }
         );
     } catch (error) {
         if (error instanceof FeedbackValidationError) {

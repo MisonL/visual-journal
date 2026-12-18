@@ -1,6 +1,5 @@
 import {
     GIT_ARCHIVE_MAX_BUFFER_BYTES,
-    prepareSourceTree,
     assertDeployMarkerMatches,
     buildDeployMarker,
     buildDeployMarkerRouteSource,

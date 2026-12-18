@@ -74,7 +74,7 @@ describe('GET /api/image/[filename]', () => {
         // 流式回传要带上长度和缓存头，否则浏览器每次都得重新下载整张图。
         assert.equal(response.headers.get('content-length'), '9');
         assert.match(response.headers.get('etag') ?? '', /^"[0-9a-f]+-[0-9a-f]+"$/);
-        assert.match(response.headers.get('cache-control') ?? '', /immutable/);
+        assert.match(response.headers.get('cache-control') ?? '', /private, max-age=86400, must-revalidate/);
     });
 
     it('answers 304 when the client already holds the bytes', async () => {

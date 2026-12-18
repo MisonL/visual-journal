@@ -1,4 +1,5 @@
 import { readAppLogRetentionMetadata as readRetentionMetadata } from './app-log-retention';
+import { redactErrorText } from './redact-text';
 import { resolveWorkbenchRoot } from './server-runtime';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -103,14 +104,16 @@ function readMaxLogEntries(): number {
 
 function serializeContext(context: unknown): string | undefined {
     if (context === undefined) return undefined;
+    // 日志会持久化并经 /api/logs 下发：上游错误原文（含 key、绝对路径）
+    // 在这里统一脱敏，调用方不必每个都记得先 redact。
     if (context instanceof Error) {
-        return context.stack || context.message;
+        return redactErrorText(context.stack || context.message);
     }
-    if (typeof context === 'string') return context;
+    if (typeof context === 'string') return redactErrorText(context);
     try {
-        return JSON.stringify(context, null, 2);
+        return redactErrorText(JSON.stringify(context, null, 2));
     } catch {
-        return String(context);
+        return redactErrorText(String(context));
     }
 }
 
@@ -230,10 +233,11 @@ function persistEntries(rewrite: boolean) {
     }
 }
 
-function appendLogEntry(level: LogLevel, message: string, context?: unknown) {
+function appendLogEntry(level: LogLevel, rawMessage: string, context?: unknown) {
     hydratePersistedEntries();
     const clientRequestId = readClientRequestId(context);
     const filenames = readFilenames(context);
+    const message = redactErrorText(rawMessage);
     const entry: AppLogEntry = {
         id: nextLogId++,
         at: new Date().toISOString(),

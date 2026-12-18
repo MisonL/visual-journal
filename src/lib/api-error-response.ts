@@ -7,6 +7,7 @@ import {
 import { isChannelFailure, isChannelRequestModeFailure } from './channel-router';
 import { RequestValidationError } from './image-request-utils';
 import { UpstreamResponseFormatError } from './openai-image-transport';
+import { redactErrorText } from './redact-text';
 import { NextResponse } from 'next/server';
 
 export type AgentErrorCode =
@@ -78,38 +79,7 @@ export type AgentErrorBody = {
     };
 };
 
-/**
- * 上游错误原样回传对排查有用，但不能带出本机细节：
- * 文件系统错误会附上绝对路径，个别上游会把 key 回显在消息里。
- * 只抹掉这些，不改写其它措辞——用户仍要看到上游到底说了什么。
- */
-export function redactErrorText(text: string): string {
-    let redacted = text
-        .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***')
-        // 非 OpenAI 形状的密钥同样会出现在上游回显里：Google AIza、Groq gsk_、
-        // xAI xai-、HF hf_、GitHub ghp_/gho_、AWS AKIA/ASIA、Stripe rk_/pk_。
-        .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, 'AIza***')
-        .replace(/\bgsk_[0-9A-Za-z]{20,}/g, 'gsk_***')
-        .replace(/\bxai-[0-9A-Za-z]{20,}/g, 'xai-***')
-        .replace(/\bhf_[0-9A-Za-z]{20,}/g, 'hf_***')
-        .replace(/\bgh[pousr]_[0-9A-Za-z]{20,}/g, 'gh***_***')
-        .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, 'AKIA***')
-        .replace(/\b[rsp]k_(?:live|test)_[0-9A-Za-z]{10,}/g, 'pk_***')
-        .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1***');
-
-    // `ENOENT: no such file or directory, open '/app/generated-images/x.png'`
-    // 这类系统错误把路径放在最后一段引号里，替换掉即可保住可读性。
-    redacted = redacted.replace(
-        /\b(E[A-Z]{2,}:[^'"]*?,\s*(?:open|stat|lstat|mkdir|rmdir|unlink|access|read|readFile|write|writeFile|scandir|readdir|copyfile|rename)\s*)'[^']+'/g,
-        "$1'<path>'"
-    );
-    // 没有 errno 前缀的裸绝对路径（日志、上游回显、异常 message）也要收掉：
-    // 用户主目录和仓库位置不属于排查必需信息。
-    redacted = redacted
-        .replace(/(^|[\s'"`(])\/(?:Users|home)\/[^\s'"`)]+/g, '$1<path>')
-        .replace(/(^|[\s'"`(])\/(?:Volumes|private|opt|srv|var|app)\/(?![\s'")])[^\s'"`)]*/g, '$1<path>');
-    return redacted;
-}
+export { redactErrorText };
 
 export function statusForAgentErrorCode(code: AgentErrorCode, upstreamStatus?: number): number {
     if (code === 'validation_error') return 422;
@@ -492,10 +462,17 @@ export function createAgentErrorBody(error: AgentApiError, requestId: string): A
     };
 }
 
+/**
+ * Agent 接口的响应永远不进共享缓存：状态、诊断和结果里可能带请求参数、
+ * 上游错误细节，甚至图片 base64。调用方拿到的是「这一次」的真实状态，
+ * 缓存一次就可能把已删除的产物、别人的结果或过期的 409 发出去。
+ */
+export const AGENT_NO_STORE_CACHE_CONTROL = 'private, no-store, no-cache, max-age=0, must-revalidate';
+
 export function agentErrorResponse(error: AgentApiError, requestId: string): NextResponse<AgentErrorBody> {
     const headers: Record<string, string> = {
         'X-Request-Id': requestId,
-        'Cache-Control': 'private, no-store'
+        'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL
     };
     if (error.retryable && error.retryAfterSeconds) {
         headers['Retry-After'] = String(error.retryAfterSeconds);

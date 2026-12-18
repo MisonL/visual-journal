@@ -112,10 +112,38 @@ function readErrorMessage(body: unknown): string | undefined {
     return typeof rootMessage === 'string' && rootMessage.trim() ? rootMessage.trim() : undefined;
 }
 
+// 上游错误体由上游（可被用户配置）决定：不设上限时一个恶意的错误响应
+// 就能把整段响应读进内存并写进日志。
+export const MAX_UPSTREAM_ERROR_BODY_BYTES = 8 * 1024;
+
+async function readCappedResponseText(response: Response): Promise<string> {
+    const body = response.body;
+    if (!body) return '';
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+        while (total < MAX_UPSTREAM_ERROR_BODY_BYTES) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const remaining = MAX_UPSTREAM_ERROR_BODY_BYTES - total;
+            const piece = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+            chunks.push(piece);
+            total += piece.byteLength;
+            if (piece.byteLength < value.byteLength) break;
+        }
+    } finally {
+        // 读到上限后主动取消，剩下的响应体不再下载。
+        await reader.cancel().catch(() => undefined);
+    }
+    return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
+}
+
 async function readResponseError(response: Response): Promise<ImagesApiStreamError> {
     const { status } = response;
     const contentType = response.headers.get('content-type') || '';
-    const text = await response.text();
+    const text = await readCappedResponseText(response);
     let message = text.trim();
     if (contentType.includes('application/json') && text.trim()) {
         try {

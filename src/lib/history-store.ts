@@ -14,25 +14,111 @@ export interface HistoryStorageBackend {
      * 库里有、快照没有、且 knownIds 里也没有的，只能是别的标签页刚写的，
      * 必须保留；在 knownIds 里但快照没有的，是本页主动删掉的，要跟着删。
      */
-    mergeWithKnown?(entries: HistoryMetadata[], knownIds: ReadonlySet<string>): Promise<HistoryMetadata[]>;
+    mergeWithKnown?(
+        entries: HistoryMetadata[],
+        knownIds: ReadonlySet<string>,
+        tombstones?: HistoryTombstones
+    ): Promise<HistoryMetadata[]>;
 }
 
-/** 合并两份历史快照：以 local 为主，保留 stored 里 local 没见过的新条目。 */
+/**
+ * 跨标签页删除的墓碑。
+ *
+ * 只靠 knownIds 只能传播「本页删的」：另一个标签页删了条目 E，本页内存里
+ * 还留着 E；本页下一次保存时 merged 会以 local 为主，把 E 又写回去，
+ * 等于撤销了别人的删除。墓碑记下被删条目 id（和整库清空的时间点），
+ * 合并时把两侧都过一遍。
+ */
+export type HistoryTombstones = {
+    /** 已被删除的条目 id → 删除时间（毫秒）。 */
+    ids: Record<string, number>;
+    /** 整库清空的时间点：早于它的条目一律视为已删。 */
+    clearedAt?: number;
+};
+
+export const HISTORY_TOMBSTONE_STORAGE_KEY = 'openaiImageHistoryTombstones';
+const HISTORY_TOMBSTONE_MAX_IDS = 500;
+
+function tombstoneStorage(): Pick<Storage, 'getItem' | 'setItem'> | undefined {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined;
+    return window.localStorage;
+}
+
+export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTombstones {
+    if (!storage) return { ids: {} };
+    try {
+        const raw = storage.getItem(HISTORY_TOMBSTONE_STORAGE_KEY);
+        if (!raw) return { ids: {} };
+        const parsed = JSON.parse(raw) as { ids?: unknown; clearedAt?: unknown };
+        const ids: Record<string, number> = {};
+        if (parsed.ids && typeof parsed.ids === 'object' && !Array.isArray(parsed.ids)) {
+            for (const [id, at] of Object.entries(parsed.ids as Record<string, unknown>)) {
+                if (typeof at === 'number' && Number.isFinite(at)) ids[id] = at;
+            }
+        }
+        const clearedAt =
+            typeof parsed.clearedAt === 'number' && Number.isFinite(parsed.clearedAt) ? parsed.clearedAt : undefined;
+        return { ids, ...(clearedAt !== undefined ? { clearedAt } : {}) };
+    } catch {
+        return { ids: {} };
+    }
+}
+
+function writeHistoryTombstones(tombstones: HistoryTombstones, storage: Pick<Storage, 'setItem'>): void {
+    const entries = Object.entries(tombstones.ids);
+    if (entries.length > HISTORY_TOMBSTONE_MAX_IDS) {
+        // 只留最近的若干个，避免 localStorage 被墓碑撑满。
+        const kept = entries.sort((left, right) => right[1] - left[1]).slice(0, HISTORY_TOMBSTONE_MAX_IDS);
+        tombstones = { ...tombstones, ids: Object.fromEntries(kept) };
+    }
+    try {
+        storage.setItem(HISTORY_TOMBSTONE_STORAGE_KEY, JSON.stringify(tombstones));
+    } catch {
+        // 墓碑写不进去只影响跨标签页删除传播，不阻塞历史本身。
+    }
+}
+
+export function recordHistoryDeletedIds(ids: string[], now = Date.now(), storage = tombstoneStorage()): void {
+    if (!storage) return;
+    const valid = ids.filter((id) => typeof id === 'string' && id.length > 0);
+    if (valid.length === 0) return;
+    const tombstones = readHistoryTombstones(storage);
+    for (const id of valid) tombstones.ids[id] = now;
+    writeHistoryTombstones(tombstones, storage);
+}
+
+export function recordHistoryClearedAt(now = Date.now(), storage = tombstoneStorage()): void {
+    if (!storage) return;
+    writeHistoryTombstones({ ids: {}, clearedAt: now }, storage);
+}
+
+function isTombstoned(entry: HistoryMetadata, tombstones: HistoryTombstones | undefined): boolean {
+    if (!tombstones) return false;
+    const id = entry.id;
+    if (typeof id === 'string' && id && id in tombstones.ids) return true;
+    if (tombstones.clearedAt !== undefined && entry.timestamp <= tombstones.clearedAt) return true;
+    return false;
+}
+
+/** 合并两份历史快照：以 local 为主，保留 stored 里 local 没见过的新条目，丢掉墓碑里的条目。 */
 export function mergeHistorySnapshots(
     local: HistoryMetadata[],
     stored: HistoryMetadata[],
-    knownIds: ReadonlySet<string>
+    knownIds: ReadonlySet<string>,
+    tombstones?: HistoryTombstones
 ): HistoryMetadata[] {
-    const localIds = new Set(local.map((entry) => entry.id).filter((id): id is string => typeof id === 'string'));
-    const foreignAdditions = stored.filter((entry) => {
+    const liveLocal = tombstones ? local.filter((entry) => !isTombstoned(entry, tombstones)) : local;
+    const liveStored = tombstones ? stored.filter((entry) => !isTombstoned(entry, tombstones)) : stored;
+    const localIds = new Set(liveLocal.map((entry) => entry.id).filter((id): id is string => typeof id === 'string'));
+    const foreignAdditions = liveStored.filter((entry) => {
         const id = entry.id;
         if (typeof id !== 'string' || !id) return false;
         if (localIds.has(id)) return false;
         // 本页认识它却没再带上 → 是本页删的，不是别的标签页新加的。
         return !knownIds.has(id);
     });
-    if (foreignAdditions.length === 0) return local;
-    return sortNewestFirst(normalizeHistoryEntries([...local, ...foreignAdditions]));
+    if (foreignAdditions.length === 0) return liveLocal;
+    return sortNewestFirst(normalizeHistoryEntries([...liveLocal, ...foreignAdditions]));
 }
 
 /** 按时间倒序：最新的在最前面，界面和「最近生成」都依赖这个顺序。 */
@@ -97,10 +183,15 @@ export function createDexieHistoryBackend(
                 await table.clear();
                 if (entries.length > 0) await table.bulkPut(entries);
             }),
-        mergeWithKnown: (entries, knownIds) =>
+        mergeWithKnown: (entries, knownIds, tombstones) =>
             runInTransaction(async () => {
                 const stored = await table.toArray();
-                const merged = mergeHistorySnapshots(normalizeHistoryEntries(entries), stored, knownIds);
+                const merged = mergeHistorySnapshots(
+                    normalizeHistoryEntries(entries),
+                    stored,
+                    knownIds,
+                    tombstones ?? readHistoryTombstones()
+                );
                 await table.clear();
                 if (merged.length > 0) await table.bulkPut(merged);
                 return merged;

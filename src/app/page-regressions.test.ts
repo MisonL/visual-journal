@@ -606,6 +606,19 @@ describe('page state regressions', () => {
         assert.match(source, /!isLoading &&\s*!isOtherTabGenerating\(\)/);
     });
 
+    it('tracks generation activity per tab with renewal so one tab cannot clear another', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
+
+        // 两个标签页同时生成时，先结束的一方不能把另一方的标记清掉；
+        // 超过 10 分钟的批量任务也要按心跳续期，别让孤儿回收误删刚写入的图。
+        assert.match(source, /const GENERATION_ACTIVITY_TAB_ID = Math\.random/);
+        assert.match(source, /delete map\[GENERATION_ACTIVITY_TAB_ID\]/);
+        assert.match(source, /tabId !== GENERATION_ACTIVITY_TAB_ID && activeUntil > now/);
+        assert.match(source, /window\.setInterval\(\s*\(\) => markGenerationActivity\(true\)/);
+        assert.match(source, /recordHistoryDeletedIds/);
+        assert.match(source, /recordHistoryClearedAt/);
+    });
+
     it('keeps history in IndexedDB and only uses localStorage to migrate old data', async () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
@@ -620,8 +633,11 @@ describe('page state regressions', () => {
         // 旧数据还要能搬过来，搬完把 key 删掉，免得下次启动又被旧快照覆盖。
         assert.match(source, /migrateLegacyHistory\(backend, readLegacyLocalStorageHistory\(\)\)/);
         // 首屏不碰 IndexedDB：Dexie 必须按需加载，不能进首屏包。
-        assert.match(source, /async function getHistoryBackend\(\): Promise<HistoryStorageBackend>/);
-        assert.match(source, /historyBackendPromise = loadImageDb\(\)\.then\(\(db\) =>/);
+        // 加载器由 createLazyLoader 提供：失败不缓存，chunk 拉取失败后下次调用会重试，
+        // 不会把一次网络抖动变成「本地历史整场会话不可用」。
+        assert.match(source, /const getHistoryBackend = createLazyLoader<HistoryStorageBackend>\(\(\) =>/);
+        assert.match(source, /loadImageDb\(\)\.then\(\(db\) =>/);
+        assert.match(source, /import \{ createLazyLoader \} from '@\/lib\/lazy-loader';/);
         assert.match(source, /import \{ loadImageDb \} from '@\/lib\/db-lazy';/);
         assert.match(source, /window\.localStorage\.removeItem\('openaiImageHistory'\);/);
         // 预算放到 16MB 兜底，正常使用不会裁剪。

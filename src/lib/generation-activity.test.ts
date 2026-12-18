@@ -4,6 +4,7 @@ import {
     buildGenerationActivityItems,
     collectFailedBatchPrompts,
     countCompletedBatchResults,
+    partitionGenerationBatchResults,
     selectAnnouncedGenerationActivity,
     type GenerationActivityItem
 } from './generation-activity';
@@ -220,6 +221,41 @@ describe('advanceGenerationBatchProgress', () => {
         assert.deepEqual(first, { completed: 1, failed: 0, total: 2 });
         assert.deepEqual(second, { completed: 2, failed: 1, total: 2 });
         assert.deepEqual(third, { completed: 2, failed: 1, total: 2 });
+    });
+});
+
+describe('partitionGenerationBatchResults', () => {
+    it('separates cancelled jobs from real failures', () => {
+        // 取消后调度器不再领取任务，没发出去的 job 是「暂停」而不是「失败」。
+        const paused = Object.assign(new Error('批量生成已暂停，任务尚未开始。'), { name: 'BatchPausedError' });
+        const cancelled = new Error('已取消生成。');
+        const isCancellation = (error: Error) => error.name === 'BatchPausedError' || error.message === '已取消生成。';
+
+        const partitioned = partitionGenerationBatchResults(
+            [{ images: [] }, paused, new Error('upstream 500'), cancelled],
+            isCancellation
+        );
+
+        assert.equal(partitioned.successes.length, 1);
+        assert.deepEqual(
+            partitioned.failures.map((error) => error.message),
+            ['upstream 500']
+        );
+        assert.deepEqual(
+            partitioned.cancellations.map((error) => error.message),
+            ['批量生成已暂停，任务尚未开始。', '已取消生成。']
+        );
+    });
+
+    it('does not report cancelled prompts as failed prompts', () => {
+        const isCancellation = (error: Error) => error.name === 'BatchPausedError';
+        const paused = Object.assign(new Error('paused'), { name: 'BatchPausedError' });
+        const failedPrompts = collectFailedBatchPrompts(
+            ['窗边花束', '奶油色卧室', '海边下午'],
+            [{ images: [] }, paused, new Error('timeout')],
+            isCancellation
+        );
+        assert.deepEqual(failedPrompts, ['海边下午']);
     });
 });
 

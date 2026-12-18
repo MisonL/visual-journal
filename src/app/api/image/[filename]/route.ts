@@ -1,3 +1,5 @@
+import { resolveArtifactFilepathWithinOutputDir } from '@/lib/agent-file-utils';
+import { AgentApiError } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import { isValidImageFilename } from '@/lib/image-request-utils';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
@@ -34,9 +36,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const filepath = path.join(resolveImageOutputDir(), filename);
 
     try {
+        // 先 realpath 复核：同名文件被换成指向目录外的符号链接时，
+        // stat/createReadStream 都会跟随链接把目录外的文件读出来。
+        const realFilepath = await resolveArtifactFilepathWithinOutputDir(filepath);
         // 之前整份读进内存：一张 4K PNG 就是几十 MB，批量预览时成倍放大。
         // 改成流式回传，只占一个文件描述符。
-        const stat = await fs.stat(filepath);
+        const stat = await fs.stat(realFilepath);
 
         const contentType = lookup(filename) || 'application/octet-stream';
         const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
@@ -45,15 +50,16 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             return new NextResponse(null, { status: 304, headers: { ETag: etag } });
         }
 
-        const stream = Readable.toWeb(createReadStream(filepath)) as ReadableStream<Uint8Array>;
+        const stream = Readable.toWeb(createReadStream(realFilepath)) as ReadableStream<Uint8Array>;
         return new NextResponse(stream, {
             status: 200,
             headers: {
                 'Content-Type': contentType,
                 'Content-Length': stat.size.toString(),
                 ETag: etag,
-                // 文件名为一次性产物，内容永不改写；但受访问码保护，只能私有缓存。
-                'Cache-Control': 'private, max-age=31536000, immutable'
+                // 受访问码保护的内容只进私有缓存；文件名一次性、内容不改写，
+                // 但 24 小时后必须回源用 ETag 复核：换密码/撤销访问后不能让旧图长期留在缓存里。
+                'Cache-Control': 'private, max-age=86400, must-revalidate'
             }
         });
     } catch (error: unknown) {
@@ -63,7 +69,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             appLogger.debug(`图片不存在 ${filename}`);
             return NextResponse.json({ error: '图片不存在' }, { status: 404 });
         }
-        appLogger.error(`读取图片失败 ${filename}：`, error);
+        // 路径校验失败（含符号链接逃逸）是客户端可见的 404，不按服务端故障记。
+        if (error instanceof AgentApiError) {
+            return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+        }
+        appLogger.error(` ${filename}：`, error);
         return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
     }
 }

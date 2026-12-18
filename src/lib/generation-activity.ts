@@ -131,8 +131,47 @@ export function advanceGenerationBatchProgress(
     };
 }
 
-export function collectFailedBatchPrompts(prompts: string[], results: GenerationBatchResult[]): string[] {
-    return results.flatMap((result, index) => (result instanceof Error ? [prompts[index]] : []));
+export function collectFailedBatchPrompts(
+    prompts: string[],
+    results: GenerationBatchResult[],
+    isCancellation?: (error: Error) => boolean
+): string[] {
+    return results.flatMap((result, index) => {
+        if (!(result instanceof Error)) return [];
+        // 用户主动取消（含调度器在发请求前就暂停）不是失败：不能写进失败历史，
+        // 也不能出现在「这些提示词失败了」的红色提示里。
+        if (isCancellation?.(result)) return [];
+        return [prompts[index]];
+    });
+}
+
+/**
+ * 把批处理结果拆成成功 / 真失败 / 被取消三份。
+ *
+ * 取消发生在「预检阶段」或「worker 还没发出请求」时，结果全是
+ * BatchPausedError 或取消消息；以前它们被当成失败，取消后会凭空多一条
+ * 失败历史并弹红色报错，和「用户主动取消不算失败」的契约相反。
+ */
+export function partitionGenerationBatchResults(
+    results: GenerationBatchResult[],
+    isCancellation: (error: Error) => boolean
+): {
+    successes: Exclude<GenerationBatchResult, Error>[];
+    failures: Error[];
+    cancellations: Error[];
+} {
+    const successes: Exclude<GenerationBatchResult, Error>[] = [];
+    const failures: Error[] = [];
+    const cancellations: Error[] = [];
+    for (const result of results) {
+        if (!(result instanceof Error)) {
+            successes.push(result as Exclude<GenerationBatchResult, Error>);
+            continue;
+        }
+        if (isCancellation(result)) cancellations.push(result);
+        else failures.push(result);
+    }
+    return { successes, failures, cancellations };
 }
 
 export function countCompletedBatchResults(results: GenerationBatchResult[]): number {

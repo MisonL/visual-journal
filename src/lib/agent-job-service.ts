@@ -50,6 +50,10 @@ export function readAgentJobState(record: AgentRequestRecord, now = new Date()):
     const lockedUntil = record.lockedUntil;
     const leaseStillHeld = Boolean(lockedUntil) && new Date(lockedUntil as string).getTime() > now.getTime();
     const leaseProtected = leaseStillHeld && (record.status === 'running' || record.status === 'pending');
+    // orphaned 不是「已过期」：记录还在、同一个幂等键可以重新执行（见下面注释）。
+    // 必须在过期判定之前返回，否则超过 TTL 的 orphaned 会被报成 410，
+    // 客户端换新键重试就等于重复扣一次上游费用。
+    if (record.status === 'orphaned') return 'orphaned';
     if (isExpiredJobRecord(record, now) && !leaseProtected) {
         return 'expired';
     }
@@ -204,10 +208,24 @@ export function startAgentJobLeaseHeartbeat(
     }
     const intervalMs = Math.max(100, Math.min(MAX_JOB_LEASE_REFRESH_INTERVAL_MS, Math.floor(leaseMs / 2)));
     let leaseLost = false;
+    // 即使库侧续租一直抛错，也不能在本地假租约的保护下无限跑下去：另一个实例
+    // 会把记录标成 orphaned 并重试，同一份生成被上游计费两次。留一个宽限窗口
+    // （连续三个租约时长都没续上）避免一次数据库抖动就中止付费生成。
+    const startedAtMs = Date.now();
+    let lastRefreshOkMs = startedAtMs;
+    const leaseGiveUpAfterMs = leaseMs * 3;
     const timer = setInterval(() => {
+        if (leaseLost) return;
+        const nowMs = Date.now();
+        if (nowMs - lastRefreshOkMs >= leaseGiveUpAfterMs) {
+            leaseLost = true;
+            onLeaseLost?.();
+            return;
+        }
         void store
             .refreshRequestLease({ requestId, leaseMs, ...(ownerId ? { ownerId } : {}) })
             .then((refreshed) => {
+                if (refreshed) lastRefreshOkMs = Date.now();
                 // 记录已经不是 running/pending：说明这条 job 被别人接管或已终结。
                 // 继续跑只会重复调用上游、重复计费，所以立刻放弃。
                 if (refreshed || leaseLost) return;
@@ -216,6 +234,7 @@ export function startAgentJobLeaseHeartbeat(
             })
             .catch((error) => {
                 appLogger.error('刷新 Agent job lease 失败。', error);
+                // 失败不计入续租：到达本地截止时间就会放弃，不再信任本地租约。
             });
     }, intervalMs);
     timer.unref?.();

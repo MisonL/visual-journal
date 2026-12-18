@@ -34,6 +34,7 @@ import {
     buildGenerationActivityItems,
     collectFailedBatchPrompts,
     countCompletedBatchResults,
+    partitionGenerationBatchResults,
     selectAnnouncedGenerationActivity,
     type GenerationBatchProgress
 } from '@/lib/generation-activity';
@@ -85,6 +86,9 @@ import {
     createDexieHistoryBackend,
     loadStoredHistory,
     migrateLegacyHistory,
+    readHistoryTombstones,
+    recordHistoryClearedAt,
+    recordHistoryDeletedIds,
     saveStoredHistory,
     type HistoryStorageBackend
 } from '@/lib/history-store';
@@ -111,6 +115,7 @@ import {
     type PartialImagesCount
 } from '@/lib/image-upstream-profile';
 import type { ImageStreamMode, ImageStreamingStrategy } from '@/lib/image-upstream-strategy';
+import { createLazyLoader } from '@/lib/lazy-loader';
 import { resolveMobileCreationSheetGesture } from '@/lib/mobile-creation-sheet-gesture';
 import { resolveMobilePrimaryDisabledReason } from '@/lib/mobile-primary-action-state';
 import { DEFAULT_MODEL_OPTIONS, resolveModelDirectoryOptions } from '@/lib/model-directory-options';
@@ -279,20 +284,15 @@ function readLegacyLocalStorageHistory(): HistoryMetadata[] | null {
 }
 
 const HISTORY_SYNC_CHANNEL = 'visual-journal-history';
-let historyBackendPromise: Promise<HistoryStorageBackend> | null = null;
 
 /**
  * IndexedDB 后端按需创建：首屏不碰本地库，没必要把 Dexie 打进首屏包。
- * 首次真正读写历史时才加载（并复用同一个实例）。
+ * 首次真正读写历史时才加载（并复用同一个实例）；加载失败下次会重试，
+ * 不会把一次 chunk 拉取失败变成「本地历史永久不可用」。
  */
-async function getHistoryBackend(): Promise<HistoryStorageBackend> {
-    if (!historyBackendPromise) {
-        historyBackendPromise = loadImageDb().then((db) =>
-            createDexieHistoryBackend(db.history, (body) => db.transaction('rw', db.history, body))
-        );
-    }
-    return historyBackendPromise;
-}
+const getHistoryBackend = createLazyLoader<HistoryStorageBackend>(() =>
+    loadImageDb().then((db) => createDexieHistoryBackend(db.history, (body) => db.transaction('rw', db.history, body)))
+);
 
 /**
  * 写回历史时与库里当前内容合并：事务外读一次拿 knownIds，再在事务内重读，
@@ -308,7 +308,9 @@ async function saveMergedHistory(
         await saveStoredHistory(backend, entries);
         return { entries, merged: entries };
     }
-    const merged = await backend.mergeWithKnown(entries, knownIds);
+    // 墓碑记录别的标签页删掉的条目（以及整库清空时间点）：不然本页的旧快照
+    // 会把已删条目写回去，等于撤销了另一标签页的删除。
+    const merged = await backend.mergeWithKnown(entries, knownIds, readHistoryTombstones());
     return { entries, merged };
 }
 
@@ -378,14 +380,65 @@ const THUMBNAIL_JOB_CONCURRENCY = 4;
 
 const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';
 const GENERATION_ACTIVITY_TTL_MS = 10 * 60 * 1000;
+// 每个标签页一个随机 id：标记按标签页存，两个标签页同时生成时互不覆盖，
+// 也不会出现「先结束的一方把另一方的标记清掉」。
+const GENERATION_ACTIVITY_TAB_ID = Math.random().toString(36).slice(2, 10);
+let generationActivityRefreshTimer: number | null = null;
+
+function readGenerationActivityMap(): Record<string, number> {
+    const raw = localStorage.getItem(GENERATION_ACTIVITY_KEY);
+    if (!raw) return {};
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const map: Record<string, number> = {};
+            for (const [tabId, activeUntil] of Object.entries(parsed as Record<string, unknown>)) {
+                if (typeof activeUntil === 'number' && Number.isFinite(activeUntil)) map[tabId] = activeUntil;
+            }
+            return map;
+        }
+    } catch {
+        // 旧版本写的是单个数字：按「另一个标签页仍在生成」处理，等它自然过期。
+    }
+    const legacyActiveUntil = Number(raw);
+    return Number.isFinite(legacyActiveUntil) ? { legacy: legacyActiveUntil } : {};
+}
+
+function writeGenerationActivityMap(map: Record<string, number>): void {
+    const now = Date.now();
+    for (const [tabId, activeUntil] of Object.entries(map)) {
+        if (activeUntil <= now) delete map[tabId];
+    }
+    if (Object.keys(map).length === 0) {
+        localStorage.removeItem(GENERATION_ACTIVITY_KEY);
+        return;
+    }
+    localStorage.setItem(GENERATION_ACTIVITY_KEY, JSON.stringify(map));
+}
 
 function markGenerationActivity(active: boolean): void {
     try {
         if (active) {
-            localStorage.setItem(GENERATION_ACTIVITY_KEY, String(Date.now() + GENERATION_ACTIVITY_TTL_MS));
-        } else {
-            localStorage.removeItem(GENERATION_ACTIVITY_KEY);
+            const map = readGenerationActivityMap();
+            map[GENERATION_ACTIVITY_TAB_ID] = Date.now() + GENERATION_ACTIVITY_TTL_MS;
+            writeGenerationActivityMap(map);
+            // 10 分钟 TTL 对长批量不够：生成期间按 TTL/3 续期，避免中途标记过期、
+            // 另一个空闲标签页趁机把刚写入的图片当孤儿删掉。
+            if (generationActivityRefreshTimer === null) {
+                generationActivityRefreshTimer = window.setInterval(
+                    () => markGenerationActivity(true),
+                    Math.max(1000, Math.floor(GENERATION_ACTIVITY_TTL_MS / 3))
+                );
+            }
+            return;
         }
+        if (generationActivityRefreshTimer !== null) {
+            window.clearInterval(generationActivityRefreshTimer);
+            generationActivityRefreshTimer = null;
+        }
+        const map = readGenerationActivityMap();
+        delete map[GENERATION_ACTIVITY_TAB_ID];
+        writeGenerationActivityMap(map);
     } catch {
         // localStorage 不可用时放弃这个保护，不影响生成本身。
     }
@@ -393,10 +446,10 @@ function markGenerationActivity(active: boolean): void {
 
 function isOtherTabGenerating(): boolean {
     try {
-        const raw = localStorage.getItem(GENERATION_ACTIVITY_KEY);
-        if (!raw) return false;
-        const activeUntil = Number(raw);
-        return Number.isFinite(activeUntil) && activeUntil > Date.now();
+        const now = Date.now();
+        return Object.entries(readGenerationActivityMap()).some(
+            ([tabId, activeUntil]) => tabId !== GENERATION_ACTIVITY_TAB_ID && activeUntil > now
+        );
     } catch {
         return false;
     }
@@ -527,6 +580,8 @@ class ApiRequestError extends Error {
     readonly code?: string;
     readonly retryAfterSeconds?: number;
     readonly preserveDisplayedError: boolean;
+    /** 流式请求中途失败时已经收到的图片（可能为空）。 */
+    partialImages?: ApiImageResponseItem[];
 
     constructor(
         message: string,
@@ -564,6 +619,12 @@ function getLocalizedImageDimensionMismatchError(
 function readRetryAfterSeconds(value: unknown): number | undefined {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
     return value;
+}
+
+/** 用户主动取消（含调度器在发出请求前就暂停）不算失败。 */
+function isGenerationCancellation(error: unknown, t: ReturnType<typeof useI18n>['t']): boolean {
+    if (error instanceof BatchPausedError) return true;
+    return error instanceof ApiRequestError && error.message === t('error.generationCancelled');
 }
 
 function summarizeApiError(
@@ -2495,9 +2556,28 @@ export default function HomePage() {
                                       event.actual_dimensions
                                   )
                                 : getLocalizedImageRequestError(t, event.status);
-                        throw new ApiRequestError(message, event.status, {
+                        // 部分成功后失败：已收到的 completed 图片保留在状态里，
+                        // 不然已付费的前几张会跟着错误一起被丢掉。
+                        if (typeof event.partial_image_count === 'number' && event.partial_image_count > 0) {
+                            try {
+                                streamingState = applyStreamingClientEvent(streamingState, {
+                                    type: 'done',
+                                    images: event.images ?? [],
+                                    image_count: event.partial_image_count
+                                });
+                            } catch {
+                                // 数量校验失败时保留已收到的 completed，不覆盖。
+                            }
+                        }
+                        const failure = new ApiRequestError(message, event.status, {
                             code: classifyApiErrorCode(event.code, message)
                         });
+                        // 把已到手的图挂在错误上：调用方可以先把它们存进历史/图库，
+                        // 再显示失败提示，而不是让已付费的结果一起消失。
+                        if (streamingState.completedImages.length > 0) {
+                            failure.partialImages = [...streamingState.completedImages];
+                        }
+                        throw failure;
                     } else if (event.type === 'completed' || event.type === 'done') {
                         try {
                             streamingState = applyStreamingClientEvent(streamingState, event);
@@ -2895,33 +2975,45 @@ export default function HomePage() {
                     },
                     shouldPause: () => batchPauseRequestedRef.current
                 });
-                const errors = batchResults.filter((result): result is Error => result instanceof Error);
-                const successes = batchResults.filter(
-                    (
-                        result
-                    ): result is { images: ApiImageResponseItem[]; usage: unknown; actualCost?: ActualCostDetails } =>
-                        !(result instanceof Error)
+                const partitioned = partitionGenerationBatchResults(batchResults, (error) =>
+                    isGenerationCancellation(error, t)
                 );
-                if (errors.some(hasPreservedDisplayedAuthError)) {
+                const { successes, failures, cancellations } = partitioned;
+                if ([...failures, ...cancellations].some(hasPreservedDisplayedAuthError)) {
                     return;
                 }
-                const failedPromptBatch = collectFailedBatchPrompts(promptBatch, batchResults);
-                if (errors.some((batchError) => batchError instanceof BatchPausedError)) {
+                const failedPromptBatch = collectFailedBatchPrompts(promptBatch, batchResults, (error) =>
+                    isGenerationCancellation(error, t)
+                );
+                if (cancellations.length > 0) {
                     setBatchProgress((current) => ({
                         completed: countCompletedBatchResults(batchResults),
                         failed: failedPromptBatch.length,
                         total: current?.total ?? jobs.length
                     }));
                 }
+                if (successes.length === 0 && failures.length === 0 && cancellations.length > 0) {
+                    // 全是取消：和单请求取消一样只给中性提示，不写失败历史。
+                    setFailedBatchPrompts([]);
+                    setError(null);
+                    setGenerationFailureMessage(null);
+                    setLatestImageBatch(null);
+                    setStreamingPreviewImages(new Map());
+                    setCancelNotice(t('error.generationCancelled'));
+                    shouldKeepRetryArgs = false;
+                    return;
+                }
                 if (successes.length === 0) {
                     setFailedBatchPrompts(failedPromptBatch);
-                    throw errors[0] || new ApiRequestError(t('error.noImages'));
+                    throw failures[0] || cancellations[0] || new ApiRequestError(t('error.noImages'));
                 }
-                const images = successes.flatMap((result) => result.images);
-                const usage = mergeUsageValues(successes.map((result) => result.usage));
-                const actualCost = mergeActualCostValues(successes.map((result) => result.actualCost));
+                const images = successes.flatMap((result) => (result as { images: ApiImageResponseItem[] }).images);
+                const usage = mergeUsageValues(successes.map((result) => (result as { usage: unknown }).usage));
+                const actualCost = mergeActualCostValues(
+                    successes.map((result) => (result as { actualCost?: ActualCostDetails }).actualCost)
+                );
                 durationMs = Date.now() - startTime;
-                if (errors.length > 0) {
+                if (failures.length > 0) {
                     setFailedBatchPrompts(failedPromptBatch);
                 }
                 await commitCompletedImages(
@@ -2935,14 +3027,14 @@ export default function HomePage() {
                     historyPromptOverride
                 );
                 shouldKeepRetryArgs = false;
-                if (errors.length > 0) {
+                if (failures.length > 0) {
                     await refreshRuntimeCapabilities();
                     setError(
                         createErrorNotice(
                             buildBatchPartialFailureMessage({
-                                failed: errors.length,
+                                failed: failures.length,
                                 total: jobs.length,
-                                errors: errors.map((error) => summarizeApiError(error, t('error.unexpected'), t)),
+                                errors: failures.map((error) => summarizeApiError(error, t('error.unexpected'), t)),
                                 t,
                                 hasAlternativeChannel:
                                     runtimeCapabilities?.streamingBatch.healthyChannelCount === undefined
@@ -2953,6 +3045,9 @@ export default function HomePage() {
                     );
                 } else {
                     setFailedBatchPrompts([]);
+                }
+                if (cancellations.length > 0) {
+                    setCancelNotice(t('error.generationCancelled'));
                 }
                 return;
             }
@@ -2970,22 +3065,29 @@ export default function HomePage() {
                         });
                     }
                 });
-                const errors = batchResults.filter((result): result is Error => result instanceof Error);
-                const successes = batchResults.filter(
-                    (
-                        result
-                    ): result is { images: ApiImageResponseItem[]; usage: unknown; actualCost?: ActualCostDetails } =>
-                        !(result instanceof Error)
+                const { successes, failures, cancellations } = partitionGenerationBatchResults(batchResults, (error) =>
+                    isGenerationCancellation(error, t)
                 );
-                if (errors.some(hasPreservedDisplayedAuthError)) {
+                if ([...failures, ...cancellations].some(hasPreservedDisplayedAuthError)) {
+                    return;
+                }
+                if (successes.length === 0 && failures.length === 0 && cancellations.length > 0) {
+                    setError(null);
+                    setGenerationFailureMessage(null);
+                    setLatestImageBatch(null);
+                    setStreamingPreviewImages(new Map());
+                    setCancelNotice(t('error.generationCancelled'));
+                    shouldKeepRetryArgs = false;
                     return;
                 }
                 if (successes.length === 0) {
-                    throw errors[0] || new ApiRequestError(t('error.noImages'));
+                    throw failures[0] || cancellations[0] || new ApiRequestError(t('error.noImages'));
                 }
-                const images = successes.flatMap((result) => result.images);
-                const usage = mergeUsageValues(successes.map((result) => result.usage));
-                const actualCost = mergeActualCostValues(successes.map((result) => result.actualCost));
+                const images = successes.flatMap((result) => (result as { images: ApiImageResponseItem[] }).images);
+                const usage = mergeUsageValues(successes.map((result) => (result as { usage: unknown }).usage));
+                const actualCost = mergeActualCostValues(
+                    successes.map((result) => (result as { actualCost?: ActualCostDetails }).actualCost)
+                );
                 durationMs = Date.now() - startTime;
                 await commitCompletedImages(
                     images,
@@ -2997,14 +3099,14 @@ export default function HomePage() {
                     true
                 );
                 shouldKeepRetryArgs = false;
-                if (errors.length > 0) {
+                if (failures.length > 0) {
                     await refreshRuntimeCapabilities();
                     setError(
                         createErrorNotice(
                             buildBatchPartialFailureMessage({
-                                failed: errors.length,
+                                failed: failures.length,
                                 total: jobs.length,
-                                errors: errors.map((error) => summarizeApiError(error, t('error.unexpected'), t)),
+                                errors: failures.map((error) => summarizeApiError(error, t('error.unexpected'), t)),
                                 t,
                                 hasAlternativeChannel:
                                     runtimeCapabilities?.streamingBatch.healthyChannelCount === undefined
@@ -3013,6 +3115,9 @@ export default function HomePage() {
                             })
                         )
                     );
+                }
+                if (cancellations.length > 0) {
+                    setCancelNotice(t('error.generationCancelled'));
                 }
                 return;
             }
@@ -3048,6 +3153,26 @@ export default function HomePage() {
                 setStreamingPreviewImages(new Map());
                 return;
             }
+            // 流式中途失败时已经到手的图片要先物化、写进历史，再提示失败：
+            // 它们是已付费的结果，不能跟错误提示一起消失。
+            const partialImages = err instanceof ApiRequestError ? err.partialImages : undefined;
+            let keptPartialImages = false;
+            if (partialImages && partialImages.length > 0) {
+                try {
+                    await commitCompletedImages(
+                        partialImages,
+                        undefined,
+                        undefined,
+                        durationMs,
+                        effectiveFormData,
+                        requestMode,
+                        true
+                    );
+                    keptPartialImages = true;
+                } catch (partialError) {
+                    console.error('保存失败请求的已完成图片失败：', partialError);
+                }
+            }
             const errorSummary = summarizeApiError(err, t('error.unexpected'), t);
             // 只有一条健康渠道时，不再建议用户「切换渠道」——没有可切换的对象。
             const healthyChannels = runtimeCapabilities?.streamingBatch.healthyChannelCount;
@@ -3058,24 +3183,28 @@ export default function HomePage() {
             });
             setError(createErrorNotice(message));
             setGenerationFailureMessage(message);
-            setLatestImageBatch(null);
-            setHistory((prevHistory) => {
-                const { kept, droppedCount } = trimHistoryForStorageWithDrops(
-                    [
-                        buildFailedHistoryEntry({
-                            message,
-                            durationMs,
-                            formData: effectiveFormData,
-                            requestMode,
-                            storageMode: effectiveStorageModeClient
-                        }),
-                        ...prevHistory
-                    ],
-                    HISTORY_INDEXEDDB_MAX_BYTES
-                );
-                if (droppedCount > 0) setHistoryTrimNotice(droppedCount);
-                return kept;
-            });
+            if (!keptPartialImages) {
+                // 已经存下部分成功结果时不再多记一条失败历史：一次点击对应一条记录，
+                // 失败原因通过横幅提示。
+                setLatestImageBatch(null);
+                setHistory((prevHistory) => {
+                    const { kept, droppedCount } = trimHistoryForStorageWithDrops(
+                        [
+                            buildFailedHistoryEntry({
+                                message,
+                                durationMs,
+                                formData: effectiveFormData,
+                                requestMode,
+                                storageMode: effectiveStorageModeClient
+                            }),
+                            ...prevHistory
+                        ],
+                        HISTORY_INDEXEDDB_MAX_BYTES
+                    );
+                    if (droppedCount > 0) setHistoryTrimNotice(droppedCount);
+                    return kept;
+                });
+            }
             setStreamingPreviewImages(new Map());
             await refreshRuntimeCapabilities();
         } finally {
@@ -3952,6 +4081,8 @@ export default function HomePage() {
                     thumbnailUrlCacheRef.current.clear();
                 }
                 localStorage.removeItem('openaiImageHistory');
+                // 先记整库清空时间点：别的标签页拿着旧快照来写时会被墓碑挡住。
+                recordHistoryClearedAt();
                 await clearStoredHistory(await getHistoryBackend());
                 // 整库清空后没有「别的标签页新增」需要保留，knownIds 一起清掉。
                 historyKnownIdsRef.current = new Set();
@@ -4368,6 +4499,10 @@ export default function HomePage() {
                     );
                     const remainingImages = imagesInEntry.filter((image) => !unavailableFilenames.has(image.filename));
                     if (remainingImages.length !== imagesInEntry.length) {
+                        if (remainingImages.length === 0) {
+                            const deletedId = item.id;
+                            if (typeof deletedId === 'string' && deletedId) recordHistoryDeletedIds([deletedId]);
+                        }
                         setHistory((prevHistory) =>
                             remainingImages.length === 0
                                 ? prevHistory.filter((historyItem) => !isSameHistoryEntry(historyItem, item))
@@ -4399,6 +4534,7 @@ export default function HomePage() {
                     return;
                 }
 
+                if (typeof item.id === 'string' && item.id) recordHistoryDeletedIds([item.id]);
                 setHistory((prevHistory) =>
                     prevHistory.filter((historyItem) => !isSameHistoryEntry(historyItem, item))
                 );

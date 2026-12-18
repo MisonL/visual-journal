@@ -1,3 +1,5 @@
+import { resolveArtifactFilepathWithinOutputDir } from '@/lib/agent-file-utils';
+import { AgentApiError } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import { createConcurrencyGate } from '@/lib/concurrency-gate';
 import { isValidImageFilename } from '@/lib/image-request-utils';
@@ -43,7 +45,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const thumbnailPath = path.join(thumbnailDir, `${filename}.webp`);
 
     try {
-        const sourceStat = await fs.stat(sourcePath);
+        // realpath 复核后再读：同名文件被换成指向目录外的符号链接时，
+        // sharp 与 fs.stat 都会跟随链接读到目录外的内容。
+        const realSourcePath = await resolveArtifactFilepathWithinOutputDir(sourcePath);
+        const sourceStat = await fs.stat(realSourcePath);
         if (!sourceStat.isFile()) {
             return NextResponse.json({ error: '图片不存在' }, { status: 404 });
         }
@@ -67,7 +72,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                 // 先写临时文件再改名：并发请求之间不会读到写了一半的缩略图。
                 const tempPath = `${thumbnailPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
                 try {
-                    await sharp(sourcePath)
+                    await sharp(realSourcePath)
                         .resize({
                             width: THUMBNAIL_MAX_EDGE,
                             height: THUMBNAIL_MAX_EDGE,
@@ -91,7 +96,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                 'Content-Type': 'image/webp',
                 'Content-Length': thumbnail.length.toString(),
                 ETag: etag,
-                'Cache-Control': 'private, max-age=31536000, immutable'
+                'Cache-Control': 'private, max-age=86400, must-revalidate'
             }
         });
     } catch (error: unknown) {
@@ -100,7 +105,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             appLogger.debug(`缩略图源文件不存在 ${filename}`);
             return NextResponse.json({ error: '图片不存在' }, { status: 404 });
         }
-        appLogger.error(`生成缩略图失败 ${filename}：`, error);
+        // 路径校验失败（含符号链接逃逸）是客户端可见的 404，不按服务端故障记。
+        if (error instanceof AgentApiError) {
+            return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+        }
+        appLogger.error(` ${filename}：`, error);
         return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
     }
 }

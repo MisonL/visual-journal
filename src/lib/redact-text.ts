@@ -1,0 +1,36 @@
+/**
+ * 上游错误原文可能带出密钥或本机绝对路径：所有会进入日志、错误响应的
+ * 文本都要先过这一层。保持零依赖，方便 app-logger 也在写入点调用。
+ */
+/**
+ * 上游错误原样回传对排查有用，但不能带出本机细节：
+ * 文件系统错误会附上绝对路径，个别上游会把 key 回显在消息里。
+ * 只抹掉这些，不改写其它措辞——用户仍要看到上游到底说了什么。
+ */
+export function redactErrorText(text: string): string {
+    let redacted = text
+        .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***')
+        // 非 OpenAI 形状的密钥同样会出现在上游回显里：Google AIza、Groq gsk_、
+        // xAI xai-、HF hf_、GitHub ghp_/gho_、AWS AKIA/ASIA、Stripe rk_/pk_。
+        .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, 'AIza***')
+        .replace(/\bgsk_[0-9A-Za-z]{20,}/g, 'gsk_***')
+        .replace(/\bxai-[0-9A-Za-z]{20,}/g, 'xai-***')
+        .replace(/\bhf_[0-9A-Za-z]{20,}/g, 'hf_***')
+        .replace(/\bgh[pousr]_[0-9A-Za-z]{20,}/g, 'gh***_***')
+        .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, 'AKIA***')
+        .replace(/\b[rsp]k_(?:live|test)_[0-9A-Za-z]{10,}/g, 'pk_***')
+        .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1***');
+
+    // `ENOENT: no such file or directory, open '/app/generated-images/x.png'`
+    // 这类系统错误把路径放在最后一段引号里，替换掉即可保住可读性。
+    redacted = redacted.replace(
+        /\b(E[A-Z]{2,}:[^'"]*?,\s*(?:open|stat|lstat|mkdir|rmdir|unlink|access|read|readFile|write|writeFile|scandir|readdir|copyfile|rename)\s*)'[^']+'/g,
+        "$1'<path>'"
+    );
+    // 没有 errno 前缀的裸绝对路径（日志、上游回显、异常 message）也要收掉：
+    // 用户主目录和仓库位置不属于排查必需信息。
+    redacted = redacted
+        .replace(/(^|[\s'"`(])\/(?:Users|home)\/[^\s'"`)]+/g, '$1<path>')
+        .replace(/(^|[\s'"`(])\/(?:Volumes|private|opt|srv|var|app)\/(?![\s'")])[^\s'"`)]*/g, '$1<path>');
+    return redacted;
+}

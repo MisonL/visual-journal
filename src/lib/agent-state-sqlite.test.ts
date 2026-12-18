@@ -221,6 +221,92 @@ describe('SqliteAgentStateStore', () => {
         assert.deepEqual(await store.getArtifact('artifact-1'), artifact);
     });
 
+    it('keeps a long-running job readable after it completes past the original ttl', async () => {
+        // TTL 是「结果能回放多久」而不是「从创建起算多久」：跑得比 TTL 还久的任务
+        // 完成时 expires_at 已经在过去，旧实现会让状态接口返回 410、清理扫描随后
+        // 把已付费的结果和产物文件一起删掉。
+        const startedAt = new Date(Date.now() - 10 * 60 * 1000);
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-sqlite-long-job',
+            requestHash: hashAgentPayload({ prompt: 'long job' }),
+            mode: 'generate',
+            requestJson: { prompt: 'long job' },
+            leaseMs: 60 * 1000,
+            ttlSeconds: 60,
+            now: startedAt
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+
+        const completedAt = new Date(startedAt.getTime() + 9 * 60 * 1000);
+        await store.completeRequest({
+            requestId: begin.record.requestId,
+            response: {
+                ok: true,
+                request_id: begin.record.requestId,
+                mode: 'generate',
+                images: [],
+                cached: false
+            } as unknown as AgentImageResponse,
+            artifacts: [],
+            ownerId: begin.record.leaseOwner,
+            now: completedAt
+        });
+
+        const record = await store.getRequest(begin.record.requestId);
+        assert.ok(record);
+        assert.equal(record.status, 'succeeded');
+        assert.ok(
+            Date.parse(record.expiresAt) > completedAt.getTime() + 50 * 1000,
+            `expires_at 应从完成时刻重新起算，实际 ${record.expiresAt}`
+        );
+    });
+
+    it('does not let a late owner write artifacts into a recovered orphaned request', async () => {
+        // 租约超时被回收成 orphaned 之后，旧执行（lease_owner 仍是它）不能继续写产物：
+        // 否则之后同键重跑的回收响应会把新旧两批产物都当成同一次结果返回。
+        const requestJson = { prompt: 'late owner' };
+        const leaseMs = 1000;
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-sqlite-late-owner',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs,
+            ttlSeconds: 600,
+            now: new Date(Date.now() - 5000)
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const ownerId = begin.record.leaseOwner!;
+
+        assert.equal(await store.recoverExpiredRequests(), 1);
+        const recovered = await store.getRequest(begin.record.requestId);
+        assert.equal(recovered?.status, 'orphaned');
+        assert.equal(recovered?.leaseOwner, undefined);
+
+        await store.saveArtifacts(
+            [
+                {
+                    id: 'late-artifact',
+                    requestId: begin.record.requestId,
+                    filename: 'late.png',
+                    filepath: '/tmp/late.png',
+                    contentUrl: '/api/agent/artifacts/late-artifact/content',
+                    metadataUrl: '/api/agent/artifacts/late-artifact',
+                    outputFormat: 'png',
+                    mimeType: 'image/png',
+                    sizeBytes: 1,
+                    width: null,
+                    height: null,
+                    model: 'gpt-image-2',
+                    promptHash: 'late-hash',
+                    createdAt: new Date().toISOString()
+                }
+            ],
+            ownerId
+        );
+        assert.deepEqual(await store.listArtifactsForRequest(begin.record.requestId), []);
+    });
+
     it('rejects the same idempotency key with a different request hash', async () => {
         const result = await store.beginRequest({
             idempotencyKey: 'idem-1',

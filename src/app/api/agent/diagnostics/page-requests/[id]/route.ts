@@ -5,7 +5,12 @@ import {
 import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { buildPageRequestDiagnostics } from '@/lib/agent-request-diagnostics';
 import { createRequestId } from '@/lib/agent-state-store';
-import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import {
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError,
+    AGENT_NO_STORE_CACHE_CONTROL
+} from '@/lib/api-error-response';
 import { readAppLogEntries } from '@/lib/app-logger';
 import { FeedbackValidationError, normalizeFeedbackTargetId } from '@/lib/feedback-store';
 import { NextRequest, NextResponse } from 'next/server';
@@ -35,7 +40,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
                 diagnostics_retention: diagnosticsRetention,
                 ...(diagnosticsNote ? { diagnostics_note: diagnosticsNote } : {})
             },
-            { headers: { 'X-Request-Id': requestId } }
+            { headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL } }
         );
     } catch (error) {
         if (error instanceof FeedbackValidationError) {

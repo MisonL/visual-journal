@@ -4,13 +4,7 @@
  * 首屏 JS 里就不会带上 Dexie（约 30KB gzip）。
  */
 import type { ImageDB } from './db';
+import { createLazyLoader } from './lazy-loader';
 
-let dbPromise: Promise<ImageDB> | null = null;
-
-/** 加载（并在后续复用）IndexedDB 实例。 */
-export async function loadImageDb(): Promise<ImageDB> {
-    if (!dbPromise) {
-        dbPromise = import('./db').then((module) => module.db);
-    }
-    return dbPromise;
-}
+/** 加载（并在后续复用）IndexedDB 实例；chunk 加载失败后下次调用会重试。 */
+export const loadImageDb = createLazyLoader<ImageDB>(() => import('./db').then((module) => module.db));

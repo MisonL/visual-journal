@@ -137,7 +137,10 @@ export async function readImageShare(token: string): Promise<ImageShareRecord | 
 export async function readImageShareContent(record: ImageShareRecord): Promise<ImageShareContent> {
     // 路径由校验函数算出，静态分析看不到范围；不抑制追踪会把整个仓库（含图片目录）
     // 打进服务端产物，镜像和 standalone 都会白白胖一圈。
-    const buffer = await fs.readFile(/* turbopackIgnore: true */ assertShareContentPathAllowed(record.contentFilename));
+    // realpath 复核：分享目录里的同名文件被换成指向目录外的符号链接时，
+    // readFile 会跟随链接读到目标文件。
+    const allowed = await resolveRealShareContentPath(record.contentFilename);
+    const buffer = await fs.readFile(/* turbopackIgnore: true */ allowed);
     return { buffer, mimeType: record.mimeType };
 }
 
@@ -149,6 +152,19 @@ export async function readImageShareContent(record: ImageShareRecord): Promise<I
  */
 export function resolveImageShareContentPath(record: ImageShareRecord): string {
     return assertShareContentPathAllowed(record.contentFilename);
+}
+
+/** 字符串级校验 + realpath 复核；流式回传的调用方拿真实路径去 stat / 建流。 */
+export async function resolveRealShareContentPath(contentFilename: string): Promise<string> {
+    const allowed = assertShareContentPathAllowed(contentFilename);
+    const realDir = await fs.realpath(shareDir()).catch(() => undefined);
+    const realFile = await fs.realpath(allowed).catch(() => undefined);
+    if (!realFile) throw new Error('分享内容已不可用。');
+    if (realDir && (realFile === realDir || realFile.startsWith(`${realDir}${path.sep}`))) {
+        return realFile;
+    }
+    // 无法验证真实目录时拒绝读取，不能退回字符串校验放行。
+    throw new Error('分享内容文件路径位于分享目录之外。');
 }
 
 export async function purgeExpiredImageShares(now = new Date()): Promise<number> {

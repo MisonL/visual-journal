@@ -374,6 +374,37 @@ describe('applyStreamingClientEvent', () => {
         ]);
     });
 
+    it('keeps the completed tail when done metadata is shorter and validates image_count', () => {
+        // 代理/截断/版本错配会让 done 的元数据比已收到的 completed 短：
+        // 已付费的尾项不能被 map 掉，数量不一致要直接报错而不是当成功。
+        const stateWithTwo = {
+            completedImages: [
+                { filename: 'a.png', b64_json: 'AAA', output_format: 'png' },
+                { filename: 'b.png', b64_json: 'BBB', output_format: 'png' }
+            ]
+        };
+        const merged = applyStreamingClientEvent(stateWithTwo, {
+            type: 'done',
+            images: [{ filename: 'a.png', output_format: 'png' } as never],
+            image_count: 2
+        });
+        assert.deepEqual(
+            merged.completedImages.map((image) => image.filename),
+            ['a.png', 'b.png']
+        );
+        assert.equal(merged.completedImages[1].b64_json, 'BBB');
+
+        assert.throws(
+            () =>
+                applyStreamingClientEvent(stateWithTwo, {
+                    type: 'done',
+                    images: [{ filename: 'a.png', output_format: 'png' } as never],
+                    image_count: 1
+                }),
+            /image_count 不一致/
+        );
+    });
+
     it('accepts camelCase aliases from streaming events', () => {
         const withCompleted = applyStreamingClientEvent(
             { completedImages: [] },

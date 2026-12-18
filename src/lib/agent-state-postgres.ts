@@ -140,17 +140,19 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 const artifacts = await this.listArtifactsForRequestInTransaction(client, record.requestId);
                 if (artifacts.length > 0) {
                     await client.query(
-                        "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3",
+                        "UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, lease_owner = NULL, updated_at = $2, expires_at = GREATEST(expires_at, $2::timestamptz + (expires_at - created_at)) WHERE request_id = $3",
                         [buildRecoveredResponse(record, artifacts), nowIso, record.requestId]
                     );
                 } else if (record.errorJson) {
                     await client.query(
-                        "UPDATE agent_requests SET status = 'failed', locked_until = NULL, updated_at = $1 WHERE request_id = $2",
+                        "UPDATE agent_requests SET status = 'failed', locked_until = NULL, lease_owner = NULL, updated_at = $1, expires_at = GREATEST(expires_at, $1::timestamptz + (expires_at - created_at)) WHERE request_id = $2",
                         [nowIso, record.requestId]
                     );
                 } else {
+                    // orphaned 要能靠同一个幂等键重跑：清掉旧执行的租约归属，
+                    // 旧执行回来时既写不进产物也不会覆盖新状态。
                     await client.query(
-                        "UPDATE agent_requests SET status = 'orphaned', locked_until = NULL, updated_at = $1 WHERE request_id = $2",
+                        "UPDATE agent_requests SET status = 'orphaned', locked_until = NULL, lease_owner = NULL, updated_at = $1 WHERE request_id = $2",
                         [nowIso, record.requestId]
                     );
                 }
@@ -199,7 +201,6 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                     (filepath): filepath is string =>
                         typeof filepath === 'string' && isArtifactFilepathAllowed(filepath)
                 );
-            movedFiles = await moveArtifactFilesForDeletion([...new Set(artifactFilepaths)]);
             if (requestIds.length > 0) {
                 if (artifactIds.length > 0) {
                     await client.query(
@@ -221,6 +222,10 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             ]);
             await client.query('COMMIT');
             transactionStarted = false;
+            // 提交之后才动文件：提交前搬走的话，进程崩溃或事务回滚会留下
+            // 「记录还在、文件已经没了」的产物，接口从此 404 且无法恢复。
+            // 与 SQLite 实现的顺序保持一致。
+            movedFiles = await moveArtifactFilesForDeletion([...new Set(artifactFilepaths)]);
             await discardArtifactFiles(movedFiles);
             return requestIds.length;
         } catch (error) {
@@ -275,8 +280,13 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
             const params: unknown[] = [input.response, nowIso, input.requestId];
             if (input.ownerId) params.push(input.ownerId);
+            // 跑赢 TTL 的长任务：完成时把回放窗口从完成时刻重新起算，否则结果
+            // 一边被报 410 一边被清理扫描连文件一起删掉。窗口长度取记录自己的
+            // expires_at - created_at，不用额外查一次。
             const result = await client.query(
-                `UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2 WHERE request_id = $3 AND status IN ('running', 'pending', 'succeeded')${ownerCondition}`,
+                `UPDATE agent_requests SET status = 'succeeded', response_json = $1, error_json = NULL, locked_until = NULL, updated_at = $2,
+                        expires_at = GREATEST(expires_at, $2::timestamptz + (expires_at - created_at))
+                  WHERE request_id = $3 AND status IN ('running', 'pending', 'succeeded')${ownerCondition}`,
                 params
             );
             // 租约已经不在自己手里：结果属于别人，产物也不该落库。
@@ -302,20 +312,27 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 // 被新租约接管的话，旧执行的产物会混进别人的请求。
                 const requestIds = [...new Set(artifacts.map((artifact) => artifact.requestId))];
                 const locked = await client.query(
-                    `SELECT request_id, lease_owner FROM agent_requests
+                    `SELECT request_id, lease_owner, status FROM agent_requests
                      WHERE request_id = ANY($1::text[])
                      FOR UPDATE`,
                     [requestIds]
                 );
-                const ownerByRequest = new Map(
-                    (locked.rows as Array<{ request_id: string; lease_owner: string | null }>).map((row) => [
-                        row.request_id,
-                        row.lease_owner
-                    ])
+                const byRequest = new Map(
+                    (locked.rows as Array<{ request_id: string; lease_owner: string | null; status: string }>).map(
+                        (row) => [row.request_id, row]
+                    )
                 );
                 for (const artifact of artifacts) {
-                    const owner = ownerByRequest.get(artifact.requestId);
-                    if (owner && owner !== ownerId) {
+                    const row = byRequest.get(artifact.requestId);
+                    if (!row) continue;
+                    // 状态也必须仍在执行中：租约超时被回收成 orphaned 之后 lease_owner
+                    // 可能仍是旧执行，只看 owner 会让迟到的旧执行继续写产物，
+                    // 之后回收会把两批产物当成同一次结果返回。
+                    if (row.status !== 'running' && row.status !== 'pending') {
+                        await client.query('ROLLBACK');
+                        return;
+                    }
+                    if (row.lease_owner && row.lease_owner !== ownerId) {
                         await client.query('ROLLBACK');
                         return;
                     }
@@ -336,8 +353,11 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         const succeededCondition = input.releaseSucceededResult ? '' : " AND status <> 'succeeded'";
         const params: unknown[] = [input.error, isoDate(input.now ?? new Date()), input.requestId];
         if (input.ownerId) params.push(input.ownerId);
+        // 失败结果同样要能回放：跑赢 TTL 的任务落地时窗口从失败时刻重新起算。
         await this.pool.query(
-            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2 WHERE request_id = $3${succeededCondition}${ownerCondition}`,
+            `UPDATE agent_requests SET status = 'failed', response_json = NULL, error_json = $1, locked_until = NULL, updated_at = $2,
+                    expires_at = GREATEST(expires_at, $2::timestamptz + (expires_at - created_at))
+              WHERE request_id = $3${succeededCondition}${ownerCondition}`,
             params
         );
     }

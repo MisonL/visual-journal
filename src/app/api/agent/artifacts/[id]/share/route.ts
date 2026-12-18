@@ -3,7 +3,12 @@ import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { readArtifactFileWithinOutputDir } from '@/lib/agent-file-utils';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
-import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import {
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError,
+    AGENT_NO_STORE_CACHE_CONTROL
+} from '@/lib/api-error-response';
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
 import { createImageShare } from '@/lib/share-store';
@@ -232,7 +237,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                 expires_at: share.expiresAt ?? null,
                 access_code_required: share.accessCodeRequired
             },
-            { status: 201, headers: { 'X-Request-Id': requestId } }
+            { status: 201, headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL } }
         );
     } catch (error) {
         return agentErrorResponse(normalizeAgentError(error), requestId);

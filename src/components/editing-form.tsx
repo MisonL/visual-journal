@@ -843,35 +843,19 @@ export function EditingForm({
                 return;
             }
 
-            // 先按选择顺序占位，再在各自的位置写入读好的预览：以前是等所有
-            // FileReader 完成后按完成顺序 append，后选的一批先读完时预览
-            // 顺序会和 imageFiles 不一致，删除按钮删错图、首图也会对不上。
+            // 预览 URL 同步生成、按选择顺序落位：FileReader 是异步的，回填时
+            // 如果用户已经删图或整批换成另一张（历史「发送到编辑」），
+            // 「选择时算好的下标」会写到别的槽位或被直接丢弃，预览就永久空白
+            // 或张冠李戴。blob URL 当场就有，不需要回填，也没有竞态。
             const startIndex = imageFiles.length;
+            const previewUrls = newFiles.map((file) => URL.createObjectURL(file));
             setImageFiles((prevFiles) => [...prevFiles, ...newFiles]);
             setSourceImagePreviewUrls((prevUrls) => {
                 const next = [...prevUrls];
-                for (let index = 0; index < newFiles.length; index += 1) {
-                    next[startIndex + index] = '';
+                for (let index = 0; index < previewUrls.length; index += 1) {
+                    next[startIndex + index] = previewUrls[index];
                 }
                 return next;
-            });
-
-            newFiles.forEach((file, index) => {
-                const slot = startIndex + index;
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                    const url = typeof reader.result === 'string' ? reader.result : '';
-                    setSourceImagePreviewUrls((prevUrls) => {
-                        if (slot >= prevUrls.length) return prevUrls;
-                        const next = [...prevUrls];
-                        next[slot] = url;
-                        return next;
-                    });
-                };
-                reader.onerror = () => {
-                    console.error('读取新图片文件失败：', file.name);
-                };
-                reader.readAsDataURL(file);
             });
 
             event.target.value = '';
@@ -1135,10 +1119,32 @@ export function EditingForm({
                                 })}
                             </p>
                         )}
-                        {hasSourcePreviews && (
+                        {hasSourceImages && (
                             <div className='flex space-x-2 overflow-x-auto pt-1.5'>
-                                {sourceImagePreviewUrls.map((url, index) =>
-                                    url.length === 0 ? null : (
+                                {imageFiles.map((file, index) => {
+                                    // 按文件列表渲染而不是按预览数组：某张图没有预览时
+                                    // 也要留出可删除的槽位，否则用户无法移除这张图，
+                                    // 界面会一直停在「正在准备预览」。
+                                    const url = sourceImagePreviewUrls[index] || '';
+                                    if (url.length === 0) {
+                                        return (
+                                            <div
+                                                key={`pending-${index}-${file.size}`}
+                                                className='group border-border bg-muted/40 text-muted-foreground relative flex h-24 w-24 shrink-0 items-center justify-center rounded-sm border p-1 text-[11px]'>
+                                                {t('edit.referencePreparing')}
+                                                <Button
+                                                    type='button'
+                                                    variant='secondary'
+                                                    size='icon'
+                                                    className='border-background/80 absolute top-1.5 right-1.5 min-h-9 min-w-9 rounded-full border bg-slate-800/80 p-0 text-white opacity-100 shadow-sm transition-opacity hover:bg-slate-900 hover:text-white sm:min-h-7 sm:min-w-7 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100'
+                                                    onClick={() => handleRemoveImage(index)}
+                                                    aria-label={t('edit.removeImage', { index: index + 1 })}>
+                                                    <X className='h-3 w-3' />
+                                                </Button>
+                                            </div>
+                                        );
+                                    }
+                                    return (
                                         <div
                                             key={`${index}-${url.slice(0, 32)}`}
                                             className='group border-border bg-card relative shrink-0 rounded-sm border p-1 shadow-[0_6px_14px_rgb(15,23,42,0.1)]'>
@@ -1160,8 +1166,8 @@ export function EditingForm({
                                                 <X className='h-3 w-3' />
                                             </Button>
                                         </div>
-                                    )
-                                )}
+                                    );
+                                })}
                             </div>
                         )}
                     </div>

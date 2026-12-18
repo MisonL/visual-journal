@@ -19,7 +19,7 @@ import {
 import { isAgentRequestAborted } from '@/lib/agent-request-abort';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
-import { agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import { agentErrorResponse, normalizeAgentError, AGENT_NO_STORE_CACHE_CONTROL } from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
@@ -81,7 +81,10 @@ export async function POST(request: NextRequest) {
             await store.failRequest({ requestId, error: errorBody, ownerId });
             throw normalizeAgentError(error);
         });
-        const headers: Record<string, string> = { 'X-Request-Id': requestId };
+        const headers: Record<string, string> = {
+            'X-Request-Id': requestId,
+            'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL
+        };
         try {
             await saveAgentExecutionArtifacts(store, execution, ownerId);
         } catch (error) {

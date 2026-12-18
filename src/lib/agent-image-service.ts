@@ -13,7 +13,7 @@ import {
     selectAgentChannelCredential,
     type AgentChannelRequestModePlan
 } from './agent-channel-request-mode';
-import { assertArtifactFilepathAllowed, deleteArtifactFileIfAllowed } from './agent-file-utils';
+import { deleteArtifactFileIfAllowed, readArtifactFileWithinOutputDir } from './agent-file-utils';
 import {
     artifactRecordToResponseItem,
     computeRetryAfterSeconds,
@@ -115,7 +115,6 @@ import { getServerChannelState } from './server-channel-router';
 import { readBooleanEnv } from './server-runtime';
 import type { StreamingAvailabilityKey } from './streaming-availability';
 import crypto from 'crypto';
-import fs from 'fs/promises';
 import { NextResponse } from 'next/server';
 import OpenAI from 'openai';
 
@@ -1544,7 +1543,6 @@ export async function hydrateAgentReplayResponse(
     const artifacts = await store.listArtifactsForRequest(record.requestId);
     const encodedById = new Map<string, string>();
     for (const artifact of artifacts) {
-        assertArtifactFilepathAllowed(artifact.filepath);
         encodedById.set(artifact.id, await readArtifactBase64(artifact.filepath));
     }
     return {
@@ -1977,6 +1975,7 @@ function readAgentResponseModeFromRequestJson(requestJson: unknown): AgentRespon
 }
 
 async function readArtifactBase64(filepath: string): Promise<string> {
-    const buffer = await fs.readFile(filepath);
+    // 与产物内容/分享路由同一套校验：realpath 复核挡住目录内符号链接逃逸。
+    const buffer = await readArtifactFileWithinOutputDir(filepath);
     return buffer.toString('base64');
 }

@@ -20,7 +20,8 @@ import {
     type BeginAgentRequestResult,
     type CompleteAgentRequestInput,
     type FailAgentRequestInput,
-    type ReleaseAgentRequestInput
+    type ReleaseAgentRequestInput,
+    terminalExpiryIso
 } from './agent-state-store';
 import type {
     FeedbackDeleteOptions,
@@ -55,6 +56,9 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         );
         for (const record of expired) {
             const artifacts = this.listArtifactsForRequestSync(record.requestId);
+            // 回收出的终态要从当前时刻重新计算回放窗口（跑赢 TTL 的任务否则一落地
+            // 就按过期处理）；同时清掉旧执行的租约归属，避免它回来继续写产物。
+            const expiry = terminalExpiryIso({ now, createdAt: record.createdAt, expiresAt: record.expiresAt });
             if (artifacts.length > 0) {
                 this.replaceRequest(record.idempotencyKey, {
                     ...record,
@@ -62,20 +66,25 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
                     responseJson: buildRecoveredResponse(record, artifacts),
                     errorJson: undefined,
                     lockedUntil: undefined,
-                    updatedAt: nowIso
+                    leaseOwner: undefined,
+                    updatedAt: nowIso,
+                    expiresAt: expiry
                 });
             } else if (record.errorJson) {
                 this.replaceRequest(record.idempotencyKey, {
                     ...record,
                     status: 'failed',
                     lockedUntil: undefined,
-                    updatedAt: nowIso
+                    leaseOwner: undefined,
+                    updatedAt: nowIso,
+                    expiresAt: expiry
                 });
             } else {
                 this.replaceRequest(record.idempotencyKey, {
                     ...record,
                     status: 'orphaned',
                     lockedUntil: undefined,
+                    leaseOwner: undefined,
                     updatedAt: nowIso
                 });
             }
@@ -225,6 +234,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
                 const record = [...this.requestsByIdempotencyKey.values()].find(
                     (candidate) => candidate.requestId === artifact.requestId
                 );
+                // 调用方已经出局或记录已被回收成终态时，不再往里写产物。
+                if (record && record.status !== 'running' && record.status !== 'pending') return;
                 if (record && record.leaseOwner && record.leaseOwner !== ownerId) return;
             }
         }
@@ -232,7 +243,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
     }
 
     async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
-        const nowIso = isoDate(input.now ?? new Date());
+        const now = input.now ?? new Date();
+        const nowIso = isoDate(now);
         const current = await this.getRequest(input.requestId);
         if (!current || !ownsRequestLease(current, input.ownerId)) return;
         // 终态吸收：failed/orphaned 不能被完成路径改写成 succeeded（与 failRequest 对称）。
@@ -244,12 +256,15 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
             responseJson: input.response,
             errorJson: undefined,
             lockedUntil: undefined,
-            updatedAt: nowIso
+            updatedAt: nowIso,
+            // 跑赢 TTL 的长任务：完成时把回放窗口从完成时刻重新起算。
+            expiresAt: terminalExpiryIso({ now, createdAt: record.createdAt, expiresAt: record.expiresAt })
         }));
     }
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {
-        const nowIso = isoDate(input.now ?? new Date());
+        const now = input.now ?? new Date();
+        const nowIso = isoDate(now);
         const current = await this.getRequest(input.requestId);
         if (!current || !ownsRequestLease(current, input.ownerId)) return;
         // 与 SQL 后端一致：默认不许把已经成功的结果改写成失败。
@@ -260,7 +275,8 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
             responseJson: undefined,
             errorJson: input.error,
             lockedUntil: undefined,
-            updatedAt: nowIso
+            updatedAt: nowIso,
+            expiresAt: terminalExpiryIso({ now, createdAt: record.createdAt, expiresAt: record.expiresAt })
         }));
     }
 

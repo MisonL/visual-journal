@@ -405,4 +405,23 @@ describe('appLogger', { concurrency: false }, () => {
         assert.deepEqual(received, ['visible info']);
         assert.equal(errors.length, 1);
     });
+
+    it('redacts secrets and local paths in messages and contexts at write time', () => {
+        // 日志会持久化并经 /api/logs 下发：上游错误原文里的 key/Bearer/绝对路径
+        // 必须在写入点被抹掉，不能指望每个调用方记得先脱敏。
+        clearAppLogEntriesForTest();
+        process.env.APP_LOG_LEVEL = 'info';
+
+        appLogger.error('上游失败: Bearer abcdef123456 sk-proj-0123456789abcdef', {
+            upstreamError: "unauthorized: sk-abcdefghijklmnop123456, open '/Users/mison/secret/x.png'"
+        });
+
+        const entries = readAppLogEntries();
+        const entry = entries[entries.length - 1];
+        assert.match(entry.message, /Bearer \*\*\*/);
+        assert.doesNotMatch(entry.message, /sk-proj-/);
+        assert.match(String(entry.context), /sk-\*\*\*/);
+        assert.match(String(entry.context), /<path>/);
+        assert.doesNotMatch(String(entry.context), /Users\/mison/);
+    });
 });

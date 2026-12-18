@@ -11,7 +11,8 @@ import {
     AgentApiError,
     agentErrorResponse,
     normalizeAgentError,
-    storedAgentErrorResponse
+    storedAgentErrorResponse,
+    AGENT_NO_STORE_CACHE_CONTROL
 } from '@/lib/api-error-response';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -29,7 +30,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
         requestId = record.requestId;
         const result = await readJobResult(store, record);
         if (result.type === 'response') {
-            return NextResponse.json(result.response, { headers: { 'X-Request-Id': requestId } });
+            return NextResponse.json(result.response, {
+                headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL }
+            });
         }
         if (result.type === 'orphaned_retry') {
             // 可重试的中断：agentErrorResponse 会带上 retryable:true 与 Retry-After 头。

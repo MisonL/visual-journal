@@ -1,4 +1,8 @@
-import { createImagesApiGenerateStream, ImagesApiStreamTimeoutError } from './images-api-stream';
+import {
+    createImagesApiGenerateStream,
+    ImagesApiStreamTimeoutError,
+    MAX_UPSTREAM_ERROR_BODY_BYTES
+} from './images-api-stream';
 import { readDefaultUpstreamUserAgent } from '@/lib/upstream-request-headers';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
@@ -57,6 +61,33 @@ describe('createImagesApiGenerateStream', () => {
         assert.equal(observedUserAgent, DEFAULT_USER_AGENT_FIXTURE);
         assert.equal(observedAppId, 'app-id');
         assert.equal(observedIdempotencyKey, 'stream-idempotency-key');
+    });
+
+    it('caps the upstream error body instead of reading it whole', async () => {
+        // 上游错误体由用户配置的渠道决定：不设上限时一个恶意的错误响应
+        // 就能把整段响应读进内存并写进日志。
+        const huge = 'sk-leak-' + 'A'.repeat(5 * 1024 * 1024);
+        globalThis.fetch = async () =>
+            new Response(JSON.stringify({ error: { message: huge } }), {
+                status: 502,
+                headers: { 'content-type': 'application/json' }
+            });
+
+        await assert.rejects(
+            () =>
+                createImagesApiGenerateStream({
+                    apiBaseUrl: 'https://api.example.test/v1',
+                    apiKey: 'test-key',
+                    params: { model: 'gpt-image-1', prompt: 'p', stream: true },
+                    idempotencyKey: 'stream-idempotency-key'
+                }),
+            (error: unknown) => {
+                const message = String((error as Error).message);
+                assert.ok(message.length <= MAX_UPSTREAM_ERROR_BODY_BYTES * 2, message.slice(0, 100));
+                assert.ok(message.length < huge.length / 100, '错误消息应被截断');
+                return true;
+            }
+        );
     });
 
     it('aborts hanging stream setup using the configured upstream timeout', async () => {

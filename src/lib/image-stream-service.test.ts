@@ -230,6 +230,81 @@ describe('createImageStreamResponse', () => {
         }
     });
 
+    it('turns a short upstream image count into an error event instead of a silent success', async () => {
+        // 请求 2 张、上游只回 1 张就正常结束：按成功下发会让用户以为两张都好了，
+        // 既不报错也没有已完成张数提示。
+        const response = createImageStreamResponse({
+            stream: upstreamEvents([{ data: [{ b64_json: PNG_BASE64 }] }]),
+            modeLabel: '编辑',
+            outputFormat: 'png',
+            storageMode: 'indexeddb',
+            expectedImageCount: 2,
+            apiKey: 'test-key',
+            model: 'gpt-image-2',
+            startedAtMs: 1000,
+            resolveActualCost,
+            logProviderDiagnostics: false
+        });
+
+        const events = await readSseEvents(response);
+        assert.deepEqual(
+            events.map((event) => event.type),
+            ['completed', 'error']
+        );
+        assert.match(String(events[1].error), /只返回了 1 张，请求了 2 张/);
+    });
+
+    it('emits done when the upstream delivered every requested image', async () => {
+        const response = createImageStreamResponse({
+            stream: upstreamEvents([{ data: [{ b64_json: PNG_BASE64 }] }, { data: [{ b64_json: PNG_BASE64 }] }]),
+            modeLabel: '编辑',
+            outputFormat: 'png',
+            storageMode: 'indexeddb',
+            expectedImageCount: 2,
+            apiKey: 'test-key',
+            model: 'gpt-image-2',
+            startedAtMs: 1000,
+            resolveActualCost,
+            logProviderDiagnostics: false
+        });
+
+        const events = await readSseEvents(response);
+        assert.deepEqual(
+            events.map((event) => event.type),
+            ['completed', 'completed', 'done']
+        );
+        assert.equal(events[2].image_count, 2);
+    });
+
+    it('reports the completed image count when a later image fails', async () => {
+        // 部分成功：前一张已经发 completed 并落盘，后一张失败时 error 事件
+        // 必须告诉客户端已经到手几张，否则已付费的图会被静默丢弃。
+        async function* failingStream() {
+            yield { data: [{ b64_json: PNG_BASE64 }] };
+            throw new Error('upstream died after the first image');
+        }
+        const response = createImageStreamResponse({
+            stream: failingStream(),
+            modeLabel: '生成',
+            outputFormat: 'png',
+            storageMode: 'indexeddb',
+            apiKey: 'test-key',
+            model: 'gpt-image-2',
+            startedAtMs: 1000,
+            resolveActualCost,
+            logProviderDiagnostics: false
+        });
+
+        const events = await readSseEvents(response);
+        assert.deepEqual(
+            events.map((event) => event.type),
+            ['completed', 'error']
+        );
+        assert.equal(events[1].partial_image_count, 1);
+        assert.equal((events[1].images as Array<Record<string, unknown>>).length, 1);
+        assert.equal((events[1].images as Array<Record<string, unknown>>)[0].b64_json, undefined);
+    });
+
     it('can suppress provider dialect diagnostics for isolated stream tests', async () => {
         const response = createImageStreamResponse({
             stream: upstreamEvents([

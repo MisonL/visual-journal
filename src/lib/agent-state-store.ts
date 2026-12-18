@@ -24,6 +24,21 @@ export type AgentRequestRecord = {
     expiresAt: string;
 };
 
+/**
+ * 终态（succeeded/failed）要重置可读窗口：TTL 是「结果能回放多久」，
+ * 不是「从创建起算多久」。任务跑得比 TTL 还久时，完成瞬间 expires_at 已经在过去，
+ * 状态接口会按 410 报过期、清理扫描接着把用户已付费的结果和产物删掉。
+ * 这里用记录自带的窗口长度（expires_at - created_at）从完成时刻重新起算。
+ */
+export function terminalExpiryIso(input: { now: Date; createdAt: string; expiresAt: string }): string {
+    const createdMs = Date.parse(input.createdAt);
+    const expiresMs = Date.parse(input.expiresAt);
+    const nowMs = input.now.getTime();
+    if (!Number.isFinite(expiresMs)) return new Date(nowMs).toISOString();
+    const windowMs = Number.isFinite(createdMs) ? Math.max(0, expiresMs - createdMs) : 0;
+    return new Date(Math.max(expiresMs, nowMs + windowMs)).toISOString();
+}
+
 export type AgentArtifactRecord = {
     id: string;
     requestId: string;

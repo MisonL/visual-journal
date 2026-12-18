@@ -1,4 +1,5 @@
 import { buildAgentCapabilities } from '@/lib/agent-api-contracts';
+import { AGENT_NO_STORE_CACHE_CONTROL } from '@/lib/api-error-response';
 import { RequestValidationError } from '@/lib/image-request-utils';
 import { normalizeConfiguredUpstreamHeaders, type UpstreamRequestHeaders } from '@/lib/image-upstream-profile';
 import { parseImageProviderManifest } from '@/lib/image-upstream-provider-manifest';
@@ -9,7 +10,9 @@ const REDACTED_CHANNEL_FIELDS = new Set(['API_KEYS', 'MATSCA_APP_ID', 'MATSCA_AP
 
 export async function GET() {
     // 保持未鉴权，便于 Agent 在发起工具调用前发现契约和鉴权要求。
-    return NextResponse.json(buildAgentCapabilities(readPublicCapabilitiesEnv()));
+    return NextResponse.json(buildAgentCapabilities(readPublicCapabilitiesEnv()), {
+        headers: { 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL }
+    });
 }
 
 function readPublicCapabilitiesEnv(): Record<string, string | undefined> {

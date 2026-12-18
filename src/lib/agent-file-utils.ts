@@ -128,6 +128,22 @@ export function assertArtifactFilepathAllowed(filepath: string): void {
  * 属纵深防御）。
  */
 export async function readArtifactFileWithinOutputDir(filepath: string): Promise<Buffer> {
+    const realFilepath = await resolveArtifactFilepathWithinOutputDir(filepath);
+    try {
+        return await fs.readFile(realFilepath);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw artifactFileMissing();
+        throw error;
+    }
+}
+
+/**
+ * 校验并返回产物文件真实路径。流式回传的入口（页面图片、缩略图、分享内容）
+ * 不能在 path.join 之后直接 stat/createReadStream：产物目录里的同名文件
+ * 被换成指向目录外的符号链接时，读取会跟随链接逃出目录。
+ * 返回真实路径后由调用方自行 stat / 建流。
+ */
+export async function resolveArtifactFilepathWithinOutputDir(filepath: string): Promise<string> {
     assertArtifactFilepathAllowed(filepath);
     let realFilepath: string;
     try {
@@ -144,12 +160,7 @@ export async function readArtifactFileWithinOutputDir(filepath: string): Promise
             retryable: false
         });
     }
-    try {
-        return await fs.readFile(realFilepath);
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw artifactFileMissing();
-        throw error;
-    }
+    return realFilepath;
 }
 
 /** 真实路径复核：输出目录本身也可能是符号链接（macOS 的 /tmp），两边都解析后再比。 */

@@ -2,7 +2,7 @@ import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { assertReadableJobRecord, buildAgentJobStatusResponse, readAgentJobState } from '@/lib/agent-job-service';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId, computeRetryAfterSeconds } from '@/lib/agent-state-store';
-import { agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import { agentErrorResponse, normalizeAgentError, AGENT_NO_STORE_CACHE_CONTROL } from '@/lib/api-error-response';
 import { NextRequest, NextResponse } from 'next/server';
 
 type RouteContext = {
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         requestId = record.requestId;
         const retryAfterSeconds = readRetryAfterSeconds(record);
         return NextResponse.json(buildAgentJobStatusResponse(record, { retryAfterSeconds }), {
-            headers: { 'X-Request-Id': requestId }
+            headers: { 'X-Request-Id': requestId, 'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL }
         });
     } catch (error) {
         return agentErrorResponse(normalizeAgentError(error), requestId);

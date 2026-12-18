@@ -3,7 +3,7 @@ import { readTrustedProxyHops, resolveClientKey } from '@/lib/request-rate-limit
 import {
     isImageShareExpired,
     readImageShare,
-    resolveImageShareContentPath,
+    resolveRealShareContentPath,
     verifyImageShareAccess
 } from '@/lib/share-store';
 import fs from 'fs/promises';
@@ -193,7 +193,15 @@ async function serveShareContent(
 
     // 分享图片上限 30MB，整份读进内存再回传，几个人同时打开就成倍放大。
     // 这里改为流式回传，只占一个文件描述符。
-    const contentPath = resolveImageShareContentPath(record);
+    let contentPath: string;
+    try {
+        // realpath 复核后再 stat / 建流：分享目录里的同名文件被换成指向
+        // 目录外的符号链接时，读取会跟随链接逃出目录。
+        contentPath = await resolveRealShareContentPath(record.contentFilename);
+    } catch {
+        // 分享记录还在但内容文件已被清理，属于分享内容缺失，不是服务端故障。
+        return jsonError('share_content_missing', '分享内容已不可用。', 410);
+    }
     let stat;
     try {
         stat = await fs.stat(contentPath);
