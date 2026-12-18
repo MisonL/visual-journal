@@ -476,6 +476,13 @@ function withPageSseDiagnostics(error, state) {
     return error;
 }
 
+/** 把错误上挂着的已完成图片转成可交付的失败字段（与成功输出同样的格式）。 */
+export function buildPartialPageSseImages(error, options) {
+    if (!error || !Array.isArray(error.partialImages) || error.partialImages.length === 0) return undefined;
+    const formatted = formatPageSseOutput({ result: { images: error.partialImages }, ...options });
+    return Array.isArray(formatted?.images) ? formatted.images : undefined;
+}
+
 function readPageSseDiagnostics(error) {
     if (!error || typeof error !== 'object' || !error.pageSseDiagnostics) return undefined;
     return error.pageSseDiagnostics;

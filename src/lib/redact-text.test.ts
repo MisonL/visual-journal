@@ -16,6 +16,8 @@ describe('redactErrorText', () => {
         );
         assert.equal(redactErrorText('apiKey=SuperSecretValue12 failed'), 'apiKey=*** failed');
         assert.equal(redactErrorText('password: hunter2hunter2'), 'password: ***');
+        // 带空格的口令值也要整体抹掉，只截到第一个空格等于没脱敏。
+        assert.equal(redactErrorText('password: my secret value here'), 'password: ***');
     });
 
     it('redacts absolute paths from arbitrary roots but keeps API routes readable', () => {

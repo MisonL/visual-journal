@@ -24,13 +24,22 @@ export function redactErrorText(text: string): string {
         .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***');
     // 键名明确的凭据（JSON 字段或 key=value）：值本身没有 sk- 之类前缀时
     // 也要抹掉，否则 { "authorization": "..." } 或 apiKey=... 会原样进日志。
+    // key=value 形式允许值里带空格（密码常含空格），只在新行/引号/逗号处停：
+    // 只匹配到第一个空格会把 `password=my secret value` 的后半段留在日志里。
     redacted = redacted
         .replace(
             /(\\?"(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|client[_-]?secret|password)\\?"\s*:\s*\\?")((?:[^"\\]|\\.)*?)(\\?")/gi,
             '$1***$3'
         )
+        // `key: value` 形式（日志、表单回显）：值可以带空格，一直抹到行尾/引号/逗号，
+        // 否则 `password: my secret value` 只剩前半段。
         .replace(
-            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*[:=]\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)\b)([^\s'",}\]]{4,})/gi,
+            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*:\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[ \t])([^ \t\r\n"'`,][^\r\n"'`,]{3,})/gi,
+            '$1***'
+        )
+        // `key=value` 形式（query、header）：值到空白/&/,/; 为止。
+        .replace(
+            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*=\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[&; \t])([^&;'\"\s`,)}{]{4,})/gi,
             '$1***'
         );
 

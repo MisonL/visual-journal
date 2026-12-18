@@ -7,7 +7,10 @@ import {
     isDimensionCheckError,
     parseExpectedDimensions
 } from './lib/dimension-check.mjs';
-import { formatPageSseOutput as formatSharedPageSseOutput } from './lib/page-sse-client.mjs';
+import {
+    formatPageSseOutput as formatSharedPageSseOutput,
+    buildPartialPageSseImages
+} from './lib/page-sse-client.mjs';
 import {
     attachSummary,
     buildFailureSummary,
@@ -1329,6 +1332,16 @@ function buildPageSseRequestRejectedFailure(error, diagnostics, timing) {
 }
 
 function buildBillablePageSseFailure(error, diagnostics, timing) {
+    // 已完成事件里的图片是已付费结果：失败也要按成功同样的格式带出去，
+    // 否则脚本一退出这些字节就再也拿不回来了。
+    const partialImages = buildPartialPageSseImages(error, {
+        baseUrl,
+        responseMode: requestBody.response_mode,
+        defaultOutputFormat: requestBody.output_format,
+        // 失败时保留 base64：调用方不一定还有成功响应可用来取图，
+        // 已付费的字节必须能直接从失败输出里拿到（path 模式也一样）。
+        preserveBase64: true
+    });
     const output = {
         ok: false,
         billable: true,
@@ -1336,7 +1349,8 @@ function buildBillablePageSseFailure(error, diagnostics, timing) {
             code: 'page_sse_failed',
             ...buildPageSseFailureStatus(error),
             message: errorMessage(error),
-            ...(diagnostics ? { diagnostics } : {})
+            ...(diagnostics ? { diagnostics } : {}),
+            ...(partialImages && partialImages.length > 0 ? { partial_images: partialImages } : {})
         },
         routing: buildPageSseRouting('manual_after_diagnosis'),
         next_step:

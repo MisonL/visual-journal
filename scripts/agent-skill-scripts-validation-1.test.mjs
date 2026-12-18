@@ -497,6 +497,9 @@ describe('Agent skill script argument validation (1/4)', () => {
 
                 // 已完成的图片挂在错误上：技能调用方可以在失败时落盘，避免已付费结果丢失。
                 assert.deepEqual(body.error.diagnostics.partial_image_filenames, ['image.png']);
+                assert.equal(body.error.partial_images.length, 1);
+                assert.equal(body.error.partial_images[0].filename, 'image.png');
+                assert.equal(body.error.partial_images[0].b64_json, 'final-base64');
             }
         );
     });
