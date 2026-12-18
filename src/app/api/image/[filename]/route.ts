@@ -47,7 +47,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
 
         if (request.headers.get('if-none-match') === etag) {
-            return new NextResponse(null, { status: 304, headers: { ETag: etag } });
+            return new NextResponse(null, {
+                status: 304,
+                headers: { ETag: etag, 'Cache-Control': 'private, max-age=86400, must-revalidate' }
+            });
         }
 
         const stream = Readable.toWeb(createReadStream(realFilepath)) as ReadableStream<Uint8Array>;

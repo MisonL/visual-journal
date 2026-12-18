@@ -8,7 +8,11 @@ describe('page state regressions', () => {
 
         assert.match(source, /let receivedDoneEvent = false;/);
         assert.match(source, /if \(event\.type === 'done'\) receivedDoneEvent = true;/);
-        assert.match(source, /if \(!receivedDoneEvent\) \{\s*throw new ApiRequestError\(t\('error\.streaming'\)\);/);
+        // 缺少 done 仍然算失败，但已收到的 completed 图片要挂在错误上保留下来。
+        assert.match(
+            source,
+            /if \(!receivedDoneEvent\) \{\s*const failure = new ApiRequestError\(t\('error\.streaming'\)\);\s*if \(streamingState\.completedImages\.length > 0\) \{\s*failure\.partialImages = \[\.\.\.streamingState\.completedImages\];/
+        );
     });
 
     it('aborts every in-flight request and pauses the scheduler when the user cancels', async () => {

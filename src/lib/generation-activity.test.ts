@@ -4,6 +4,7 @@ import {
     buildGenerationActivityItems,
     collectFailedBatchPrompts,
     countCompletedBatchResults,
+    collectBatchResultImages,
     partitionGenerationBatchResults,
     selectAnnouncedGenerationActivity,
     type GenerationActivityItem
@@ -256,6 +257,20 @@ describe('partitionGenerationBatchResults', () => {
             isCancellation
         );
         assert.deepEqual(failedPrompts, ['海边下午']);
+    });
+});
+
+describe('collectBatchResultImages', () => {
+    it('keeps partially delivered images from failed jobs in batch order', async () => {
+        // job1 成功两张、job2 到手一张后断流、job3 直接失败：已付费的三张都要留下，
+        // 且顺序仍按 job 顺序，历史与画布才不会串位。
+        const partial = Object.assign(new Error('stream dropped'), { partialImages: ['b.png'] });
+        const images = collectBatchResultImages<{ name: string; order: number } | string>(
+            [{ name: 'a', order: 1 }, partial, new Error('no image')],
+            (result) => [result as { name: string; order: number }],
+            (error) => (error as { partialImages?: string[] }).partialImages
+        );
+        assert.deepEqual(images, [{ name: 'a', order: 1 }, 'b.png']);
     });
 });
 

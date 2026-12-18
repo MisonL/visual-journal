@@ -423,5 +423,17 @@ describe('appLogger', { concurrency: false }, () => {
         assert.match(String(entry.context), /sk-\*\*\*/);
         assert.match(String(entry.context), /<path>/);
         assert.doesNotMatch(String(entry.context), /Users\/mison/);
+        // 键名明确的凭据字段（没有 sk- 前缀）也要抹掉，且不影响相邻字段。
+        clearAppLogEntriesForTest();
+        appLogger.error('鉴权失败', {
+            requestBody: JSON.stringify({
+                authorization: 'Base64EncodedSecretValue',
+                model: 'gpt-image-2'
+            })
+        });
+        const entriesWithJson = readAppLogEntries();
+        const jsonEntry = entriesWithJson[entriesWithJson.length - 1];
+        assert.doesNotMatch(String(jsonEntry.context), /Base64EncodedSecretValue/);
+        assert.match(String(jsonEntry.context), /model.*gpt-image-2/);
     });
 });

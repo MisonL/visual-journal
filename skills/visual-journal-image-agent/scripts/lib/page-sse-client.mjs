@@ -202,10 +202,10 @@ function isPageSseScriptError(error) {
 function isPageSseRequestRejected(error) {
     return Boolean(
         error &&
-            typeof error === 'object' &&
-            Number.isInteger(error.status) &&
-            error.status >= 400 &&
-            error.status < 500
+        typeof error === 'object' &&
+        Number.isInteger(error.status) &&
+        error.status >= 400 &&
+        error.status < 500
     );
 }
 
@@ -468,6 +468,11 @@ function buildPageSseFailureStatus(error) {
 
 function withPageSseDiagnostics(error, state) {
     error.pageSseDiagnostics = buildPageSseDiagnostics(state);
+    // 已经收到 completed 的图片是付过费的：错误对象带上它们（含字节），
+    // 调用方可以选择落盘或至少在失败摘要里报出文件名，而不是整批丢掉。
+    if (Array.isArray(state.completedImages) && state.completedImages.length > 0) {
+        error.partialImages = state.completedImages;
+    }
     return error;
 }
 
@@ -482,6 +487,14 @@ function buildPageSseDiagnostics(state) {
         completed_event_count: state.completedEventCount,
         done_received: state.doneReceived,
         final_image_count: state.completedImages.length,
+        // 失败时能落盘/重试的已完成文件名（不含 base64），供调用方决定怎么保留。
+        ...(state.completedImages.length > 0
+            ? {
+                  partial_image_filenames: state.completedImages
+                      .map((image) => image && image.filename)
+                      .filter((filename) => typeof filename === 'string')
+              }
+            : {}),
         ...(state.lastEventType ? { last_upstream_event_type: state.lastEventType } : {})
     };
 }

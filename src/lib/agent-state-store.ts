@@ -30,6 +30,12 @@ export type AgentRequestRecord = {
  * 状态接口会按 410 报过期、清理扫描接着把用户已付费的结果和产物删掉。
  * 这里用记录自带的窗口长度（expires_at - created_at）从完成时刻重新起算。
  */
+/**
+ * 窗口长度按 `expires_at - created_at` 推导：重新接管会把 expires_at 重置为
+ * 「接管时刻 + TTL」而 created_at 不变，于是这里的窗口可能比配置 TTL 略长
+ * （长出的部分就是记录的年龄）。宁可多留一会儿可回放，也不要因为少算
+ * 把已经付费的结果判成过期删掉。
+ */
 export function terminalExpiryIso(input: { now: Date; createdAt: string; expiresAt: string }): string {
     const createdMs = Date.parse(input.createdAt);
     const expiresMs = Date.parse(input.expiresAt);

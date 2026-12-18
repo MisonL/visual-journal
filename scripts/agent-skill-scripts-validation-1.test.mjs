@@ -494,7 +494,9 @@ describe('Agent skill script argument validation (1/4)', () => {
                 assert.equal(body.error.diagnostics.completed_event_count, 1);
                 assert.equal(body.error.diagnostics.done_received, false);
                 assert.equal(body.error.diagnostics.final_image_count, 1);
-                assert.equal(body.error.diagnostics.last_upstream_event_type, 'completed');
+
+                // 已完成的图片挂在错误上：技能调用方可以在失败时落盘，避免已付费结果丢失。
+                assert.deepEqual(body.error.diagnostics.partial_image_filenames, ['image.png']);
             }
         );
     });

@@ -32,6 +32,7 @@ import {
 import {
     advanceGenerationBatchProgress,
     buildGenerationActivityItems,
+    collectBatchResultImages,
     collectFailedBatchPrompts,
     countCompletedBatchResults,
     partitionGenerationBatchResults,
@@ -2582,7 +2583,14 @@ export default function HomePage() {
                         try {
                             streamingState = applyStreamingClientEvent(streamingState, event);
                         } catch {
-                            throw new ApiRequestError(t('error.streaming'));
+                            // done 事件本身坏掉（数量校验不过、格式异常）时，已收到的
+                            // completed 图片仍是有效数据：挂在错误上交给失败路径保留，
+                            // 而不是把已付费的结果一起丢掉。
+                            const failure = new ApiRequestError(t('error.streaming'));
+                            if (streamingState.completedImages.length > 0) {
+                                failure.partialImages = [...streamingState.completedImages];
+                            }
+                            throw failure;
                         }
                         if (event.type === 'done') receivedDoneEvent = true;
                     }
@@ -2596,7 +2604,11 @@ export default function HomePage() {
                         if (abortController.signal.aborted) {
                             throw new ApiRequestError(t('error.generationCancelled'));
                         }
-                        throw new ApiRequestError(t('error.streaming'));
+                        const failure = new ApiRequestError(t('error.streaming'));
+                        if (streamingState.completedImages.length > 0) {
+                            failure.partialImages = [...streamingState.completedImages];
+                        }
+                        throw failure;
                     }
                     const { done, value } = chunk;
                     if (done) break;
@@ -2614,7 +2626,11 @@ export default function HomePage() {
                     await processSseEvent(remainingEvent);
                 }
                 if (!receivedDoneEvent) {
-                    throw new ApiRequestError(t('error.streaming'));
+                    const failure = new ApiRequestError(t('error.streaming'));
+                    if (streamingState.completedImages.length > 0) {
+                        failure.partialImages = [...streamingState.completedImages];
+                    }
+                    throw failure;
                 }
 
                 return {
@@ -2985,6 +3001,11 @@ export default function HomePage() {
                 const failedPromptBatch = collectFailedBatchPrompts(promptBatch, batchResults, (error) =>
                     isGenerationCancellation(error, t)
                 );
+                // 失败 job 里已经到手的图片也算「有结果」：不能因为没有一个成功 job
+                // 就把这些已付费的图连同批次一起判成失败。
+                const hasPartialBatchImages = batchResults.some(
+                    (result) => ((result as ApiRequestError).partialImages?.length ?? 0) > 0
+                );
                 if (cancellations.length > 0) {
                     setBatchProgress((current) => ({
                         completed: countCompletedBatchResults(batchResults),
@@ -3003,11 +3024,17 @@ export default function HomePage() {
                     shouldKeepRetryArgs = false;
                     return;
                 }
-                if (successes.length === 0) {
+                if (successes.length === 0 && !hasPartialBatchImages) {
                     setFailedBatchPrompts(failedPromptBatch);
                     throw failures[0] || cancellations[0] || new ApiRequestError(t('error.noImages'));
                 }
-                const images = successes.flatMap((result) => (result as { images: ApiImageResponseItem[] }).images);
+                // 失败任务也可能已经到手图片（断流前的那几张是付过费的），按 job 顺序
+                // 一起收下，不然它们会凭空消失。
+                const images = collectBatchResultImages(
+                    batchResults,
+                    (result) => (result as { images: ApiImageResponseItem[] }).images,
+                    (error) => (error as ApiRequestError).partialImages
+                );
                 const usage = mergeUsageValues(successes.map((result) => (result as { usage: unknown }).usage));
                 const actualCost = mergeActualCostValues(
                     successes.map((result) => (result as { actualCost?: ActualCostDetails }).actualCost)
@@ -3068,6 +3095,9 @@ export default function HomePage() {
                 const { successes, failures, cancellations } = partitionGenerationBatchResults(batchResults, (error) =>
                     isGenerationCancellation(error, t)
                 );
+                const hasPartialBatchImages = batchResults.some(
+                    (result) => ((result as ApiRequestError).partialImages?.length ?? 0) > 0
+                );
                 if ([...failures, ...cancellations].some(hasPreservedDisplayedAuthError)) {
                     return;
                 }
@@ -3080,10 +3110,16 @@ export default function HomePage() {
                     shouldKeepRetryArgs = false;
                     return;
                 }
-                if (successes.length === 0) {
+                if (successes.length === 0 && !hasPartialBatchImages) {
                     throw failures[0] || cancellations[0] || new ApiRequestError(t('error.noImages'));
                 }
-                const images = successes.flatMap((result) => (result as { images: ApiImageResponseItem[] }).images);
+                // 失败任务也可能已经到手图片（断流前的那几张是付过费的），按 job 顺序
+                // 一起收下，不然它们会凭空消失。
+                const images = collectBatchResultImages(
+                    batchResults,
+                    (result) => (result as { images: ApiImageResponseItem[] }).images,
+                    (error) => (error as ApiRequestError).partialImages
+                );
                 const usage = mergeUsageValues(successes.map((result) => (result as { usage: unknown }).usage));
                 const actualCost = mergeActualCostValues(
                     successes.map((result) => (result as { actualCost?: ActualCostDetails }).actualCost)

@@ -61,9 +61,7 @@ export function readAgentJobState(record: AgentRequestRecord, now = new Date()):
     if (record.status === 'running') return 'running';
     if (record.status === 'succeeded') return 'succeeded';
     if (record.status === 'failed') return 'failed';
-    // orphaned 不是「已过期」：记录还在、同一个幂等键可以重新执行。
-    // 报成 expired 会告诉客户端换个新键，结果就是重复扣一次上游费用。
-    if (record.status === 'orphaned') return 'orphaned';
+    // 剩余状态只能是 orphaned，上面已提前返回；这里兜底按过期处理。
     return 'expired';
 }
 
@@ -183,6 +181,8 @@ export async function runAgentGenerateJob(options: {
                 route_mode: 'job'
             }
         });
+        // 本地判定租约失效后上游仍可能正常返回：这里照样尝试写入，由状态存储的
+        // 归属/状态围栏决定能不能落盘——能落盘说明没被别人接管，丢掉反而是损失付费结果。
         await persistAgentJobSuccess(options.store, execution, options.requestId, options.ownerId);
     } catch (error) {
         if (leaseLost) {

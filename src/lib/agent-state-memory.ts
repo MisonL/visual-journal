@@ -267,8 +267,13 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         const nowIso = isoDate(now);
         const current = await this.getRequest(input.requestId);
         if (!current || !ownsRequestLease(current, input.ownerId)) return;
-        // 与 SQL 后端一致：默认不许把已经成功的结果改写成失败。
-        if (current.status === 'succeeded' && !input.releaseSucceededResult) return;
+        // 终态围栏：只有仍在执行中的记录能被改写成失败（或显式释放已成功结果）。
+        // 回收会清掉 lease_owner，若这里只判「已成功」而不判状态，迟到的旧执行
+        // 会把 orphaned / failed 记录再改一遍，覆盖掉别人的状态。
+        const allowed = input.releaseSucceededResult
+            ? current.status === 'running' || current.status === 'pending' || current.status === 'succeeded'
+            : current.status === 'running' || current.status === 'pending';
+        if (!allowed) return;
         this.updateRequestById(input.requestId, (record) => ({
             ...record,
             status: 'failed',

@@ -436,7 +436,12 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         const now = input.now ?? new Date();
         const nowIso = isoDate(now);
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
-        const succeededCondition = input.releaseSucceededResult ? '' : " AND status <> 'succeeded'";
+        // 终态围栏：默认只允许 running/pending 被改写成失败；显式释放成功结果时
+        // 放行 succeeded。orphaned/failed 不再可写——回收已清掉 lease_owner，
+        // 只靠 owner 条件挡不住迟到的旧执行。
+        const succeededCondition = input.releaseSucceededResult
+            ? " AND status IN ('running', 'pending', 'succeeded')"
+            : " AND status IN ('running', 'pending')";
         const current = db
             .prepare('SELECT created_at, expires_at FROM agent_requests WHERE request_id = ?')
             .get(input.requestId) as { created_at: string; expires_at: string } | undefined;

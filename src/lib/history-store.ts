@@ -40,8 +40,14 @@ export const HISTORY_TOMBSTONE_STORAGE_KEY = 'openaiImageHistoryTombstones';
 const HISTORY_TOMBSTONE_MAX_IDS = 500;
 
 function tombstoneStorage(): Pick<Storage, 'getItem' | 'setItem'> | undefined {
-    if (typeof window === 'undefined' || !window.localStorage) return undefined;
-    return window.localStorage;
+    if (typeof window === 'undefined') return undefined;
+    try {
+        // 隐私模式/被策略禁用时读 window.localStorage 本身就会抛 SecurityError，
+        // 不能让它把历史合并整条链路打挂：没有墓碑就退化为旧行为。
+        return window.localStorage ?? undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTombstones {

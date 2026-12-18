@@ -174,6 +174,27 @@ export function partitionGenerationBatchResults(
     return { successes, failures, cancellations };
 }
 
+/**
+ * 按批次顺序取出所有能用的图片：成功结果取整批，失败结果取它带回来的
+ * 部分成功图片（forceSingleImage 的 job 也可能已经到手一张再断流）。
+ * 只按成功结果拼的话，失败 job 已付费的那几张会凭空消失。
+ */
+export function collectBatchResultImages<T>(
+    results: GenerationBatchResult[],
+    readImages: (result: Exclude<GenerationBatchResult, Error>) => T[],
+    readPartialImages: (error: Error) => T[] | undefined
+): T[] {
+    const images: T[] = [];
+    for (const result of results) {
+        if (result instanceof Error) {
+            images.push(...(readPartialImages(result) ?? []));
+            continue;
+        }
+        images.push(...readImages(result));
+    }
+    return images;
+}
+
 export function countCompletedBatchResults(results: GenerationBatchResult[]): number {
     return results.filter((result) => !(result instanceof Error)).length;
 }

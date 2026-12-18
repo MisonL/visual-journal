@@ -261,6 +261,39 @@ describe('SqliteAgentStateStore', () => {
         );
     });
 
+    it('does not let a late owner rewrite a recovered record through failRequest', async () => {
+        // 回收清掉 lease_owner 后，旧执行的 failRequest 不再命中任何状态条件：
+        // 否则迟到的失败上报会把 orphaned 记录改成 failed，抹掉「可同键重试」的信号。
+        const requestJson = { prompt: 'late fail' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-sqlite-late-fail',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 600,
+            now: new Date(Date.now() - 5000)
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const ownerId = begin.record.leaseOwner!;
+        assert.equal(await store.recoverExpiredRequests(), 1);
+        assert.equal((await store.getRequest(begin.record.requestId))?.status, 'orphaned');
+
+        await store.failRequest({
+            requestId: begin.record.requestId,
+            error: {
+                error: {
+                    code: 'unexpected_error',
+                    message: 'late failure',
+                    retryable: false,
+                    request_id: begin.record.requestId
+                }
+            },
+            ownerId
+        });
+        assert.equal((await store.getRequest(begin.record.requestId))?.status, 'orphaned');
+    });
+
     it('does not let a late owner write artifacts into a recovered orphaned request', async () => {
         // 租约超时被回收成 orphaned 之后，旧执行（lease_owner 仍是它）不能继续写产物：
         // 否则之后同键重跑的回收响应会把新旧两批产物都当成同一次结果返回。

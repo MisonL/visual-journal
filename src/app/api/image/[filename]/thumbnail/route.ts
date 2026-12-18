@@ -55,7 +55,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         const sourceTag = `${sourceStat.size.toString(16)}-${Math.floor(sourceStat.mtimeMs).toString(16)}`;
         const etag = `"thumb-${sourceTag}"`;
         if (request.headers.get('if-none-match') === etag) {
-            return new NextResponse(null, { status: 304, headers: { ETag: etag } });
+            return new NextResponse(null, {
+                status: 304,
+                headers: { ETag: etag, 'Cache-Control': 'private, max-age=86400, must-revalidate' }
+            });
         }
 
         // 缩略图比原图新就直接用；原图删了重生成同一文件名时也会重新生成。

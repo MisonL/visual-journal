@@ -96,6 +96,8 @@ describe('GET /api/image/[filename]', () => {
 
         assert.equal(second.status, 304);
         assert.equal(second.headers.get('etag'), etag);
+        // 304 必须带同一条缓存策略，否则中间层按默认策略缓存条件请求的元数据。
+        assert.match(second.headers.get('cache-control') ?? '', /private, max-age=86400, must-revalidate/);
     });
 
     it('still rejects names that could escape the image directory', async () => {

@@ -350,7 +350,10 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
-        const succeededCondition = input.releaseSucceededResult ? '' : " AND status <> 'succeeded'";
+        // 终态围栏同 SQLite：默认只允许 running/pending，显式释放成功结果时放行 succeeded。
+        const succeededCondition = input.releaseSucceededResult
+            ? " AND status IN ('running', 'pending', 'succeeded')"
+            : " AND status IN ('running', 'pending')";
         const params: unknown[] = [input.error, isoDate(input.now ?? new Date()), input.requestId];
         if (input.ownerId) params.push(input.ownerId);
         // 失败结果同样要能回放：跑赢 TTL 的任务落地时窗口从失败时刻重新起算。
