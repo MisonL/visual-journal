@@ -1486,15 +1486,18 @@ export async function completeAgentExecutionState(
     execution: AgentRequestExecutionResult,
     ownerId?: string
 ): Promise<boolean> {
-    const applied = await store.completeRequest({
-        requestId: execution.response.request_id,
-        response: execution.stateResponse,
-        artifacts: [],
-        ...(ownerId ? { ownerId } : {})
-    });
-    // 只有显式 false 才算被围栏拒绝：返回 undefined 的旧实现/测试桩已提交写入，
-    // 不能因为没返回值就把成功请求误判成 409 冲突。
-    return applied !== false;
+    // 接口声明是 Promise<boolean>：三端实现都在真正写入后返回 true。
+    // 这里按「假值即被围栏拒绝」处理，宁可把已提交但没返回值的实现误判成 409
+    // ——客户端用同一幂等键重试会拿到已落盘的结果，不会丢数据；反过来把被拒
+    // 写入当成成功，就会把引用未入库产物的响应交给调用方。
+    return Boolean(
+        await store.completeRequest({
+            requestId: execution.response.request_id,
+            response: execution.stateResponse,
+            artifacts: [],
+            ...(ownerId ? { ownerId } : {})
+        })
+    );
 }
 
 export function createArtifactPersistenceError(): AgentApiError {

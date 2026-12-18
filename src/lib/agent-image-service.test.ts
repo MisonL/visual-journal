@@ -265,9 +265,9 @@ describe('completeAgentExecutionState', () => {
         assert.deepEqual(completedArtifacts, []);
     });
 
-    it('treats a store that does not report rejection as applied', async () => {
-        // 旧实现/测试桩的 completeRequest 返回 undefined：写入已经提交，
-        // 不能被当成围栏拒绝而把成功请求误报成 409 冲突。
+    it('reports a store that does not confirm the write as not applied', async () => {
+        // 存储没有确认真正写入（返回值是假值）时按被拒绝处理：误报 409 只会让
+        // 客户端用同一幂等键重试拿到已落盘结果，误报成功则会把幽灵产物引用发出去。
         const store = {
             ...createReplayStore([]),
             async completeRequest() {
@@ -297,7 +297,7 @@ describe('completeAgentExecutionState', () => {
             'owner-legacy'
         );
 
-        assert.equal(applied, true);
+        assert.equal(applied, false);
     });
 });
 
