@@ -246,11 +246,12 @@ async function downloadOptionalPartialImage(runtime: StreamRuntime, imageUrl: st
     }
 }
 
-async function persistStreamedImage(input: { options: ImageStreamResponseOptions; filename: string; b64Json: string }) {
+async function persistStreamedImage(input: { options: ImageStreamResponseOptions; filename: string; buffer: Buffer }) {
     if (input.options.storageMode !== 'fs') return;
-    const buffer = Buffer.from(input.b64Json, 'base64');
+    // 调用方刚把这张图解码过（签名校验 + 归一化），直接把字节写盘：
+    // 再传 base64 进来等于对 4MB 的字符串多解码一次，白占 CPU 和一份峰值内存。
     const filepath = path.join(resolveImageOutputDir(), input.filename);
-    await writeFileAtomic(filepath, buffer);
+    await writeFileAtomic(filepath, input.buffer);
     appLogger.info(`流式${input.options.modeLabel}：已保存图片 ${input.filename}`, {
         ...input.options.requestLogContext,
         filenames: [input.filename]
@@ -283,12 +284,15 @@ async function emitCompletedImage(
     if (!hasSupportedImageMagic(decodedBuffer)) {
         throw new Error('流式图片完成事件的 base64 不是有效图片。');
     }
-    const normalizedB64Json = (
-        await normalizeImageBuffer(decodedBuffer, runtime.options.outputFormat, runtime.options.targetDimensions)
-    ).toString('base64');
+    const normalizedBuffer = await normalizeImageBuffer(
+        decodedBuffer,
+        runtime.options.outputFormat,
+        runtime.options.targetDimensions
+    );
+    const normalizedB64Json = normalizedBuffer.toString('base64');
     const currentIndex = runtime.state.imageIndex;
     const filename = createImageFilename(runtime.batchId, currentIndex, runtime.options.outputFormat);
-    await persistStreamedImage({ options: runtime.options, filename, b64Json: normalizedB64Json });
+    await persistStreamedImage({ options: runtime.options, filename, buffer: normalizedBuffer });
 
     const imageData = createImageResult(
         filename,

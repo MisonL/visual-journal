@@ -3,7 +3,10 @@ import { clearAppLogEntriesForTest, readAppLogEntries } from './app-logger';
 import { createImageStreamResponse } from './image-stream-service';
 import { readSseEvents, upstreamEvents } from './sse-test-utils';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
@@ -190,6 +193,41 @@ describe('createImageStreamResponse', () => {
         assert.equal((doneEvent.images as Array<Record<string, unknown>>)[0].b64_json, undefined);
         assert.equal((doneEvent.images as Array<Record<string, unknown>>)[0].filename, events[1].filename);
         assert.equal(doneEvent.image_count, 1);
+    });
+
+    it('writes the normalized bytes to disk in fs storage mode', async () => {
+        // 落盘必须用归一化之后的字节：流式路径刚刚解码过一次图（签名校验 + 转换），
+        // 旧实现把 base64 再传进去、落盘时又解码一遍，等于对同一张图多解一次。
+        const root = await mkdtemp(path.join(os.tmpdir(), 'vj-stream-fs-'));
+        const previousRoot = process.env.WORKBENCH_ROOT;
+        const previousOutputDir = process.env.IMAGE_OUTPUT_DIR;
+        process.env.WORKBENCH_ROOT = root;
+        process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+        try {
+            const response = createImageStreamResponse({
+                stream: upstreamEvents([{ data: [{ b64_json: CONVERTIBLE_PNG_BASE64 }] }]),
+                modeLabel: '生成',
+                outputFormat: 'webp',
+                storageMode: 'fs',
+                apiKey: 'test-key',
+                model: 'gpt-image-2',
+                startedAtMs: 1000,
+                resolveActualCost,
+                logProviderDiagnostics: false
+            });
+            const events = await readSseEvents(response);
+            const filename = String(events[0].filename);
+            const bytes = await readFile(path.join(root, 'generated-images', filename));
+            assert.equal(bytes.subarray(8, 12).toString('ascii'), 'WEBP');
+            assert.equal(Buffer.from(String(events[0].b64_json), 'base64').equals(bytes), true);
+            assert.equal(events[0].path, `/api/image/${filename}`);
+        } finally {
+            if (previousRoot === undefined) delete process.env.WORKBENCH_ROOT;
+            else process.env.WORKBENCH_ROOT = previousRoot;
+            if (previousOutputDir === undefined) delete process.env.IMAGE_OUTPUT_DIR;
+            else process.env.IMAGE_OUTPUT_DIR = previousOutputDir;
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('can suppress provider dialect diagnostics for isolated stream tests', async () => {
