@@ -242,16 +242,21 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         this.insertArtifacts(artifacts);
     }
 
-    async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
+    async completeRequest(input: CompleteAgentRequestInput): Promise<boolean> {
         const now = input.now ?? new Date();
         const nowIso = isoDate(now);
-        const current = await this.getRequest(input.requestId);
+        // 同步取记录并立刻判断/写入，中间不 await：否则检查与更新之间
+        // 其它异步调用（回收、另一执行）可以插入并改掉归属或状态。
+        const current = [...this.requestsByIdempotencyKey.values()].find(
+            (record) => record.requestId === input.requestId
+        );
         // 归属围栏必须是严格相等：回收会清空 lease_owner 并把带产物的记录恢复成
         // succeeded，若这里允许 owner 为空，迟到的旧执行就能把已恢复的结果覆盖掉。
-        if (!current) return;
-        if (input.ownerId && current.leaseOwner !== input.ownerId) return;
+        if (!current) return false;
+        if (input.ownerId && current.leaseOwner !== input.ownerId) return false;
         // 终态吸收：failed/orphaned 不能被完成路径改写成 succeeded（与 failRequest 对称）。
-        if (current.status !== 'running' && current.status !== 'pending' && current.status !== 'succeeded') return;
+        if (current.status !== 'running' && current.status !== 'pending' && current.status !== 'succeeded')
+            return false;
         this.insertArtifacts(input.artifacts);
         this.updateRequestById(input.requestId, (record) => ({
             ...record,
@@ -263,6 +268,7 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
             // 跑赢 TTL 的长任务：完成时把回放窗口从完成时刻重新起算。
             expiresAt: terminalExpiryIso({ now, createdAt: record.createdAt, expiresAt: record.expiresAt })
         }));
+        return true;
     }
 
     async failRequest(input: FailAgentRequestInput): Promise<void> {

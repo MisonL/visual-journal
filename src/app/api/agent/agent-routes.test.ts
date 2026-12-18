@@ -2736,7 +2736,9 @@ describe('Agent route integration', () => {
                 return false;
             },
             async saveArtifacts() {},
-            async completeRequest() {},
+            async completeRequest() {
+                return true;
+            },
             async failRequest() {},
             async releaseRequest() {},
             async getRequest() {
@@ -2796,7 +2798,9 @@ describe('Agent route integration', () => {
                 return false;
             },
             async saveArtifacts() {},
-            async completeRequest() {},
+            async completeRequest() {
+                return true;
+            },
             async failRequest() {},
             async releaseRequest() {},
             async getRequest() {
@@ -3648,6 +3652,91 @@ describe('Agent route integration', () => {
         }
     });
 
+    it('does not return an uncommitted edit response when the completion fence rejects the write', async () => {
+        const { editImage } = await loadAgentRoutes();
+        const { setAgentStateStoreFactoryForTests } = await import('@/lib/agent-state-runtime');
+        let upstreamCalls = 0;
+        let failCalls = 0;
+        const requestId = 'edit-completion-fenced-request';
+        const upstream = await startImageUpstream(() => {
+            upstreamCalls += 1;
+            return { data: [{ b64_json: PNG_CONVERTIBLE_BASE64 }] };
+        });
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        setAgentStateStoreFactoryForTests(() => ({
+            async init() {},
+            async recoverExpiredRequests() {
+                return 0;
+            },
+            async purgeExpiredRequests() {
+                return 0;
+            },
+            async beginRequest() {
+                return {
+                    type: 'acquired',
+                    record: {
+                        requestId,
+                        idempotencyKey: 'edit-completion-fenced-key',
+                        requestHash: 'hash',
+                        mode: 'edit',
+                        status: 'running',
+                        requestJson: { fields: { prompt: 'state completion fenced' } },
+                        createdAt: '2026-05-12T00:00:00.000Z',
+                        updatedAt: '2026-05-12T00:00:00.000Z',
+                        expiresAt: '2026-05-13T00:00:00.000Z'
+                    }
+                };
+            },
+            async refreshRequestLease() {
+                return false;
+            },
+            async saveArtifacts() {},
+            // 回收/接管之后围栏拒绝写入：返回 false 而不是抛错。
+            async completeRequest() {
+                return false;
+            },
+            async failRequest() {
+                failCalls += 1;
+            },
+            async releaseRequest() {},
+            async getRequest() {
+                return undefined;
+            },
+            async getRequestByIdempotencyKey() {
+                return undefined;
+            },
+            async getArtifact() {
+                return undefined;
+            },
+            async listArtifactsForRequest() {
+                return [];
+            },
+            async listArtifactFilepaths() {
+                return [];
+            },
+            async deleteArtifact() {
+                return false;
+            }
+        }));
+
+        try {
+            const response = await editImage(agentEditRequest('edit-completion-fenced-key', 'state completion fenced'));
+
+            // 本次响应里的产物引用从未入库：必须按冲突返回，不能 200 带幽灵引用。
+            assert.equal(response.status, 409);
+            const body = await response.json();
+            assert.equal(body.error.code, 'request_in_progress');
+            assert.equal(body.error.retryable, true);
+            assert.equal(body.error.request_id, requestId);
+            assert.equal(JSON.stringify(body).includes('content_url'), false);
+            assert.equal(upstreamCalls, 1);
+            assert.equal(failCalls, 0);
+        } finally {
+            await upstream.close();
+        }
+    });
+
     it('rejects an oversized edit body before parsing the multipart form', async () => {
         const { editImage } = await loadAgentRoutes();
         process.env.AGENT_API_TOKEN = 'size-token-0123456789';
@@ -4439,7 +4528,9 @@ describe('Agent route integration', () => {
             async saveArtifacts() {
                 throw new Error('artifact metadata save failed');
             },
-            async completeRequest() {},
+            async completeRequest() {
+                return true;
+            },
             async failRequest(input: { requestId: string; error: { error: { retryable: boolean } } }) {
                 assert.equal(input.requestId, requestId);
                 assert.equal(input.error.error.retryable, true);

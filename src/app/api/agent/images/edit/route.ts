@@ -19,7 +19,12 @@ import {
 import { isAgentRequestAborted } from '@/lib/agent-request-abort';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { createRequestId } from '@/lib/agent-state-store';
-import { agentErrorResponse, normalizeAgentError, AGENT_NO_STORE_CACHE_CONTROL } from '@/lib/api-error-response';
+import {
+    AGENT_NO_STORE_CACHE_CONTROL,
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError
+} from '@/lib/api-error-response';
 import { appLogger } from '@/lib/app-logger';
 import { enforceGenerationRateLimit } from '@/lib/generation-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
@@ -102,11 +107,24 @@ export async function POST(request: NextRequest) {
             });
             throw persistenceError;
         }
+        let applied = true;
         try {
-            await completeAgentExecutionState(store, execution, ownerId);
+            applied = await completeAgentExecutionState(store, execution, ownerId);
         } catch (error) {
             appLogger.error('保存 Agent 编辑完成状态失败。', error);
             throw createCompletionPersistenceError();
+        }
+        if (!applied) {
+            // 同生成路由：归属围栏拒绝写入时本次响应里的产物引用从未入库。
+            return agentErrorResponse(
+                new AgentApiError({
+                    code: 'request_in_progress',
+                    message: '该请求已被回收或接管，本次结果未写入；请用同一 Idempotency-Key 重试。',
+                    status: 409,
+                    retryable: true
+                }),
+                requestId
+            );
         }
         return NextResponse.json(execution.response, { headers });
     } catch (error) {

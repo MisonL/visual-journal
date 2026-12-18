@@ -1485,8 +1485,8 @@ export async function completeAgentExecutionState(
     store: AgentStateStore,
     execution: AgentRequestExecutionResult,
     ownerId?: string
-): Promise<void> {
-    await store.completeRequest({
+): Promise<boolean> {
+    return store.completeRequest({
         requestId: execution.response.request_id,
         response: execution.stateResponse,
         artifacts: [],

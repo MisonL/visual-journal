@@ -33,6 +33,16 @@ describe('redactErrorText', () => {
         assert.equal(redactErrorText('Bearer abc123'), 'Bearer ***');
         assert.equal(redactErrorText('password=my secret value here'), 'password=***');
         assert.equal(redactErrorText('GET /api/v1/openapi.json returned 200'), 'GET /api/v1/openapi.json returned 200');
+        // 标点出现在值开头/中间也不能截断：password=hunter2!backup、!leading。
+        assert.equal(redactErrorText('password=hunter2!backup'), 'password=***');
+        assert.equal(redactErrorText('password=!leading'), 'password=***');
+        assert.equal(redactErrorText('password: ab'), 'password: ***');
+        assert.equal(redactErrorText('password: p@ss,w0rd'), 'password: ***');
+        // RFC 7616 Digest 参数列表整体抹掉，不能只换掉 "Digest username="。
+        assert.equal(
+            redactErrorText('Authorization: Digest username="alice", response="0123456789abcdef0123456789abcdef"'),
+            'Authorization: Digest ***'
+        );
     });
 
     it('keeps the known provider key formats redacted', () => {

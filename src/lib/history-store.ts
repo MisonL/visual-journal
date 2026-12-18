@@ -47,42 +47,26 @@ const HISTORY_TOMBSTONE_MAX_IDS = 500;
 // 墓碑只需要覆盖「旧的标签页内存快照」还可能回写的窗口；超过这个年龄的删除
 // 记录不再合并，也顺手把对应的 tab key 清掉，避免 localStorage 越积越多。
 const HISTORY_TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-let tombstoneTabIdCache: string | undefined;
+// 每个文档实例一个写入身份：sessionStorage 会被 window.open 出来的新上下文原样
+// 复制，两个活跃写方共用同一个 key 就又回到读改写丢更新的老问题。
+const HISTORY_TOMBSTONE_TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-function tombstoneTabId(): string {
-    if (tombstoneTabIdCache) return tombstoneTabIdCache;
-    // 用 sessionStorage 存标签页 id：刷新后仍是同一个标签页，墓碑 key 不会
-    // 每刷新一次就多一个；隐私模式/非浏览器环境退回随机 id。
-    if (typeof window === 'undefined') {
-        tombstoneTabIdCache = Math.random().toString(36).slice(2, 10);
-        return tombstoneTabIdCache;
+function mergeTombstones(left: HistoryTombstones, right: HistoryTombstones): HistoryTombstones {
+    const ids: Record<string, number> = { ...left.ids };
+    for (const [id, at] of Object.entries(right.ids)) {
+        if (!(id in ids) || at > ids[id]) ids[id] = at;
     }
-    try {
-        const existing = window.sessionStorage.getItem('openaiImageHistoryTombstoneTabId');
-        if (existing) {
-            tombstoneTabIdCache = existing;
-            return existing;
-        }
-        const created = Math.random().toString(36).slice(2, 10);
-        window.sessionStorage.setItem('openaiImageHistoryTombstoneTabId', created);
-        tombstoneTabIdCache = created;
-        return created;
-    } catch {
-        tombstoneTabIdCache = Math.random().toString(36).slice(2, 10);
-        return tombstoneTabIdCache;
-    }
+    const clearedAt =
+        left.clearedAt === undefined
+            ? right.clearedAt
+            : right.clearedAt === undefined
+              ? left.clearedAt
+              : Math.max(left.clearedAt, right.clearedAt);
+    return { ids, ...(clearedAt !== undefined ? { clearedAt } : {}) };
 }
 
-function tombstoneStorage():
-    (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'length' | 'key' | 'removeItem'>>) | undefined {
-    if (typeof window === 'undefined') return undefined;
-    try {
-        // 隐私模式/被策略禁用时读 window.localStorage 本身就会抛 SecurityError，
-        // 不能让它把历史合并整条链路打挂：没有墓碑就退化为旧行为。
-        return window.localStorage ?? undefined;
-    } catch {
-        return undefined;
-    }
+function ownTombstoneKey(): string {
+    return `${HISTORY_TOMBSTONE_KEY_PREFIX}${HISTORY_TOMBSTONE_TAB_ID}`;
 }
 
 function parseTombstoneJson(raw: string | null | undefined): HistoryTombstones {
@@ -103,22 +87,16 @@ function parseTombstoneJson(raw: string | null | undefined): HistoryTombstones {
     }
 }
 
-function mergeTombstones(left: HistoryTombstones, right: HistoryTombstones): HistoryTombstones {
-    const ids: Record<string, number> = { ...left.ids };
-    for (const [id, at] of Object.entries(right.ids)) {
-        if (!(id in ids) || at > ids[id]) ids[id] = at;
+function tombstoneStorage():
+    (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'length' | 'key' | 'removeItem'>>) | undefined {
+    if (typeof window === 'undefined') return undefined;
+    try {
+        // 隐私模式/被策略禁用时读 window.localStorage 本身就会抛 SecurityError，
+        // 不能让它把历史合并整条链路打挂：没有墓碑就退化为旧行为。
+        return window.localStorage ?? undefined;
+    } catch {
+        return undefined;
     }
-    const clearedAt =
-        left.clearedAt === undefined
-            ? right.clearedAt
-            : right.clearedAt === undefined
-              ? left.clearedAt
-              : Math.max(left.clearedAt, right.clearedAt);
-    return { ids, ...(clearedAt !== undefined ? { clearedAt } : {}) };
-}
-
-function ownTombstoneKey(): string {
-    return `${HISTORY_TOMBSTONE_KEY_PREFIX}${tombstoneTabId()}`;
 }
 
 function listTombstoneKeys(
@@ -151,6 +129,20 @@ export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTomb
     const ids: Record<string, number> = {};
     for (const [id, at] of Object.entries(merged.ids)) {
         if (at >= cutoff) ids[id] = at;
+    }
+    if (typeof storage.removeItem === 'function' && typeof storage.length === 'number') {
+        // 关掉标签页不会有人再来清理它的墓碑：超过保留期就顺手删掉整个 key，
+        // 否则每次开标签页都会往 localStorage 里留一份永久残留。
+        for (const key of listTombstoneKeys(storage)) {
+            if (key === ownTombstoneKey() || !key.startsWith(HISTORY_TOMBSTONE_KEY_PREFIX)) continue;
+            const parsed = parseTombstoneJson(storage.getItem(key));
+            const newest = Math.max(
+                0,
+                ...Object.values(parsed.ids),
+                parsed.clearedAt === undefined ? 0 : parsed.clearedAt
+            );
+            if (newest < cutoff) storage.removeItem(key);
+        }
     }
     return { ids, ...(merged.clearedAt !== undefined ? { clearedAt: merged.clearedAt } : {}) };
 }

@@ -133,7 +133,8 @@ export type AgentStateStore = {
      * 租约被接管的旧执行不能再往新执行的请求里混写产物行。
      */
     saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void>;
-    completeRequest(input: CompleteAgentRequestInput): Promise<void>;
+    /** 写入成功返回 true；归属围栏/终态围栏拒绝写入返回 false（调用方不能把响应里的产物当已入库）。 */
+    completeRequest(input: CompleteAgentRequestInput): Promise<boolean>;
     failRequest(input: FailAgentRequestInput): Promise<void>;
     /**
      * 放弃一条请求记录，让同一个 idempotency key 可以重新发起。

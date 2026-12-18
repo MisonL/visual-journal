@@ -372,7 +372,7 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         return { type: 'acquired', record: this.mapRequestRow(this.getRequestRow(input.idempotencyKey)!) };
     }
 
-    async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
+    async completeRequest(input: CompleteAgentRequestInput): Promise<boolean> {
         const db = this.requireDb();
         const now = input.now ?? new Date();
         const nowIso = isoDate(now);
@@ -396,11 +396,13 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
                 )
                 .run(...(params as never[]));
             // 租约已经不在自己手里：结果属于别人，连产物都不该落库。
-            if (result.changes === 0) return;
+            if (result.changes === 0) return false;
             this.insertArtifacts(input.artifacts);
+            return true;
         });
         // 事务里先读后写：deferred 事务会在升级写锁时撞 SQLITE_BUSY_SNAPSHOT。
-        transaction.immediate();
+        const applied = transaction.immediate();
+        return applied;
     }
 
     async saveArtifacts(artifacts: AgentArtifactRecord[], ownerId?: string): Promise<void> {

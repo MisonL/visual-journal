@@ -257,7 +257,11 @@ async function persistAgentJobSuccess(
         return;
     }
     try {
-        await completeAgentExecutionState(store, execution, ownerId);
+        const applied = await completeAgentExecutionState(store, execution, ownerId);
+        if (!applied) {
+            // 围栏拒绝写入：记录已经属于接管方或已回收，轮询会读到那份结果。
+            appLogger.warn('Agent job 完成状态未写入（归属已失效）。', { requestId });
+        }
     } catch (error) {
         appLogger.error('保存 Agent job 完成状态失败。', error);
         await failAgentJob(store, requestId, createCompletionPersistenceError(), ownerId);

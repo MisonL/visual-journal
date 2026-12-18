@@ -21,9 +21,15 @@ export function redactErrorText(text: string): string {
         .replace(/\b[rsp]k_(?:live|test)_[0-9A-Za-z]{10,}/g, 'pk_***')
         // RFC 6750 的 token68 字符集：base64/base64url 的 + / = 与 ~ 都要吃掉，
         // 否则 `Bearer abc+/xyz=` 只被替换掉前半段，后半段原样留在日志里。
-        // 认证头里的 scheme 值不管是 Bearer 还是 Basic/Digest 都要整段抹掉；
+        // RFC 7616 Digest 是 `key=value, key="value"` 参数列表而不是单 token：
+        // 必须整段抹掉，只换掉 "Digest username=" 会把响应值和用户名留在日志里。
+        .replace(
+            /\bDigest\s+[A-Za-z0-9._-]+\s*=\s*(?:"[^"]*"|[^,\s]+)(?:\s*,\s*[A-Za-z0-9._-]+\s*=\s*(?:"[^"]*"|[^,\s]+))*/gi,
+            'Digest ***'
+        )
+        // 认证头里的 scheme 值不管是 Bearer 还是 Basic 都要整段抹掉；
         // 短值（abc123）曾经因 {8,} 门槛被放过，凭据没有「短到不用藏」这回事。
-        .replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '$1 ***');
+        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '$1 ***');
     // 键名明确的凭据（JSON 字段或 key=value）：值本身没有 sk- 之类前缀时
     // 也要抹掉，否则 { "authorization": "..." } 或 apiKey=... 会原样进日志。
     // key=value 形式允许值里带空格（密码常含空格），只在新行/引号/逗号处停：
@@ -33,15 +39,15 @@ export function redactErrorText(text: string): string {
             /(\\?"(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|client[_-]?secret|password)\\?"\s*:\s*\\?")((?:[^"\\]|\\.)*?)(\\?")/gi,
             '$1***$3'
         )
-        // `key: value` 形式（日志、表单回显）：值可以带空格，一直抹到行尾/引号/逗号，
-        // 否则 `password: my secret value` 只剩前半段。
+        // `key: value` 形式（日志、表单回显）：值可以带空格和标点，一直抹到行尾/引号，
+        // 否则 `password: my secret value` 只剩前半段、`p@ss,w0rd` 在逗号处截断。
         .replace(
-            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*:\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[ \t])([^ \t\r\n"'`,][^\r\n"'`,]{3,})/gi,
+            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*:\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[ \t])([^ \t\r\n"'`][^\r\n"'`]*)/gi,
             '$1***'
         )
         // `key=value` 形式（query、header）：值到空白/&/,/; 为止。
         .replace(
-            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*=\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[&; \t])([A-Za-z0-9._~+/=-]{1,}(?:[ \t]+[A-Za-z0-9._~+/=-]+)*)/gi,
+            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*=\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[&; \t])([^\s&;'\",)}{\r\n]+(?:[ \t]+[^\s&;'\",)}{\r\n]+)*)/gi,
             '$1***'
         );
 

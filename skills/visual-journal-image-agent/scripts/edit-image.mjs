@@ -717,7 +717,7 @@ async function runPageSseEdit() {
                     result: checkedResult,
                     baseUrl,
                     responseMode: options.responseMode,
-                    defaultOutputFormat: DEFAULT_PAGE_OUTPUT_FORMAT
+                    defaultOutputFormat: readOutputFormat(options)
                 }),
                 routing,
                 { dimensionChecked: true }
@@ -742,7 +742,7 @@ function formatPageSseDimensionCheckInput(result) {
         result,
         baseUrl,
         responseMode: 'both',
-        defaultOutputFormat: DEFAULT_PAGE_OUTPUT_FORMAT
+        defaultOutputFormat: readOutputFormat(options)
     });
 }
 
@@ -770,7 +770,7 @@ if (routingGuidance.transport === 'page_sse') {
             fallbackEndpoint: '/api/agent/images/edit',
             errorMessage,
             baseUrl,
-            defaultOutputFormat: DEFAULT_PAGE_OUTPUT_FORMAT
+            defaultOutputFormat: readOutputFormat(options)
         });
         console.error(JSON.stringify(buildFailureOutput(failureOutput, buildPageSseEditRouting()), null, 2));
         process.exit(1);

@@ -1539,7 +1539,13 @@ export default function HomePage() {
                     pendingDbImageLoadsRef.current.delete(filename);
                     // 等待期间组件已卸载、条目已删除或历史被清空：这条 URL 没人会撤销，
                     // 直接丢弃（blob 由 GC 回收，不创建 objectURL）。
-                    if (componentUnmountedRef.current || blobUrlCacheEpochRef.current !== cacheEpoch) return;
+                    if (componentUnmountedRef.current) return;
+                    if (blobUrlCacheEpochRef.current !== cacheEpoch) {
+                        // 期间发生过删除/清空：这条结果作废，但要触发一次重渲染，
+                        // 让仍然存在的图片重新发起加载，否则卡片会一直停在占位。
+                        bumpBlobUrlVersion((current) => current + 1);
+                        return;
+                    }
                     if (!record?.blob) {
                         missingDbImageRef.current.add(filename);
                         return;
@@ -1605,7 +1611,11 @@ export default function HomePage() {
                 } finally {
                     pendingThumbnailLoadsRef.current.delete(filename);
                 }
-                if (componentUnmountedRef.current || blobUrlCacheEpochRef.current !== thumbnailEpoch) return;
+                if (componentUnmountedRef.current) return;
+                if (blobUrlCacheEpochRef.current !== thumbnailEpoch) {
+                    bumpBlobUrlVersion((current) => current + 1);
+                    return;
+                }
                 thumbnailUrlCacheRef.current.set(filename, URL.createObjectURL(thumbnail));
                 bumpBlobUrlVersion((current) => current + 1);
             });
@@ -1628,6 +1638,9 @@ export default function HomePage() {
     React.useEffect(() => {
         const cache = blobUrlCacheRef.current;
         const thumbnailCache = thumbnailUrlCacheRef.current;
+        // StrictMode 会 setup → cleanup → setup，卸载标记必须在新一次 setup 里复位，
+        // 否则开发模式下第二次挂载之后所有异步图片加载都会被当成「已卸载」丢掉。
+        componentUnmountedRef.current = false;
         blobUrlCacheEpochRef.current += 1;
         return () => {
             componentUnmountedRef.current = true;

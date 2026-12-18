@@ -280,7 +280,7 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         return (result.rowCount ?? 0) > 0;
     }
 
-    async completeRequest(input: CompleteAgentRequestInput): Promise<void> {
+    async completeRequest(input: CompleteAgentRequestInput): Promise<boolean> {
         const client = await this.pool.connect();
         const nowIso = isoDate(input.now ?? new Date());
         try {
@@ -300,10 +300,12 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
                 params
             );
             // 租约已经不在自己手里：结果属于别人，产物也不该落库。
-            if ((result.rowCount ?? 0) > 0) {
+            const applied = (result.rowCount ?? 0) > 0;
+            if (applied) {
                 await this.insertArtifacts(client, input.artifacts);
             }
             await client.query('COMMIT');
+            return applied;
         } catch (error) {
             await client.query('ROLLBACK');
             throw error;

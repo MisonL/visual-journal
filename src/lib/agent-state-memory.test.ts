@@ -91,6 +91,61 @@ describe('MemoryAgentStateStore', () => {
         assert.equal(replay.type, 'replay');
     });
 
+    it('rejects a late completion after recovery and reports it to the caller', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'memory late complete' };
+        const requestHash = hashAgentPayload(requestJson);
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-memory-late-complete',
+            requestHash,
+            mode: 'generate',
+            requestJson,
+            leaseMs: 100,
+            ttlSeconds: 60,
+            now: new Date('2026-05-12T00:00:00.000Z')
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const ownerId = begin.record.leaseOwner!;
+        await store.saveArtifacts([buildArtifact({ id: 'artifact-memory-late', requestId: begin.record.requestId })]);
+        await store.recoverExpiredRequests(new Date('2026-05-12T00:00:01.000Z'));
+        const recovered = await store.getRequest(begin.record.requestId);
+        assert.equal(recovered?.status, 'succeeded');
+        assert.equal(recovered?.leaseOwner, undefined);
+        const recoveredResponse = JSON.stringify(recovered?.responseJson);
+
+        // 迟到的旧执行必须拿到 false：路由据此返回 409，而不是把引用未入库
+        // 产物的响应当成功返回给调用方。
+        const applied = await store.completeRequest({
+            requestId: begin.record.requestId,
+            response: {
+                request_id: begin.record.requestId,
+                idempotency_key: 'idem-memory-late-complete',
+                cached: false,
+                created_at: '2026-05-12T00:00:02.000Z',
+                images: [
+                    {
+                        id: 'ghost-artifact',
+                        filename: 'ghost.png',
+                        content_url: '/api/agent/artifacts/ghost-artifact/content',
+                        metadata_url: '/api/agent/artifacts/ghost-artifact',
+                        output_format: 'png',
+                        mime_type: 'image/png',
+                        size_bytes: 1,
+                        width: null,
+                        height: null
+                    }
+                ]
+            },
+            artifacts: [],
+            ownerId
+        });
+        const after = await store.getRequest(begin.record.requestId);
+
+        assert.equal(applied, false);
+        assert.equal(JSON.stringify(after?.responseJson), recoveredResponse);
+    });
+
     it('keeps refreshed running requests out of recovery', async () => {
         const store = new MemoryAgentStateStore();
         await store.init();

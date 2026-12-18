@@ -240,6 +240,7 @@ describe('completeAgentExecutionState', () => {
             ...createReplayStore([]),
             async completeRequest(input) {
                 completedArtifacts = input.artifacts;
+                return true;
             }
         };
 
@@ -299,7 +300,9 @@ function createReplayStore(artifacts: AgentArtifactRecord[]): AgentStateStore {
             return false;
         },
         async saveArtifacts() {},
-        async completeRequest() {},
+        async completeRequest() {
+            return true;
+        },
         async failRequest() {},
         async releaseRequest() {},
         async getRequest() {
@@ -392,6 +395,7 @@ describe('deleteAgentArtifactFiles', () => {
             },
             async completeRequest(input) {
                 completed.push(input.requestId);
+                return true;
             }
         };
 
