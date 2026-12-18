@@ -32,10 +32,16 @@ export async function GET(request: NextRequest) {
 
     try {
         const store = await getWebuiImageRetentionStore();
-        return NextResponse.json({ filenames: await store.listPermanentFilenames() });
+        return NextResponse.json(
+            { filenames: await store.listPermanentFilenames() },
+            { headers: { 'Cache-Control': 'private, no-store' } }
+        );
     } catch (error) {
         appLogger.error('读取自动清理保护状态失败。', error);
-        return NextResponse.json({ error: '读取自动清理保护状态失败。' }, { status: 500 });
+        return NextResponse.json(
+            { error: '读取自动清理保护状态失败。' },
+            { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
+        );
     }
 }
 

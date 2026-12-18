@@ -1423,7 +1423,7 @@ describe('Agent skill script argument validation (2/4)', () => {
                         response.writeHead(200, { 'content-type': 'text/event-stream' });
                         response.end(
                             [
-                                'data: {"type":"completed","filename":"edit.png","b64_json":"edit-base64","path":"/api/image/edit.png","output_format":"png"}',
+                                'data: {"type":"completed","filename":"edit.png","b64_json":"edit-base64","path":"/api/image/edit.png"}',
                                 '',
                                 'data: {"type":"error","error":"upstream died","partial_image_count":1,"images":[{"filename":"edit.png","path":"/api/image/edit.png","output_format":"png"}]}',
                                 '',
@@ -1438,7 +1438,16 @@ describe('Agent skill script argument validation (2/4)', () => {
                 async (baseUrl) => {
                     const result = await runSkillScriptAsync(
                         'edit-image.mjs',
-                        ['--allow-billable', '--page-sse', '--size', '3072x2048', '--quality', 'high', imagePath, 'prompt'],
+                        [
+                            '--allow-billable',
+                            '--page-sse',
+                            '--size',
+                            '3072x2048',
+                            '--quality',
+                            'high',
+                            imagePath,
+                            'prompt'
+                        ],
                         { GPT_IMAGE_PLAYGROUND_URL: baseUrl }
                     );
 
@@ -1449,6 +1458,8 @@ describe('Agent skill script argument validation (2/4)', () => {
                     assert.equal(body.error.partial_images.length, 1);
                     assert.equal(body.error.partial_images[0].filename, 'edit.png');
                     assert.equal(body.error.partial_images[0].b64_json, 'edit-base64');
+                    // 失败输出缺 output_format 时按编辑默认格式（webp）标注，不能写成 png。
+                    assert.equal(body.error.partial_images[0].output_format, 'webp');
                 }
             );
         } finally {

@@ -2,7 +2,12 @@ import { assertAgentAuthorized } from '@/lib/agent-auth';
 import { deleteAgentArtifactFiles } from '@/lib/agent-image-service';
 import { ensureAgentStateStoreReady } from '@/lib/agent-state-runtime';
 import { artifactRecordToResponseItem, createRequestId } from '@/lib/agent-state-store';
-import { AgentApiError, agentErrorResponse, normalizeAgentError } from '@/lib/api-error-response';
+import {
+    AGENT_NO_STORE_CACHE_CONTROL,
+    AgentApiError,
+    agentErrorResponse,
+    normalizeAgentError
+} from '@/lib/api-error-response';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -49,7 +54,15 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
                 retryable: false
             });
         }
-        return NextResponse.json({ deleted: true, id }, { headers: { 'X-Request-Id': requestId } });
+        return NextResponse.json(
+            { deleted: true, id },
+            {
+                headers: {
+                    'X-Request-Id': requestId,
+                    'Cache-Control': AGENT_NO_STORE_CACHE_CONTROL
+                }
+            }
+        );
     } catch (error) {
         return agentErrorResponse(normalizeAgentError(error), requestId);
     }

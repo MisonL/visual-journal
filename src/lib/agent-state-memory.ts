@@ -246,7 +246,10 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         const now = input.now ?? new Date();
         const nowIso = isoDate(now);
         const current = await this.getRequest(input.requestId);
-        if (!current || !ownsRequestLease(current, input.ownerId)) return;
+        // 归属围栏必须是严格相等：回收会清空 lease_owner 并把带产物的记录恢复成
+        // succeeded，若这里允许 owner 为空，迟到的旧执行就能把已恢复的结果覆盖掉。
+        if (!current) return;
+        if (input.ownerId && current.leaseOwner !== input.ownerId) return;
         // 终态吸收：failed/orphaned 不能被完成路径改写成 succeeded（与 failRequest 对称）。
         if (current.status !== 'running' && current.status !== 'pending' && current.status !== 'succeeded') return;
         this.insertArtifacts(input.artifacts);

@@ -831,10 +831,15 @@ async function runTask(task) {
               })
             : { failureOutput, summary };
         const output = attachSummary(enriched.failureOutput, enriched.summary);
+        // manifest 是追加式审计/续跑文件，历史上从不写 base64（成功记录走
+        // sanitizeImageResponse）；失败条目的 partial_images 也要同样净化，
+        // 否则部分成功的失败任务会把整批已付费图片的 base64 永久写进磁盘。
+        // 完整字节仍然只在 stdout 的 results[] 里交给调用方。
+        const manifestFailure = sanitizeFailurePartialImages(failure);
         appendManifest(manifestPath, {
             ...baseManifestEntry(task),
             status: 'failed',
-            ...failure,
+            ...manifestFailure,
             ...(enriched.failureOutput.agent_failure_diagnostics
                 ? { agent_failure_diagnostics: enriched.failureOutput.agent_failure_diagnostics }
                 : {}),
@@ -944,6 +949,18 @@ function addAttemptMetadata(result, rootTask, attempt) {
         attempt,
         max_attempts: options.maxAttempts,
         ...(attempt > 1 ? { root_idempotency_key: rootTask.idempotencyKey } : {})
+    };
+}
+
+function sanitizeFailurePartialImages(failure) {
+    const partialImages = failure?.error?.partial_images;
+    if (!failure?.error || !Array.isArray(partialImages) || partialImages.length === 0) return failure;
+    return {
+        ...failure,
+        error: {
+            ...failure.error,
+            partial_images: sanitizeImageResponse({ images: partialImages }).images
+        }
     };
 }
 
@@ -1339,7 +1356,8 @@ async function postPageSseTask(task, routing) {
             error,
             fallbackEndpoint: routing.fallback_endpoint,
             errorMessage,
-            baseUrl
+            baseUrl,
+            defaultOutputFormat: readOutputFormat(task.raw)
         });
         const taskError = new Error(pageSseFailure.error?.message || errorMessage(error));
         taskError.pageSseFailure = pageSseFailure;

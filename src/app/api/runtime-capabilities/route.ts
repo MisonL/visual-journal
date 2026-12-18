@@ -27,6 +27,15 @@ const RESPONSES_IMAGE_BACKEND_OPTIONAL_ENV = ['OPENAI_RESPONSES_API_MODEL'] as c
 
 const capabilityLogThrottle = createLogThrottle();
 
+// 能力摘要含渠道健康、队列容量和内部配置：鉴权视图必须逐次回源，
+// 不能被共享反代缓存后对未授权请求复用。
+function jsonNoStore(body: unknown, init?: { status?: number }) {
+    return NextResponse.json(body, {
+        ...init,
+        headers: { 'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate' }
+    });
+}
+
 export async function GET(request?: NextRequest) {
     try {
         const authorized = isRuntimeCapabilitiesAuthorized(request);
@@ -34,7 +43,7 @@ export async function GET(request?: NextRequest) {
         // 页面只能靠 cookie 证明身份（未鉴权 HTTP 调用拿不到渠道健康等内部信息）：
         // 这条路径只需要几个默认值，不必为每个未鉴权请求构建渠道健康、队列和清理摘要。
         if (!authorized && pageCanAuthenticate) {
-            return NextResponse.json(buildMinimalPublicCapabilities());
+            return jsonNoStore(buildMinimalPublicCapabilities());
         }
         const serverChannelState = getServerChannelState();
         const summary = getChannelPoolSummary(serverChannelState.config);
@@ -158,9 +167,9 @@ export async function GET(request?: NextRequest) {
                     : {})
             }
         };
-        if (authorized) return NextResponse.json(responseBody);
+        if (authorized) return jsonNoStore(responseBody);
         // 没配访问码的部署里页面无法用 cookie 证明身份：退回完整结构的脱敏视图。
-        return NextResponse.json(redactRuntimeCapabilities(responseBody));
+        return jsonNoStore(redactRuntimeCapabilities(responseBody));
     } catch (error) {
         const message = error instanceof Error ? error.message : '配置错误';
         // 完整原因只给通过鉴权的调用方（运维排障要用），未授权一律回固定文案：
@@ -169,7 +178,7 @@ export async function GET(request?: NextRequest) {
         if (capabilityLogThrottle.shouldLog('summary-failed')) {
             appLogger.error('读取运行态能力摘要失败（同类日志每分钟最多一条）。', { error: message });
         }
-        return NextResponse.json(
+        return jsonNoStore(
             isRuntimeCapabilitiesAuthorized(request)
                 ? { error: message, code: 'runtime_capabilities_failed' }
                 : { error: '读取运行态配置失败。', code: 'runtime_capabilities_failed' },

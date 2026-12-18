@@ -9,6 +9,11 @@ export interface HistoryStorageBackend {
     replaceAll(entries: HistoryMetadata[]): Promise<void>;
     clear(): Promise<void>;
     /**
+     * 可选：只删 timestamp <= 时间点 的条目。整库清空用它代替 clear()，
+     * 否则清空期间别的标签页刚保存的新条目会被一起抹掉，墓碑也救不回来。
+     */
+    removeBefore?(timestamp: number): Promise<void>;
+    /**
      * 可选：在同一事务里把「本标签页的快照」与「库里当前的行」合并后写回，
      * 返回真正落盘的列表。knownIds 是本标签页上一轮见过的条目 id：
      * 库里有、快照没有、且 knownIds 里也没有的，只能是别的标签页刚写的，
@@ -37,9 +42,39 @@ export type HistoryTombstones = {
 };
 
 export const HISTORY_TOMBSTONE_STORAGE_KEY = 'openaiImageHistoryTombstones';
+const HISTORY_TOMBSTONE_KEY_PREFIX = `${HISTORY_TOMBSTONE_STORAGE_KEY}.`;
 const HISTORY_TOMBSTONE_MAX_IDS = 500;
+// 墓碑只需要覆盖「旧的标签页内存快照」还可能回写的窗口；超过这个年龄的删除
+// 记录不再合并，也顺手把对应的 tab key 清掉，避免 localStorage 越积越多。
+const HISTORY_TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+let tombstoneTabIdCache: string | undefined;
 
-function tombstoneStorage(): Pick<Storage, 'getItem' | 'setItem'> | undefined {
+function tombstoneTabId(): string {
+    if (tombstoneTabIdCache) return tombstoneTabIdCache;
+    // 用 sessionStorage 存标签页 id：刷新后仍是同一个标签页，墓碑 key 不会
+    // 每刷新一次就多一个；隐私模式/非浏览器环境退回随机 id。
+    if (typeof window === 'undefined') {
+        tombstoneTabIdCache = Math.random().toString(36).slice(2, 10);
+        return tombstoneTabIdCache;
+    }
+    try {
+        const existing = window.sessionStorage.getItem('openaiImageHistoryTombstoneTabId');
+        if (existing) {
+            tombstoneTabIdCache = existing;
+            return existing;
+        }
+        const created = Math.random().toString(36).slice(2, 10);
+        window.sessionStorage.setItem('openaiImageHistoryTombstoneTabId', created);
+        tombstoneTabIdCache = created;
+        return created;
+    } catch {
+        tombstoneTabIdCache = Math.random().toString(36).slice(2, 10);
+        return tombstoneTabIdCache;
+    }
+}
+
+function tombstoneStorage():
+    (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'length' | 'key' | 'removeItem'>>) | undefined {
     if (typeof window === 'undefined') return undefined;
     try {
         // 隐私模式/被策略禁用时读 window.localStorage 本身就会抛 SecurityError，
@@ -50,11 +85,9 @@ function tombstoneStorage(): Pick<Storage, 'getItem' | 'setItem'> | undefined {
     }
 }
 
-export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTombstones {
-    if (!storage) return { ids: {} };
+function parseTombstoneJson(raw: string | null | undefined): HistoryTombstones {
+    if (!raw) return { ids: {} };
     try {
-        const raw = storage.getItem(HISTORY_TOMBSTONE_STORAGE_KEY);
-        if (!raw) return { ids: {} };
         const parsed = JSON.parse(raw) as { ids?: unknown; clearedAt?: unknown };
         const ids: Record<string, number> = {};
         if (parsed.ids && typeof parsed.ids === 'object' && !Array.isArray(parsed.ids)) {
@@ -70,15 +103,75 @@ export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTomb
     }
 }
 
-function writeHistoryTombstones(tombstones: HistoryTombstones, storage: Pick<Storage, 'setItem'>): void {
-    const entries = Object.entries(tombstones.ids);
+function mergeTombstones(left: HistoryTombstones, right: HistoryTombstones): HistoryTombstones {
+    const ids: Record<string, number> = { ...left.ids };
+    for (const [id, at] of Object.entries(right.ids)) {
+        if (!(id in ids) || at > ids[id]) ids[id] = at;
+    }
+    const clearedAt =
+        left.clearedAt === undefined
+            ? right.clearedAt
+            : right.clearedAt === undefined
+              ? left.clearedAt
+              : Math.max(left.clearedAt, right.clearedAt);
+    return { ids, ...(clearedAt !== undefined ? { clearedAt } : {}) };
+}
+
+function ownTombstoneKey(): string {
+    return `${HISTORY_TOMBSTONE_KEY_PREFIX}${tombstoneTabId()}`;
+}
+
+function listTombstoneKeys(
+    storage: Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'length' | 'key' | 'removeItem'>>
+): string[] {
+    const keys = new Set<string>();
+    // 旧版本写的单键，以及本标签页自己的 key。
+    keys.add(HISTORY_TOMBSTONE_STORAGE_KEY);
+    keys.add(ownTombstoneKey());
+    if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+        for (let index = 0; index < storage.length; index += 1) {
+            const key = storage.key(index);
+            if (key && key.startsWith(HISTORY_TOMBSTONE_KEY_PREFIX)) keys.add(key);
+        }
+    }
+    return [...keys];
+}
+
+export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTombstones {
+    if (!storage) return { ids: {} };
+    let merged: HistoryTombstones = { ids: {} };
+    let latestAt = 0;
+    for (const key of listTombstoneKeys(storage)) {
+        const parsed = parseTombstoneJson(storage.getItem(key));
+        merged = mergeTombstones(merged, parsed);
+        for (const at of Object.values(parsed.ids)) latestAt = Math.max(latestAt, at);
+        if (parsed.clearedAt !== undefined) latestAt = Math.max(latestAt, parsed.clearedAt);
+    }
+    const cutoff = Date.now() - HISTORY_TOMBSTONE_MAX_AGE_MS;
+    const ids: Record<string, number> = {};
+    for (const [id, at] of Object.entries(merged.ids)) {
+        if (at >= cutoff) ids[id] = at;
+    }
+    return { ids, ...(merged.clearedAt !== undefined ? { clearedAt: merged.clearedAt } : {}) };
+}
+
+function writeOwnTombstones(tombstones: HistoryTombstones, storage: Pick<Storage, 'setItem'>): void {
+    const cutoff = Date.now() - HISTORY_TOMBSTONE_MAX_AGE_MS;
+    const entries = Object.entries(tombstones.ids).filter(([, at]) => at >= cutoff);
+    let ids = Object.fromEntries(entries);
     if (entries.length > HISTORY_TOMBSTONE_MAX_IDS) {
         // 只留最近的若干个，避免 localStorage 被墓碑撑满。
         const kept = entries.sort((left, right) => right[1] - left[1]).slice(0, HISTORY_TOMBSTONE_MAX_IDS);
-        tombstones = { ...tombstones, ids: Object.fromEntries(kept) };
+        ids = Object.fromEntries(kept);
     }
+    const next: HistoryTombstones = {
+        ids,
+        ...(tombstones.clearedAt !== undefined ? { clearedAt: tombstones.clearedAt } : {})
+    };
     try {
-        storage.setItem(HISTORY_TOMBSTONE_STORAGE_KEY, JSON.stringify(tombstones));
+        // 每个标签页只写自己的 key，读的时候合并所有 key：跨标签页不再有
+        // 「两边同时读改写、后写的覆盖先写的」丢更新窗口。
+        storage.setItem(ownTombstoneKey(), JSON.stringify(next));
     } catch {
         // 墓碑写不进去只影响跨标签页删除传播，不阻塞历史本身。
     }
@@ -88,14 +181,18 @@ export function recordHistoryDeletedIds(ids: string[], now = Date.now(), storage
     if (!storage) return;
     const valid = ids.filter((id) => typeof id === 'string' && id.length > 0);
     if (valid.length === 0) return;
-    const tombstones = readHistoryTombstones(storage);
-    for (const id of valid) tombstones.ids[id] = now;
-    writeHistoryTombstones(tombstones, storage);
+    const own = parseTombstoneJson(storage.getItem(ownTombstoneKey()));
+    for (const id of valid) own.ids[id] = now;
+    writeOwnTombstones(own, storage);
 }
 
 export function recordHistoryClearedAt(now = Date.now(), storage = tombstoneStorage()): void {
     if (!storage) return;
-    writeHistoryTombstones({ ids: {}, clearedAt: now }, storage);
+    const own = parseTombstoneJson(storage.getItem(ownTombstoneKey()));
+    writeOwnTombstones(
+        { ids: {}, clearedAt: own.clearedAt === undefined ? now : Math.max(own.clearedAt, now) },
+        storage
+    );
 }
 
 function isTombstoned(entry: HistoryMetadata, tombstones: HistoryTombstones | undefined): boolean {
@@ -142,7 +239,11 @@ export async function saveStoredHistory(backend: HistoryStorageBackend, entries:
     await backend.replaceAll(normalizeHistoryEntries(entries));
 }
 
-export async function clearStoredHistory(backend: HistoryStorageBackend): Promise<void> {
+export async function clearStoredHistory(backend: HistoryStorageBackend, clearedAt?: number): Promise<void> {
+    if (clearedAt !== undefined && backend.removeBefore) {
+        await backend.removeBefore(clearedAt);
+        return;
+    }
     await backend.clear();
 }
 
@@ -179,6 +280,7 @@ export function createDexieHistoryBackend(
         toArray(): Promise<HistoryMetadata[]>;
         clear(): Promise<void>;
         bulkPut(items: HistoryMetadata[]): Promise<unknown>;
+        where?(index: string): { belowOrEqual(value: number): { delete(): Promise<unknown> } };
     },
     runInTransaction: <T>(body: () => Promise<T>) => Promise<T>
 ): HistoryStorageBackend {
@@ -202,6 +304,19 @@ export function createDexieHistoryBackend(
                 if (merged.length > 0) await table.bulkPut(merged);
                 return merged;
             }),
-        clear: () => runInTransaction(() => table.clear())
+        clear: () => runInTransaction(() => table.clear()),
+        removeBefore: (timestamp) =>
+            runInTransaction(async () => {
+                if (typeof table.where === 'function') {
+                    await table.where('timestamp').belowOrEqual(timestamp).delete();
+                    return;
+                }
+                const stored = await table.toArray();
+                const kept = stored.filter(
+                    (entry) => typeof entry.timestamp === 'number' && entry.timestamp > timestamp
+                );
+                await table.clear();
+                if (kept.length > 0) await table.bulkPut(kept);
+            })
     };
 }

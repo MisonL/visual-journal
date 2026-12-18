@@ -379,50 +379,45 @@ async function pruneOrphanedIndexedDbImages(
  */
 const THUMBNAIL_JOB_CONCURRENCY = 4;
 
-const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';
+const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil.';
+// 旧版本把各标签页的到期时间写进同一个 JSON map，读改写会互相覆盖；新版本
+// 每个标签页只写自己的 key，读取时扫描前缀合并，跨标签页不再有丢更新的窗口。
+const GENERATION_ACTIVITY_LEGACY_KEY = 'openaiImageGenerationActiveUntil';
 const GENERATION_ACTIVITY_TTL_MS = 10 * 60 * 1000;
 // 每个标签页一个随机 id：标记按标签页存，两个标签页同时生成时互不覆盖，
 // 也不会出现「先结束的一方把另一方的标记清掉」。
 const GENERATION_ACTIVITY_TAB_ID = Math.random().toString(36).slice(2, 10);
 let generationActivityRefreshTimer: number | null = null;
 
-function readGenerationActivityMap(): Record<string, number> {
-    const raw = localStorage.getItem(GENERATION_ACTIVITY_KEY);
-    if (!raw) return {};
+function generationActivityKey(tabId: string): string {
+    return `${GENERATION_ACTIVITY_KEY}${tabId}`;
+}
+
+function readLegacyGenerationActivity(now: number): boolean {
+    const raw = localStorage.getItem(GENERATION_ACTIVITY_LEGACY_KEY);
+    if (!raw) return false;
     try {
         const parsed = JSON.parse(raw) as unknown;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const map: Record<string, number> = {};
-            for (const [tabId, activeUntil] of Object.entries(parsed as Record<string, unknown>)) {
-                if (typeof activeUntil === 'number' && Number.isFinite(activeUntil)) map[tabId] = activeUntil;
-            }
-            return map;
+            return Object.entries(parsed as Record<string, unknown>).some(
+                ([tabId, activeUntil]) =>
+                    tabId !== GENERATION_ACTIVITY_TAB_ID && typeof activeUntil === 'number' && activeUntil > now
+            );
         }
     } catch {
-        // 旧版本写的是单个数字：按「另一个标签页仍在生成」处理，等它自然过期。
+        // 旧版本写的是单个数字。
     }
     const legacyActiveUntil = Number(raw);
-    return Number.isFinite(legacyActiveUntil) ? { legacy: legacyActiveUntil } : {};
-}
-
-function writeGenerationActivityMap(map: Record<string, number>): void {
-    const now = Date.now();
-    for (const [tabId, activeUntil] of Object.entries(map)) {
-        if (activeUntil <= now) delete map[tabId];
-    }
-    if (Object.keys(map).length === 0) {
-        localStorage.removeItem(GENERATION_ACTIVITY_KEY);
-        return;
-    }
-    localStorage.setItem(GENERATION_ACTIVITY_KEY, JSON.stringify(map));
+    return Number.isFinite(legacyActiveUntil) && legacyActiveUntil > now;
 }
 
 function markGenerationActivity(active: boolean): void {
     try {
         if (active) {
-            const map = readGenerationActivityMap();
-            map[GENERATION_ACTIVITY_TAB_ID] = Date.now() + GENERATION_ACTIVITY_TTL_MS;
-            writeGenerationActivityMap(map);
+            localStorage.setItem(
+                generationActivityKey(GENERATION_ACTIVITY_TAB_ID),
+                String(Date.now() + GENERATION_ACTIVITY_TTL_MS)
+            );
             // 10 分钟 TTL 对长批量不够：生成期间按 TTL/3 续期，避免中途标记过期、
             // 另一个空闲标签页趁机把刚写入的图片当孤儿删掉。
             if (generationActivityRefreshTimer === null) {
@@ -437,9 +432,7 @@ function markGenerationActivity(active: boolean): void {
             window.clearInterval(generationActivityRefreshTimer);
             generationActivityRefreshTimer = null;
         }
-        const map = readGenerationActivityMap();
-        delete map[GENERATION_ACTIVITY_TAB_ID];
-        writeGenerationActivityMap(map);
+        localStorage.removeItem(generationActivityKey(GENERATION_ACTIVITY_TAB_ID));
     } catch {
         // localStorage 不可用时放弃这个保护，不影响生成本身。
     }
@@ -448,9 +441,15 @@ function markGenerationActivity(active: boolean): void {
 function isOtherTabGenerating(): boolean {
     try {
         const now = Date.now();
-        return Object.entries(readGenerationActivityMap()).some(
-            ([tabId, activeUntil]) => tabId !== GENERATION_ACTIVITY_TAB_ID && activeUntil > now
-        );
+        for (let index = 0; index < localStorage.length; index += 1) {
+            const key = localStorage.key(index);
+            if (!key || !key.startsWith(GENERATION_ACTIVITY_KEY)) continue;
+            const tabId = key.slice(GENERATION_ACTIVITY_KEY.length);
+            if (tabId === GENERATION_ACTIVITY_TAB_ID) continue;
+            const activeUntil = Number(localStorage.getItem(key));
+            if (Number.isFinite(activeUntil) && activeUntil > now) return true;
+        }
+        return readLegacyGenerationActivity(now);
     } catch {
         return false;
     }
@@ -801,6 +800,10 @@ export default function HomePage() {
     const resultFeedbackSyncAbortControllersRef = React.useRef<Map<string, AbortController>>(new Map());
     const resultFeedbackDeleteAbortControllersRef = React.useRef<Map<string, AbortController>>(new Map());
     const blobUrlCacheRef = React.useRef<Map<string, string>>(new Map());
+    // 卸载/删除会清空缓存；异步加载在 await 之后必须核对代次和卸载状态，
+    // 否则会把已经清掉的条目重新写回缓存，URL 再也没有人撤销。
+    const blobUrlCacheEpochRef = React.useRef(0);
+    const componentUnmountedRef = React.useRef(false);
     const [isPasswordDialogOpen, setIsPasswordDialogOpen] = React.useState(false);
     const [isApiSettingsDialogOpen, setIsApiSettingsDialogOpen] = React.useState(false);
     const [apiSettings, setApiSettings] = React.useState<ApiSettings>(EMPTY_API_SETTINGS);
@@ -1529,10 +1532,14 @@ export default function HomePage() {
         // 取到之后 bump 一次版本号触发重渲染。同一张图只取一次。
         if (!pendingDbImageLoadsRef.current.has(filename) && !missingDbImageRef.current.has(filename)) {
             pendingDbImageLoadsRef.current.add(filename);
+            const cacheEpoch = blobUrlCacheEpochRef.current;
             void loadImageDb()
                 .then((db) => db.images.get(filename))
                 .then((record) => {
                     pendingDbImageLoadsRef.current.delete(filename);
+                    // 等待期间组件已卸载、条目已删除或历史被清空：这条 URL 没人会撤销，
+                    // 直接丢弃（blob 由 GC 回收，不创建 objectURL）。
+                    if (componentUnmountedRef.current || blobUrlCacheEpochRef.current !== cacheEpoch) return;
                     if (!record?.blob) {
                         missingDbImageRef.current.add(filename);
                         return;
@@ -1576,6 +1583,7 @@ export default function HomePage() {
                 return undefined;
             }
             pendingThumbnailLoadsRef.current.add(filename);
+            const thumbnailEpoch = blobUrlCacheEpochRef.current;
             thumbnailJobsRef.current.push(async () => {
                 let thumbnail: Blob | undefined;
                 try {
@@ -1597,6 +1605,7 @@ export default function HomePage() {
                 } finally {
                     pendingThumbnailLoadsRef.current.delete(filename);
                 }
+                if (componentUnmountedRef.current || blobUrlCacheEpochRef.current !== thumbnailEpoch) return;
                 thumbnailUrlCacheRef.current.set(filename, URL.createObjectURL(thumbnail));
                 bumpBlobUrlVersion((current) => current + 1);
             });
@@ -1619,11 +1628,16 @@ export default function HomePage() {
     React.useEffect(() => {
         const cache = blobUrlCacheRef.current;
         const thumbnailCache = thumbnailUrlCacheRef.current;
+        blobUrlCacheEpochRef.current += 1;
         return () => {
+            componentUnmountedRef.current = true;
+            blobUrlCacheEpochRef.current += 1;
             cache.forEach((url) => URL.revokeObjectURL(url));
             cache.clear();
             thumbnailCache.forEach((url) => URL.revokeObjectURL(url));
             thumbnailCache.clear();
+            // 卸载时停掉活动续期定时器并撤掉本标签页标记，避免页面关掉后定时器还在写 localStorage。
+            markGenerationActivity(false);
         };
     }, []);
 
@@ -4105,24 +4119,44 @@ export default function HomePage() {
 
         if (window.confirm(confirmationMessage)) {
             const feedbackDeleteTargets = buildHistoryFeedbackDeleteTargets(history);
+            // 以点击时刻为分界：清空期间别的标签页刚保存的新条目（时间戳更晚）
+            // 不算被清，不会被锄掉，墓碑也不会挡住它。
+            const clearedAt = Date.now();
 
             try {
+                localStorage.removeItem('openaiImageHistory');
+                // 先记整库清空时间点，再等待其它异步操作：别的标签页下一次合并
+                // 立刻就能看到这个时间点。
+                recordHistoryClearedAt(clearedAt);
+                const backend = await getHistoryBackend();
+                // 只删 <= clearedAt 的条目：清空期间另一个标签页写入的新条目保留。
+                await clearStoredHistory(backend, clearedAt);
+                const remaining = await loadStoredHistory(backend);
                 if (effectiveStorageModeClient === 'indexeddb') {
-                    const db = await loadImageDb();
-                    await db.images.clear();
-                    await db.thumbnails.clear().catch(() => {});
                     blobUrlCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
                     blobUrlCacheRef.current.clear();
                     thumbnailUrlCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
                     thumbnailUrlCacheRef.current.clear();
+                    // 缓存已清空：在途的异步加载不能再把 objectURL 写回缓存。
+                    blobUrlCacheEpochRef.current += 1;
+                    // 只回收不再被任何剩余条目引用的图：这样只删本次清掉的那些，
+                    // 清空期间新写入的图保留。别的标签页正在生成时跳过回收，避免
+                    // 删掉它还没写进历史的付费图（下次保存时再回收）。
+                    if (!isOtherTabGenerating()) {
+                        void pruneOrphanedIndexedDbImages(
+                            remaining,
+                            blobUrlCacheRef.current,
+                            thumbnailUrlCacheRef.current
+                        );
+                    }
                 }
-                localStorage.removeItem('openaiImageHistory');
-                // 先记整库清空时间点：别的标签页拿着旧快照来写时会被墓碑挡住。
-                recordHistoryClearedAt();
-                await clearStoredHistory(await getHistoryBackend());
-                // 整库清空后没有「别的标签页新增」需要保留，knownIds 一起清掉。
-                historyKnownIdsRef.current = new Set();
-                historySyncRef.current = { payload: '[]', source: 'local' };
+                historyKnownIdsRef.current = new Set(
+                    remaining
+                        .map((entry) => entry.id)
+                        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+                );
+                const remainingPayload = JSON.stringify(remaining);
+                historySyncRef.current = { payload: remainingPayload, source: 'local' };
                 // 别的标签页也要跟着清空，否则它下次保存会把刚清掉的历史写回来。
                 if (typeof BroadcastChannel !== 'undefined') {
                     const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
@@ -4130,7 +4164,7 @@ export default function HomePage() {
                     channel.close();
                 }
                 scheduleResultFeedbackDeleteTargets(feedbackDeleteTargets);
-                setHistory([]);
+                setHistory(remaining);
                 setLatestImageBatch(null);
                 setActiveResultSource(null);
                 setCompletedGenerationCount(null);
@@ -4475,6 +4509,8 @@ export default function HomePage() {
                         if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
                         thumbnailUrlCacheRef.current.delete(fn);
                     });
+                    // 这些文件已删除：在途异步加载不能把它们再写回缓存。
+                    blobUrlCacheEpochRef.current += 1;
                 } else if (storageModeUsed === 'fs') {
                     const apiPayload: { filenames: string[]; passwordHash?: string } = {
                         filenames: filenamesToDelete

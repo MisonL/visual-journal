@@ -8,6 +8,9 @@
 
 ### 安全
 
+- 日志脱敏覆盖 `Authorization: Basic/Digest` 与 4 位以上短 Bearer 值，`password=my secret value` 这类带空格的等号赋值也整段抹掉；同时不再把 `/api/v1/openapi.json` 这类接口路径误判成本机路径。
+- 能力摘要、访问状态、分享元数据、保留清单与 Agent 产物元数据等 GET 接口补上 `Cache-Control: private, no-store`：此前没有缓存指令，渠道健康/内部配置或受保护文件名可能被共享反代缓存后对未授权请求复用。
+
 - 全局响应头补上 `Strict-Transport-Security` 和 `X-Robots-Tag: noindex`，并关掉 `X-Powered-By`。浏览器只在 HTTPS 响应上采纳 HSTS，本地 http 调试不受影响。
 - Agent 产物内容与元数据接口此前没有任何 `Cache-Control`，Bearer 私有图片可能被共享反代缓存后对未认证请求复用；现在返回 `private, no-store, no-cache, max-age=0, must-revalidate`，Agent 错误响应与 `/api/logs` 的鉴权失败响应同样不再可缓存。
 - 上传的编辑源图按文件头核验 PNG/JPEG/WebP 签名：`File.type` 是客户端声称的 MIME，伪造类型会让非图片字节原样转发给上游。
@@ -43,6 +46,10 @@
 - 用户主动取消批量生成（含调度器在发请求前暂停）不再被当成失败：不写失败历史、不弹红色报错，只给中性取消提示。
 - 失败任务已经到手的图片不再被丢掉：批处理按 job 顺序把失败 job 的部分图片与成功结果一起提交；单请求在 done 校验失败、传输中断、缺少 done 时也会把已收到的 completed 图片挂到错误上先落盘再提示失败。
 - 取消生成的失败上报不再能改写已回收记录：`failRequest` 加终态围栏（默认只允许 running/pending，显式释放成功结果时放行 succeeded），迟到的旧执行改不掉 orphaned/failed 记录。
+- 完成写入的归属校验改为严格相等（三端一致）：回收清空 `lease_owner` 并把带产物的记录恢复成 `succeeded` 后，迟到的旧执行不再能覆盖已恢复的结果（此前 `lease_owner IS NULL` 会放行，结果引用未入库的产物）。
+- Postgres 清理过期请求在「删除已提交」之后搬运/删除产物文件失败时只记日志并返回删除数量（与 SQLite 一致），不再把业务请求打成 500。
+- 跨标签页历史墓碑与「正在生成」标记改为每个标签页只写自己的 key、读取时合并，不再有读改写互相覆盖导致的丢更新；清空历史按点击时刻条件删除并只回收不再被引用的图片，清空期间别的标签页新保存的条目不会被一起抹掉；页面卸载时停止生成活动续期定时器；异步图片/缩略图加载在卸载、删除或清空之后不再把 objectURL 写回缓存（避免泄漏）。
+- 技能脚本的批量失败记录在 manifest 里不再写入 base64（复用成功的脱敏规则只留 `b64_json_length`），完整字节仍只在 stdout `results[]` 里；失败输出的缺省 `output_format` 跟随请求格式（编辑默认 webp），不再一律写成 png。
 - 日志脱敏补上完整 Bearer token 字符集（含 `+ / ~ =`）、键名明确的凭据字段（`authorization`、`apiKey`、`token`、`password` 等，含嵌套转义 JSON 与带空格的 `key: value` 值）以及 `C:\...`、`/workspace/...` 等其它根目录的绝对路径；持续探测 304 响应也带同一条缓存策略。
 - 技能脚本的页面 SSE 失败输出带 `error.partial_images`（与成功输出同格式、含 base64）：部分成功后失败时已付费的图可以直接从失败 JSON 落盘，不再只报文件名；生成、编辑、批量三个脚本共用同一契约，批量结果的 `results[].error.partial_images` 同样保留。
 

@@ -1658,6 +1658,7 @@ describe('Agent skill script argument validation (1/4)', () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'gpt-image-batch-partial-'));
         try {
             const inputPath = join(tempRoot, 'tasks.jsonl');
+            const manifestPath = join(tempRoot, 'manifest.jsonl');
             const imagePath = join(tempRoot, 'source.png');
             writeFileSync(imagePath, fakePngBuffer(2, 1));
             writeFileSync(
@@ -1701,7 +1702,7 @@ describe('Agent skill script argument validation (1/4)', () => {
                 async (baseUrl) => {
                     const result = await runSkillScriptAsync(
                         'batch-images.mjs',
-                        ['--allow-billable', '--input', inputPath],
+                        ['--allow-billable', '--input', inputPath, '--manifest', manifestPath],
                         {
                             GPT_IMAGE_PLAYGROUND_URL: baseUrl
                         }
@@ -1714,6 +1715,16 @@ describe('Agent skill script argument validation (1/4)', () => {
                     assert.equal(failed.error.partial_images.length, 1);
                     assert.equal(failed.error.partial_images[0].filename, 'edit-partial.webp');
                     assert.equal(failed.error.partial_images[0].b64_json, 'partial-base64');
+                    assert.equal(failed.error.partial_images[0].output_format, 'webp');
+
+                    // manifest 是追加式审计文件，历史上从不写 base64：失败条目同样只留长度，
+                    // 否则部分成功的失败任务会把已付费图片的 base64 永久写进磁盘。
+                    const manifestLines = readFileSync(manifestPath, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
+                    assert.equal(manifestLines.length, 1);
+                    const manifested = manifestLines[0].error.partial_images[0];
+                    assert.equal(manifested.filename, 'edit-partial.webp');
+                    assert.equal(manifested.b64_json, undefined);
+                    assert.equal(manifested.b64_json_length, 'partial-base64'.length);
                 }
             );
         } finally {

@@ -269,6 +269,8 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         now?: Date;
     }): Promise<boolean> {
         const now = input.now ?? new Date();
+        // 归属围栏严格相等：回收会清空 lease_owner 并把带产物的记录恢复成 succeeded，
+        // 若这里允许 lease_owner 为空，迟到的旧执行就能覆盖已恢复的结果。
         const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
         const ownerClaim = input.ownerId ? 'lease_owner = COALESCE(lease_owner, ?), ' : '';
         const params: unknown[] = [isoDate(addMilliseconds(now, input.leaseMs))];
@@ -374,7 +376,9 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         const db = this.requireDb();
         const now = input.now ?? new Date();
         const nowIso = isoDate(now);
-        const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = ?)' : '';
+        // 归属围栏严格相等：回收会清空 lease_owner 并把带产物的记录恢复成 succeeded，
+        // 若这里允许 lease_owner 为空，迟到的旧执行就能覆盖已恢复的结果。
+        const ownerCondition = input.ownerId ? ' AND lease_owner = ?' : '';
         const transaction = db.transaction(() => {
             const current = db
                 .prepare('SELECT created_at, expires_at FROM agent_requests WHERE request_id = ?')

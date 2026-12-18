@@ -2,9 +2,13 @@ import type { HistoryMetadata } from './history-metadata';
 import {
     clearStoredHistory,
     createDexieHistoryBackend,
+    HISTORY_TOMBSTONE_STORAGE_KEY,
     loadStoredHistory,
     mergeHistorySnapshots,
     migrateLegacyHistory,
+    recordHistoryClearedAt,
+    recordHistoryDeletedIds,
+    readHistoryTombstones,
     saveStoredHistory,
     type HistoryStorageBackend
 } from './history-store';
@@ -41,6 +45,129 @@ function createEntry(id: string, timestamp: number): HistoryMetadata {
         costDetails: null
     };
 }
+
+function createTombstoneStorage(initial: Record<string, string> = {}) {
+    const data = new Map(Object.entries(initial));
+    return {
+        data,
+        getItem: (key: string) => data.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+            data.set(key, value);
+        },
+        removeItem: (key: string) => {
+            data.delete(key);
+        },
+        key: (index: number) => [...data.keys()][index] ?? null,
+        get length() {
+            return data.size;
+        }
+    };
+}
+
+describe('history store cross-tab tombstones', () => {
+    it("merges another tab's deleted ids instead of overwriting them", () => {
+        // 两个标签页同时删不同条目：各写各的 key，读取时合并；共享一个 key 时
+        // 后写的会把先写的覆盖掉，被删条目会被旧快照写回来。
+        const storage = createTombstoneStorage();
+        recordHistoryDeletedIds(['local-deleted'], Date.now(), storage);
+        storage.setItem(
+            `${HISTORY_TOMBSTONE_STORAGE_KEY}.other-tab`,
+            JSON.stringify({ ids: { 'other-deleted': Date.now() } })
+        );
+
+        const merged = readHistoryTombstones(storage);
+
+        assert.deepEqual(Object.keys(merged.ids).sort(), ['local-deleted', 'other-deleted']);
+        // 写自己那份带标签页前缀的 key，不去读改写共享单键：那正是丢更新的来源。
+        assert.equal(storage.data.has(HISTORY_TOMBSTONE_STORAGE_KEY), false);
+        assert.equal(
+            [...storage.data.keys()].some((key) => key.startsWith(`${HISTORY_TOMBSTONE_STORAGE_KEY}.`)),
+            true
+        );
+    });
+
+    it("keeps another tab's clearedAt when this tab deletes afterwards", () => {
+        const now = Date.now();
+        const storage = createTombstoneStorage({
+            [`${HISTORY_TOMBSTONE_STORAGE_KEY}.other-tab`]: JSON.stringify({ ids: {}, clearedAt: now - 1000 })
+        });
+
+        recordHistoryDeletedIds(['later'], now, storage);
+        const merged = readHistoryTombstones(storage);
+
+        assert.equal(merged.clearedAt, now - 1000);
+        assert.deepEqual(Object.keys(merged.ids), ['later']);
+        // 合并后的墓碑要还能挡住旧快照里的条目。
+        const mergedHistory = mergeHistorySnapshots(
+            [{ ...createEntry('old-entry', now - 2000) }],
+            [],
+            new Set<string>(),
+            merged
+        );
+        assert.deepEqual(
+            mergedHistory.map((entry) => entry.id),
+            []
+        );
+    });
+
+    it('drops tombstones older than the retention window', () => {
+        const storage = createTombstoneStorage({
+            [`${HISTORY_TOMBSTONE_STORAGE_KEY}.ancient-tab`]: JSON.stringify({
+                ids: { 'ancient-id': Date.now() - 30 * 24 * 60 * 60 * 1000 }
+            })
+        });
+
+        const merged = readHistoryTombstones(storage);
+
+        assert.deepEqual(Object.keys(merged.ids), []);
+    });
+});
+
+describe('history store conditional clear', () => {
+    it('keeps entries written by another tab after the clear started', async () => {
+        const rows = [createEntry('before-clear', 1000), createEntry('during-clear', 3000)];
+        const table = {
+            toArray: async () => rows.map((row) => ({ ...row })),
+            clear: async () => {
+                rows.length = 0;
+            },
+            bulkPut: async (items: HistoryMetadata[]) => {
+                rows.push(...items);
+            }
+        };
+        const backend = createDexieHistoryBackend(table, async (body) => body());
+
+        await clearStoredHistory(backend, 2000);
+
+        // 整库 clear() 会把清空期间别的标签页刚保存的条目一起抹掉，墓碑救不回来。
+        assert.deepEqual(
+            rows.map((row) => row.id),
+            ['during-clear']
+        );
+    });
+
+    it('uses the timestamp index when the table supports it', async () => {
+        const deleted: Array<[string, number]> = [];
+        const table = {
+            toArray: async () => [],
+            clear: async () => {},
+            bulkPut: async () => {},
+            where: (index: string) => ({
+                belowOrEqual: (value: number) => ({
+                    delete: async () => {
+                        deleted.push([index, value]);
+                        return 1;
+                    }
+                })
+            })
+        };
+        const backend = createDexieHistoryBackend(table, async (body) => body());
+
+        await clearStoredHistory(backend, 1234);
+
+        assert.deepEqual(deleted, [['timestamp', 1234]]);
+    });
+});
 
 describe('history store', () => {
     it('loads entries newest first regardless of insertion order', async () => {

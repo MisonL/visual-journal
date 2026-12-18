@@ -294,6 +294,75 @@ describe('SqliteAgentStateStore', () => {
         assert.equal((await store.getRequest(begin.record.requestId))?.status, 'orphaned');
     });
 
+    it('does not let a late owner overwrite a recovered succeeded result', async () => {
+        // 回收会把「已存产物但执行中断」的记录恢复成 succeeded 并清空 lease_owner。
+        // 此时迟到的旧执行如果还能凭 ownerId 命中（owner 允许为 NULL 的写法），
+        // 就会把恢复出来的响应覆盖成它自己那份引用未入库产物的结果。
+        const requestJson = { prompt: 'overwrite recovered' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-sqlite-late-complete',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 600,
+            now: new Date(Date.now() - 5000)
+        });
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const ownerId = begin.record.leaseOwner!;
+        await store.saveArtifacts([
+            {
+                id: 'recovered-artifact',
+                requestId: begin.record.requestId,
+                filename: 'recovered.png',
+                filepath: '/tmp/recovered.png',
+                contentUrl: '/api/agent/artifacts/recovered-artifact/content',
+                metadataUrl: '/api/agent/artifacts/recovered-artifact',
+                outputFormat: 'png',
+                mimeType: 'image/png',
+                sizeBytes: 1,
+                width: null,
+                height: null,
+                model: 'gpt-image-2',
+                promptHash: 'recovered-hash',
+                createdAt: new Date().toISOString()
+            }
+        ]);
+        assert.equal(await store.recoverExpiredRequests(), 1);
+        const recovered = await store.getRequest(begin.record.requestId);
+        assert.equal(recovered?.status, 'succeeded');
+        assert.equal(recovered?.leaseOwner, undefined);
+        const recoveredResponse = JSON.stringify(recovered?.responseJson);
+
+        await store.completeRequest({
+            requestId: begin.record.requestId,
+            response: {
+                request_id: begin.record.requestId,
+                idempotency_key: begin.record.idempotencyKey,
+                cached: false,
+                created_at: new Date().toISOString(),
+                images: [
+                    {
+                        id: 'ghost-artifact',
+                        filename: 'ghost.png',
+                        content_url: '/api/agent/artifacts/ghost-artifact/content',
+                        metadata_url: '/api/agent/artifacts/ghost-artifact',
+                        output_format: 'png',
+                        mime_type: 'image/png',
+                        size_bytes: 1,
+                        width: null,
+                        height: null
+                    }
+                ]
+            },
+            artifacts: [],
+            ownerId
+        });
+        const after = await store.getRequest(begin.record.requestId);
+        assert.equal(JSON.stringify(after?.responseJson), recoveredResponse);
+        assert.equal(JSON.stringify(after?.responseJson ?? {}).includes('ghost-artifact'), false);
+    });
+
     it('does not let a late owner write artifacts into a recovered orphaned request', async () => {
         // 租约超时被回收成 orphaned 之后，旧执行（lease_owner 仍是它）不能继续写产物：
         // 否则之后同键重跑的回收响应会把新旧两批产物都当成同一次结果返回。

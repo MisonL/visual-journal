@@ -14,7 +14,9 @@ describe('redactErrorText', () => {
             redactErrorText('{"authorization":"SuperSecretValue123","model":"gpt-image-2"}'),
             '{"authorization":"***","model":"gpt-image-2"}'
         );
-        assert.equal(redactErrorText('apiKey=SuperSecretValue12 failed'), 'apiKey=*** failed');
+        // key=value 允许值里带空格（`password=my secret value`）：宁可把这行后面的
+        // 文字一起抹掉，也不能只抹到第一个空格把口令后半段留在日志里。
+        assert.equal(redactErrorText('apiKey=SuperSecretValue12 failed'), 'apiKey=***');
         assert.equal(redactErrorText('password: hunter2hunter2'), 'password: ***');
         // 带空格的口令值也要整体抹掉，只截到第一个空格等于没脱敏。
         assert.equal(redactErrorText('password: my secret value here'), 'password: ***');
@@ -24,6 +26,13 @@ describe('redactErrorText', () => {
         assert.equal(redactErrorText('cannot read /workspace/tmp/out.png here'), 'cannot read <path> here');
         assert.equal(redactErrorText('open EACCES C:\\\\Users\\\\me\\\\out.png'), 'open EACCES <path>');
         assert.equal(redactErrorText('POST /api/images returned 429'), 'POST /api/images returned 429');
+    });
+
+    it('redacts Basic and short Bearer credentials but keeps API routes readable', () => {
+        assert.equal(redactErrorText('Authorization: Basic dXNlcjpwYXNz'), 'Authorization: Basic ***');
+        assert.equal(redactErrorText('Bearer abc123'), 'Bearer ***');
+        assert.equal(redactErrorText('password=my secret value here'), 'password=***');
+        assert.equal(redactErrorText('GET /api/v1/openapi.json returned 200'), 'GET /api/v1/openapi.json returned 200');
     });
 
     it('keeps the known provider key formats redacted', () => {

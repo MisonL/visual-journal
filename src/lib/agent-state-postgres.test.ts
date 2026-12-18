@@ -34,6 +34,34 @@ describe('PostgresAgentStateStore schema contract', () => {
         assert.match(source, /FOR UPDATE SKIP LOCKED/);
     });
 
+    it('fences completion writes to the exact lease owner after recovery', () => {
+        // 回收会清空 lease_owner 并把带产物的记录恢复成 succeeded：完成写入若还允许
+        // lease_owner IS NULL，迟到的旧执行就能覆盖已恢复的结果（SQLite 同一条围栏）。
+        const source = readFileSync(new URL('./agent-state-postgres.ts', import.meta.url), 'utf8');
+        const completeBody = source.slice(
+            source.indexOf('async completeRequest'),
+            source.indexOf('async saveArtifacts')
+        );
+
+        assert.match(completeBody, /AND lease_owner = \$4/);
+        assert.equal(completeBody.includes('lease_owner IS NULL OR lease_owner = $4'), false);
+    });
+
+    it('reports post-commit artifact file failures without failing the request', () => {
+        // 删除已提交后文件清理失败只能记日志（与 SQLite 一致）：
+        // 冒泡出去会让业务请求 500，而记录已经没了，重试也救不回来。
+        const source = readFileSync(new URL('./agent-state-postgres.ts', import.meta.url), 'utf8');
+        const purgeBody = source.slice(
+            source.indexOf('async purgeExpiredRequests'),
+            source.indexOf('async beginRequest')
+        );
+
+        assert.match(
+            purgeBody,
+            /await client\.query\('COMMIT'\)[\s\S]*?try \{[\s\S]*?moveArtifactFilesForDeletion[\s\S]*?appLogger\.error[\s\S]*?\} catch/
+        );
+    });
+
     it('uses conflict-safe insertion for first idempotency acquisition', () => {
         const source = readFileSync(new URL('./agent-state-postgres.ts', import.meta.url), 'utf8');
 

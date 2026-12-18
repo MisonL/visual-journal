@@ -126,6 +126,18 @@ describe('GET /api/runtime-capabilities', { concurrency: false }, () => {
         assert.ok(authorizedBody.channelQueue);
     });
 
+    it('marks every capability view as private no-store', async () => {
+        // 摘要里有渠道健康与内部配置：被共享缓存复用一次，未授权请求就能看到别人的视图。
+        const { GET } = await import('./route');
+
+        const unauthorized = await GET();
+        assert.match(unauthorized.headers.get('cache-control') ?? '', /private, no-store/);
+
+        process.env.APP_PASSWORD = 'page-access-code';
+        const minimal = await GET();
+        assert.match(minimal.headers.get('cache-control') ?? '', /private, no-store/);
+    });
+
     it('exposes streaming batch capability by default without the removed env gate', async () => {
         const { GET } = await import('./route');
 

@@ -21,7 +21,9 @@ export function redactErrorText(text: string): string {
         .replace(/\b[rsp]k_(?:live|test)_[0-9A-Za-z]{10,}/g, 'pk_***')
         // RFC 6750 的 token68 字符集：base64/base64url 的 + / = 与 ~ 都要吃掉，
         // 否则 `Bearer abc+/xyz=` 只被替换掉前半段，后半段原样留在日志里。
-        .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***');
+        // 认证头里的 scheme 值不管是 Bearer 还是 Basic/Digest 都要整段抹掉；
+        // 短值（abc123）曾经因 {8,} 门槛被放过，凭据没有「短到不用藏」这回事。
+        .replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '$1 ***');
     // 键名明确的凭据（JSON 字段或 key=value）：值本身没有 sk- 之类前缀时
     // 也要抹掉，否则 { "authorization": "..." } 或 apiKey=... 会原样进日志。
     // key=value 形式允许值里带空格（密码常含空格），只在新行/引号/逗号处停：
@@ -39,7 +41,7 @@ export function redactErrorText(text: string): string {
         )
         // `key=value` 形式（query、header）：值到空白/&/,/; 为止。
         .replace(
-            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*=\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[&; \t])([^&;'\"\s`,)}{]{4,})/gi,
+            /(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password)\b['\"]?\s*=\s*['\"]?)(?!(?:Bearer|Basic|Digest|\*\*\*)[&; \t])([A-Za-z0-9._~+/=-]{1,}(?:[ \t]+[A-Za-z0-9._~+/=-]+)*)/gi,
             '$1***'
         );
 
@@ -59,7 +61,8 @@ export function redactErrorText(text: string): string {
         )
         // 其它目录下带文件名（含扩展名）的绝对路径同样收掉；
         // 不碰 /api/images 这种只有一段的接口路径。
-        .replace(/(^|[\s'"`(])\/(?:[^/\s'"`)]+\/)+[^/\s'"`)]*\.[A-Za-z0-9]{1,8}[^\s'"`)]*/g, '$1<path>')
+        // 显式排除 /api/ 开头的接口路径：那是诊断最有用的信息，不是本机文件。
+        .replace(/(^|[\s'"`(])\/(?!api\/)(?:[^/\s'"`)]+\/)+[^/\s'"`)]*\.[A-Za-z0-9]{1,8}[^\s'"`)]*/g, '$1<path>')
         // Windows 盘符路径。
         .replace(/(^|[\s'"`(])[A-Za-z]:\\[^\s'"`)]+/g, '$1<path>');
     return redacted;

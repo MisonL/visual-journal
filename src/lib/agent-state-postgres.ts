@@ -24,6 +24,7 @@ import {
     type ReleaseAgentRequestInput
 } from './agent-state-store';
 import type { AgentErrorBody } from './api-error-response';
+import { appLogger } from './app-logger';
 import type {
     FeedbackDeleteOptions,
     FeedbackRecord,
@@ -225,8 +226,15 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
             // 提交之后才动文件：提交前搬走的话，进程崩溃或事务回滚会留下
             // 「记录还在、文件已经没了」的产物，接口从此 404 且无法恢复。
             // 与 SQLite 实现的顺序保持一致。
-            movedFiles = await moveArtifactFilesForDeletion([...new Set(artifactFilepaths)]);
-            await discardArtifactFiles(movedFiles);
+            try {
+                movedFiles = await moveArtifactFilesForDeletion([...new Set(artifactFilepaths)]);
+                await discardArtifactFiles(movedFiles);
+            } catch (error) {
+                // 记录已经删除并提交：文件清理失败只影响磁盘回收，不能再冒泡成
+                // 业务请求的 500（记录没了，重试也救不回来）。与 SQLite 一致。
+                await restoreArtifactFiles(movedFiles).catch(() => {});
+                appLogger.error('清理过期请求的产物文件失败，记录已删除。', error);
+            }
             return requestIds.length;
         } catch (error) {
             if (transactionStarted) {
@@ -277,7 +285,9 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         const nowIso = isoDate(input.now ?? new Date());
         try {
             await client.query('BEGIN');
-            const ownerCondition = input.ownerId ? ' AND (lease_owner IS NULL OR lease_owner = $4)' : '';
+            // 归属围栏严格相等（同 SQLite）：回收清空 lease_owner 后，迟到的旧执行
+            // 不能把恢复出来的 succeeded 结果覆盖掉。
+            const ownerCondition = input.ownerId ? ' AND lease_owner = $4' : '';
             const params: unknown[] = [input.response, nowIso, input.requestId];
             if (input.ownerId) params.push(input.ownerId);
             // 跑赢 TTL 的长任务：完成时把回放窗口从完成时刻重新起算，否则结果

@@ -29,7 +29,7 @@ const accessFailures = new Map<string, AccessFailureState>();
 const tokenAccessFailures = new Map<string, AccessFailureState>();
 
 function jsonError(code: string, message: string, status: number) {
-    return NextResponse.json({ error: message, code }, { status });
+    return NextResponse.json({ error: message, code }, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 /**

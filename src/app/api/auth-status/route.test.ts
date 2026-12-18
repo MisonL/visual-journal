@@ -21,4 +21,12 @@ describe('GET /api/auth-status', () => {
 
         assert.equal(body.passwordRequired, false);
     });
+
+    it('is not cacheable so a stale auth state cannot be replayed from a shared cache', async () => {
+        process.env.APP_PASSWORD = 'page-access-code';
+
+        const response = await GET();
+
+        assert.match(response.headers.get('cache-control') ?? '', /private, no-store/);
+    });
 });

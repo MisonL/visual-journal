@@ -120,7 +120,10 @@ export function buildPageSseFailureOutput({
     fallbackEndpoint,
     fallbackMode = 'manual_after_diagnosis',
     errorMessage,
-    baseUrl
+    baseUrl,
+    // 图片缺 output_format 时按调用方实际请求的格式标注，不能一律写成 png：
+    // 同一张 webp 在成功输出里是 webp、在失败输出里变 png，调用方会存错扩展名。
+    defaultOutputFormat
 }) {
     const diagnostics = readPageSseDiagnostics(error);
     if (isPageSseScriptError(error)) {
@@ -156,7 +159,8 @@ export function buildPageSseFailureOutput({
     const partialImages = buildPartialPageSseImages(error, {
         baseUrl,
         responseMode: 'both',
-        preserveBase64: true
+        preserveBase64: true,
+        ...(defaultOutputFormat ? { defaultOutputFormat } : {})
     });
     return {
         ok: false,

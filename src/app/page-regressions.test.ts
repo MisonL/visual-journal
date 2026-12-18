@@ -604,7 +604,11 @@ describe('page state regressions', () => {
     it('does not reclaim images while any tab is still generating', async () => {
         const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf8');
 
-        assert.match(source, /const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil';/);
+        // 每个标签页写自己的 key，读取时扫前缀合并：共享 map 的读改写会丢更新。
+        assert.match(source, /const GENERATION_ACTIVITY_KEY = 'openaiImageGenerationActiveUntil\.';/);
+        assert.match(source, /localStorage\.setItem\(\s*generationActivityKey\(GENERATION_ACTIVITY_TAB_ID\)/);
+        assert.match(source, /localStorage\.removeItem\(\s*generationActivityKey\(GENERATION_ACTIVITY_TAB_ID\)\s*\)/);
+        assert.match(source, /key\.startsWith\(GENERATION_ACTIVITY_KEY\)/);
         assert.match(source, /markGenerationActivity\(true\);/);
         assert.match(source, /markGenerationActivity\(false\);/);
         assert.match(source, /!isLoading &&\s*!isOtherTabGenerating\(\)/);
@@ -616,8 +620,8 @@ describe('page state regressions', () => {
         // 两个标签页同时生成时，先结束的一方不能把另一方的标记清掉；
         // 超过 10 分钟的批量任务也要按心跳续期，别让孤儿回收误删刚写入的图。
         assert.match(source, /const GENERATION_ACTIVITY_TAB_ID = Math\.random/);
-        assert.match(source, /delete map\[GENERATION_ACTIVITY_TAB_ID\]/);
-        assert.match(source, /tabId !== GENERATION_ACTIVITY_TAB_ID && activeUntil > now/);
+        assert.match(source, /tabId === GENERATION_ACTIVITY_TAB_ID\) continue;/);
+        assert.match(source, /Number\(localStorage\.getItem\(key\)\)/);
         assert.match(source, /window\.setInterval\(\s*\(\) => markGenerationActivity\(true\)/);
         assert.match(source, /recordHistoryDeletedIds/);
         assert.match(source, /recordHistoryClearedAt/);
@@ -632,7 +636,11 @@ describe('page state regressions', () => {
             /createDexieHistoryBackend\(\s*db\.history,\s*\(body\) => db\.transaction\('rw', db\.history, body\)\s*\)/
         );
         assert.match(source, /const \{ merged \} = await saveMergedHistory\(history, historyKnownIdsRef\.current\);/);
-        assert.match(source, /await clearStoredHistory\(await getHistoryBackend\(\)\);/);
+        // 清空历史以点击时刻为分界：只删 <= clearedAt 的条目，
+        // 清空期间别的标签页刚保存的新条目不能被一起抹掉。
+        assert.match(source, /const clearedAt = Date\.now\(\);/);
+        assert.match(source, /recordHistoryClearedAt\(clearedAt\);/);
+        assert.match(source, /await clearStoredHistory\(backend, clearedAt\);/);
         assert.doesNotMatch(source, /localStorage\.setItem\('openaiImageHistory'/, '不该再往 localStorage 写历史');
         // 旧数据还要能搬过来，搬完把 key 删掉，免得下次启动又被旧快照覆盖。
         assert.match(source, /migrateLegacyHistory\(backend, readLegacyLocalStorageHistory\(\)\)/);
@@ -664,7 +672,13 @@ describe('page state regressions', () => {
 
         // 缩略图是派生物：图删了、历史清了，缩略图必须跟着走，否则缓存只涨不清。
         assert.match(source, /await db\.thumbnails\.bulkDelete\(orphans\)/);
-        assert.match(source, /await db\.thumbnails\.clear\(\)/);
+        // 清空历史不再无条件 clear() 缩略图（会连清空期间别的标签页新写的图一起抹掉），
+        // 改走孤儿回收，只删不再被剩余历史引用的。
+        assert.doesNotMatch(source, /await db\.thumbnails\.clear\(\)/);
+        assert.match(
+            source,
+            /pruneOrphanedIndexedDbImages\(\s*remaining,\s*blobUrlCacheRef\.current,\s*thumbnailUrlCacheRef\.current\s*\)/
+        );
         assert.match(source, /db\.thumbnails[\s\S]{0,80}anyOf\(filenamesToDelete\)[\s\S]{0,40}delete\(\)/);
         // 生成缩略图要解码原图，必须限并发，否则长历史会同时解码一大批。
         assert.match(source, /const THUMBNAIL_JOB_CONCURRENCY = 4;/);

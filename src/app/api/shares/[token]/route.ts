@@ -2,7 +2,7 @@ import { isImageShareExpired, readImageShare } from '@/lib/share-store';
 import { NextResponse } from 'next/server';
 
 function jsonError(code: string, message: string, status: number) {
-    return NextResponse.json({ error: message, code }, { status });
+    return NextResponse.json({ error: message, code }, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 function publicSourceFilename(record: { accessCodeRequired: boolean; sourceFilename: string }): string {
@@ -16,14 +16,17 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
         return jsonError('share_not_found', '分享不存在。', 404);
     }
 
-    return NextResponse.json({
-        token: record.token,
-        sourceFilename: publicSourceFilename(record),
-        mimeType: record.mimeType,
-        sizeBytes: record.sizeBytes,
-        createdAt: record.createdAt,
-        expiresAt: record.expiresAt ?? null,
-        accessCodeRequired: record.accessCodeRequired,
-        expired: isImageShareExpired(record)
-    });
+    return NextResponse.json(
+        {
+            token: record.token,
+            sourceFilename: publicSourceFilename(record),
+            mimeType: record.mimeType,
+            sizeBytes: record.sizeBytes,
+            createdAt: record.createdAt,
+            expiresAt: record.expiresAt ?? null,
+            accessCodeRequired: record.accessCodeRequired,
+            expired: isImageShareExpired(record)
+        },
+        { headers: { 'Cache-Control': 'private, no-store' } }
+    );
 }
