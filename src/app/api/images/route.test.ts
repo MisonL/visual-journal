@@ -183,7 +183,7 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
             assert.equal(events[1].b64_json, PNG_BASE64);
             assert.equal(events[1].output_format, 'png');
             assert.equal(events[2].type, 'done');
-            assert.equal((events[2].images as Array<Record<string, unknown>>)[0].b64_json, PNG_BASE64);
+            assert.equal((events[2].images as Array<Record<string, unknown>>)[0].b64_json, undefined);
 
             const upstreamJson = JSON.parse(upstreamBody) as Record<string, unknown>;
             assert.equal(upstreamJson.stream, true);
@@ -759,7 +759,7 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
                 ['completed', 'done']
             );
             assert.equal(events[0].b64_json, PNG_BASE64);
-            assert.equal((events[1].images as Array<Record<string, unknown>>)[0].b64_json, PNG_BASE64);
+            assert.equal((events[1].images as Array<Record<string, unknown>>)[0].b64_json, undefined);
 
             const upstreamJson = JSON.parse(upstreamBody) as Record<string, unknown>;
             assert.equal(upstreamJson.stream, true);

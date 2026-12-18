@@ -93,6 +93,8 @@ export type StreamingClientEvent = {
     output_format?: string;
     outputFormat?: string;
     images?: ApiImageResponseItem[];
+    /** done 事件里的图片张数；图片字节只在 completed 事件里发。 */
+    image_count?: number;
     usage?: unknown;
     actual_cost?: ActualCostDetails | null;
     actualCost?: ActualCostDetails | null;
@@ -243,8 +245,11 @@ export function applyStreamingClientEvent(
                 `流式完成事件包含无效 actual_cost：${JSON.stringify(event.actualCost ?? event.actual_cost)}`
             );
         }
+        // done 只带元数据：按索引合到已收到的 completed 图片上，展开顺序保证
+        // 元数据覆盖旧值、而 done 里没有的 b64_json 仍沿用 completed 里的。
         return {
-            completedImages: eventImages.map((image) => ({
+            completedImages: eventImages.map((image, index) => ({
+                ...(state.completedImages[index] ?? {}),
                 ...image,
                 ...(image.clientRequestId || !clientRequestId ? {} : { clientRequestId })
             })),

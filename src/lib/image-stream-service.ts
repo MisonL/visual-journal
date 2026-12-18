@@ -28,11 +28,13 @@ type StreamingEvent = {
     usage?: OpenAI.Images.ImagesResponse['usage'];
     images?: Array<{
         filename: string;
-        b64_json: string;
+        /** done 事件不回传 base64（completed 事件已经送过），只带元数据。 */
+        b64_json?: string;
         path?: string;
         output_format: string;
         clientRequestId?: string;
     }>;
+    image_count?: number;
     client_request_id?: string;
     clientRequestId?: string;
     actual_cost?: ActualCostDetails;
@@ -429,7 +431,10 @@ async function emitDoneEvent(runtime: StreamRuntime): Promise<boolean> {
 
     return runtime.sse.send({
         type: 'done',
-        images: runtime.state.completedImages,
+        // 每张图的 b64 已经在 completed 事件里发过一次，done 再整批发一遍会让
+        // 批量流的传输量和浏览器侧 JSON 解析内存翻倍（4 张 4K 图约多 8MB）。
+        images: runtime.state.completedImages.map(({ b64_json: _b64Json, ...metadata }) => metadata),
+        image_count: runtime.state.completedImages.length,
         usage: runtime.state.finalUsage,
         actual_cost: actualCost,
         actualCost,

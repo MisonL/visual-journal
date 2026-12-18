@@ -338,6 +338,42 @@ describe('applyStreamingClientEvent', () => {
         ]);
     });
 
+    it('backfills base64 from completed events when the done event only carries metadata', () => {
+        // done 事件不重复整批 base64（省掉一次全量传输和 JSON 解析内存），
+        // 客户端必须按索引把 completed 事件里的字节合回来。
+        const withCompleted = applyStreamingClientEvent(
+            { completedImages: [] },
+            {
+                type: 'completed',
+                filename: 'image-1.png',
+                b64_json: 'base64-one',
+                output_format: 'png',
+                path: '/api/image/image-1.png'
+            }
+        );
+
+        const withDone = applyStreamingClientEvent(withCompleted, {
+            type: 'done',
+            images: [
+                {
+                    filename: 'image-1.png',
+                    output_format: 'png',
+                    path: '/api/image/image-1.png'
+                } as never
+            ],
+            image_count: 1
+        });
+
+        assert.deepEqual(withDone.completedImages, [
+            {
+                filename: 'image-1.png',
+                b64_json: 'base64-one',
+                output_format: 'png',
+                path: '/api/image/image-1.png'
+            }
+        ]);
+    });
+
     it('accepts camelCase aliases from streaming events', () => {
         const withCompleted = applyStreamingClientEvent(
             { completedImages: [] },

@@ -95,13 +95,12 @@ describe('createImageStreamResponse', () => {
         const events = await readSseEvents(response);
         assert.equal(events[0].output_format, 'webp');
         assert.equal(Buffer.from(String(events[0].b64_json || ''), 'base64').toString('ascii', 8, 12), 'WEBP');
-        assert.equal(
-            Buffer.from(
-                String((events[1].images as Array<Record<string, unknown>>)[0].b64_json || ''),
-                'base64'
-            ).toString('ascii', 8, 12),
-            'WEBP'
-        );
+        // done 只带元数据：同一次响应里不再重复整批 base64。
+        const doneImages = events[1].images as Array<Record<string, unknown>>;
+        assert.equal(doneImages.length, 1);
+        assert.equal(doneImages[0].filename, events[0].filename);
+        assert.equal(doneImages[0].b64_json, undefined);
+        assert.equal(events[1].image_count, 1);
     });
 
     it('normalizes same-aspect final streamed images to the requested dimensions', async () => {
@@ -187,7 +186,10 @@ describe('createImageStreamResponse', () => {
         assert.deepEqual(doneEvent.usage, { input_tokens: 1, output_tokens: 2, total_tokens: 3 });
         assert.equal(doneEvent.client_request_id, 'client-1');
         assert.equal(Array.isArray(doneEvent.images), true);
-        assert.equal((doneEvent.images as Array<Record<string, unknown>>)[0].b64_json, PNG_BASE64);
+        // 图片字节只在 completed 事件里发一次；done 带元数据和张数，客户端按索引回填。
+        assert.equal((doneEvent.images as Array<Record<string, unknown>>)[0].b64_json, undefined);
+        assert.equal((doneEvent.images as Array<Record<string, unknown>>)[0].filename, events[1].filename);
+        assert.equal(doneEvent.image_count, 1);
     });
 
     it('can suppress provider dialect diagnostics for isolated stream tests', async () => {
