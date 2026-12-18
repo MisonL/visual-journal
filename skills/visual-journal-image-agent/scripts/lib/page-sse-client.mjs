@@ -119,7 +119,8 @@ export function buildPageSseFailureOutput({
     error,
     fallbackEndpoint,
     fallbackMode = 'manual_after_diagnosis',
-    errorMessage
+    errorMessage,
+    baseUrl
 }) {
     const diagnostics = readPageSseDiagnostics(error);
     if (isPageSseScriptError(error)) {
@@ -149,6 +150,14 @@ export function buildPageSseFailureOutput({
             next_step: '先修正页面端拒绝的请求参数或鉴权，再重新执行；这类本地 4xx 不应按上游计费失败处理。'
         };
     }
+    // 部分成功后失败：已完成事件里的图片是已付费结果，失败输出也要带上，
+    // 不能只留一个文件名。与成功输出同格式，且保留 base64（失败时调用方
+    // 没有别的途径取回这几次 completed 的字节）。
+    const partialImages = buildPartialPageSseImages(error, {
+        baseUrl,
+        responseMode: 'both',
+        preserveBase64: true
+    });
     return {
         ok: false,
         billable: true,
@@ -156,7 +165,8 @@ export function buildPageSseFailureOutput({
             code: 'page_sse_failed',
             ...buildPageSseFailureStatus(error),
             message: errorMessage(error),
-            ...(diagnostics ? { diagnostics } : {})
+            ...(diagnostics ? { diagnostics } : {}),
+            ...(partialImages && partialImages.length > 0 ? { partial_images: partialImages } : {})
         },
         routing: buildPageSseRouting(fallbackEndpoint, fallbackMode),
         next_step:
@@ -450,9 +460,15 @@ function formatPageSseImage({ image, baseUrl, responseMode, defaultOutputFormat,
         output_format: image.outputFormat || image.output_format || defaultOutputFormat
     };
     if (output.path) {
-        output.absolute_path = new URL(output.path, `${baseUrl}/`).toString();
-        output.content_url = output.content_url || output.path;
-        output.absolute_content_url = output.absolute_content_url || output.absolute_path;
+        // 失败输出可能在拿不到 baseUrl 时也带图片（部分成功结果）：此时只保留
+        // 相对 path，不能因为拼接出 `undefined/` 把整个失败摘要炸掉。
+        if (typeof baseUrl === 'string' && baseUrl.length > 0) {
+            output.absolute_path = new URL(output.path, `${baseUrl}/`).toString();
+            output.content_url = output.content_url || output.path;
+            output.absolute_content_url = output.absolute_content_url || output.absolute_path;
+        } else {
+            output.content_url = output.content_url || output.path;
+        }
         if (!preserveBase64 && responseMode === 'path') delete output.b64_json;
     }
     return output;

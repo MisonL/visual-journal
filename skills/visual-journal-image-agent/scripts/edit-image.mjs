@@ -768,7 +768,8 @@ if (routingGuidance.transport === 'page_sse') {
         const failureOutput = buildPageSseFailureOutput({
             error,
             fallbackEndpoint: '/api/agent/images/edit',
-            errorMessage
+            errorMessage,
+            baseUrl
         });
         console.error(JSON.stringify(buildFailureOutput(failureOutput, buildPageSseEditRouting()), null, 2));
         process.exit(1);

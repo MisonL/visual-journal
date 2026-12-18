@@ -1400,6 +1400,62 @@ describe('Agent skill script argument validation (2/4)', () => {
         }
     });
 
+    it('keeps completed edit images in the failure output when the page SSE stream breaks', async () => {
+        // 编辑脚本走共享的 buildPageSseFailureOutput：部分成功后失败也要把
+        // 已付费的图按成功同样的格式带出来（含 base64），否则字节随进程退出丢失。
+        const tempRoot = mkdtempSync(join(tmpdir(), 'gpt-image-edit-page-sse-partial-'));
+        try {
+            const imagePath = join(tempRoot, 'source.png');
+            writeFileSync(imagePath, fakePngBuffer(2, 1));
+            await withServer(
+                (request, response) => {
+                    if (request.url === '/api/agent/capabilities') {
+                        response.writeHead(200, { 'content-type': 'application/json' });
+                        response.end(
+                            JSON.stringify({
+                                agent_streaming: { page_sse: { supported: true, endpoint: '/api/images' } },
+                                agent_jobs: { supported: true, mode: 'job_polling' }
+                            })
+                        );
+                        return;
+                    }
+                    if (request.url === '/api/images') {
+                        response.writeHead(200, { 'content-type': 'text/event-stream' });
+                        response.end(
+                            [
+                                'data: {"type":"completed","filename":"edit.png","b64_json":"edit-base64","path":"/api/image/edit.png","output_format":"png"}',
+                                '',
+                                'data: {"type":"error","error":"upstream died","partial_image_count":1,"images":[{"filename":"edit.png","path":"/api/image/edit.png","output_format":"png"}]}',
+                                '',
+                                ''
+                            ].join('\n')
+                        );
+                        return;
+                    }
+                    response.writeHead(404, { 'content-type': 'application/json' });
+                    response.end(JSON.stringify({ error: 'missing' }));
+                },
+                async (baseUrl) => {
+                    const result = await runSkillScriptAsync(
+                        'edit-image.mjs',
+                        ['--allow-billable', '--page-sse', '--size', '3072x2048', '--quality', 'high', imagePath, 'prompt'],
+                        { GPT_IMAGE_PLAYGROUND_URL: baseUrl }
+                    );
+
+                    assert.equal(result.status, 1);
+                    assert.equal(result.stdout.trim(), '');
+                    const body = JSON.parse(result.stderr);
+                    assert.equal(body.error.code, 'page_sse_failed');
+                    assert.equal(body.error.partial_images.length, 1);
+                    assert.equal(body.error.partial_images[0].filename, 'edit.png');
+                    assert.equal(body.error.partial_images[0].b64_json, 'edit-base64');
+                }
+            );
+        } finally {
+            rmSync(tempRoot, { recursive: true, force: true });
+        }
+    });
+
     it('routes high-resolution batch edit tasks through page SSE', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'gpt-image-batch-page-sse-'));
         try {

@@ -1338,7 +1338,8 @@ async function postPageSseTask(task, routing) {
         const pageSseFailure = buildPageSseFailureOutput({
             error,
             fallbackEndpoint: routing.fallback_endpoint,
-            errorMessage
+            errorMessage,
+            baseUrl
         });
         const taskError = new Error(pageSseFailure.error?.message || errorMessage(error));
         taskError.pageSseFailure = pageSseFailure;
