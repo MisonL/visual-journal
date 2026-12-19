@@ -238,6 +238,11 @@ export async function createImagesApiGenerateStream(input: ImagesApiStreamInput)
     if (!response.ok) {
         try {
             throw await readResponseError(response);
+        } catch (error) {
+            // 读非 2xx 错误体时内部超时也会触发 AbortError：不能把它当用户取消，
+            // 否则生成调用会跳过同步回退、最终返回 499（客户端其实没取消）。
+            if (abortContext.timedOut()) throw new ImagesApiStreamTimeoutError();
+            throw error;
         } finally {
             abortContext.cleanup();
         }

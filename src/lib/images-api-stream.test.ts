@@ -120,6 +120,45 @@ describe('createImagesApiGenerateStream', () => {
         );
     });
 
+    it('reports a timeout while reading an error body as a timeout, not a user abort', async () => {
+        // 非 2xx 响应体停滞时内部超时会中止 reader.read()；之前这个 AbortError
+        // 直接冒上去被当成客户端取消（499），跳过了同步回退。
+        globalThis.fetch = async (_url, init) => {
+            const stream = new ReadableStream({
+                start(controller) {
+                    init?.signal?.addEventListener(
+                        'abort',
+                        () => controller.error(new DOMException('aborted', 'AbortError')),
+                        { once: true }
+                    );
+                }
+            });
+            return new Response(stream, {
+                status: 502,
+                headers: { 'content-type': 'application/json' }
+            });
+        };
+
+        await assert.rejects(
+            () =>
+                createImagesApiGenerateStream({
+                    apiBaseUrl: 'https://api.example.test/v1',
+                    apiKey: 'test-key',
+                    timeoutMs: 1,
+                    params: {
+                        model: 'gpt-image-1',
+                        prompt: 'prompt',
+                        stream: true,
+                        partial_images: 2
+                    }
+                }),
+            (error: unknown) => {
+                assert.ok(error instanceof ImagesApiStreamTimeoutError);
+                return true;
+            }
+        );
+    });
+
     it('keeps timeout active while consuming the stream body', async () => {
         globalThis.fetch = async (_url, init) => {
             const stream = new ReadableStream({

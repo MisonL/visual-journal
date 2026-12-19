@@ -24,7 +24,7 @@ export function redactErrorText(text: string): string {
         // RFC 7616 Digest 是 `key=value, key="value"` 参数列表而不是单 token：
         // 必须整段抹掉，只换掉 "Digest username=" 会把响应值和用户名留在日志里。
         .replace(
-            /\bDigest\s+[A-Za-z0-9._-]+\s*=\s*(?:"[^"]*"|[^,\s]+)(?:\s*,\s*[A-Za-z0-9._-]+\s*=\s*(?:"[^"]*"|[^,\s]+))*/gi,
+            /\bDigest\s+[A-Za-z0-9._-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^,\s]+)(?:\s*,\s*[A-Za-z0-9._-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^,\s]+))*/gi,
             'Digest ***'
         )
         // 认证头里的 scheme 值不管是 Bearer 还是 Basic 都要整段抹掉；

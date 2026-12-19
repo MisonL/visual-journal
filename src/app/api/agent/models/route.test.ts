@@ -119,6 +119,20 @@ describe('GET /api/agent/models', { concurrency: false }, () => {
         assert.equal(body.error.code, 'unauthorized');
     });
 
+    it('marks the auth-dependent declaration directory as non-cacheable', async () => {
+        // 目录按是否认证返回不同视图；private, max-age=30 会把完整目录留在
+        // 浏览器私有缓存里，30 秒内未认证请求会直接拿到它。
+        const { GET } = await import('./route');
+        process.env.OPENAI_CHANNEL_1_ID = 'images';
+        process.env.OPENAI_CHANNEL_1_BASE_URL = 'https://images.example/v1';
+        process.env.OPENAI_CHANNEL_1_API_KEYS = 'key';
+        const response = await GET(new NextRequest('http://localhost/api/agent/models'));
+
+        assert.equal(response.status, 200);
+        const cacheControl = response.headers.get('cache-control') || '';
+        assert.match(cacheControl, /no-store/);
+    });
+
     it('returns a redacted declaration directory without Agent auth', async () => {
         process.env.AGENT_API_TOKEN = 'models-test-token';
         process.env.OPENAI_CHANNEL_1_ID = 'images';

@@ -2670,7 +2670,11 @@ describe('Agent route integration', () => {
     });
 
     it('keeps a long-running generate job leased while the upstream call is still active', async () => {
-        process.env.AGENT_REQUEST_LEASE_MS = '200';
+        // 租约不能太短：整套测试并发跑的时候事件循环会被别的工作拖住几百毫秒，
+        // 200ms 的租约会让心跳来不及续租、本地按「三个租约时长没续上」放弃执行，
+        // job 永远停在 running，结果轮询超时（偶发红灯的根因）。放大到 1.2s
+        // 仍然是「不续租就会被 recovery 扫成 orphaned」的量级。
+        process.env.AGENT_REQUEST_LEASE_MS = '1200';
         process.env.AGENT_RECOVERY_INTERVAL_MS = '50';
         const { createGenerateJob, getJob, getJobResult } = await loadAgentRoutes();
         let releaseUpstream: (() => void) | undefined;
@@ -2692,7 +2696,8 @@ describe('Agent route integration', () => {
             assert.equal(created.status, 202);
             const createdBody = await created.json();
             await waitFor(() => upstreamCalls === 1);
-            await new Promise((resolve) => setTimeout(resolve, 350));
+            // 跨过两个租约周期：没有续租的话，这条记录在 1.2s 时就会被回收。
+            await new Promise((resolve) => setTimeout(resolve, 2600));
 
             const status = await getJob(new Request(`http://localhost/api/agent/jobs/${createdBody.job.id}`), {
                 params: Promise.resolve({ id: createdBody.job.id })

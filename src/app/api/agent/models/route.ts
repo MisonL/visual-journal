@@ -45,8 +45,10 @@ export async function GET(request: NextRequest) {
         if (!probe) {
             const directory = buildAgentModelDirectory(process.env);
             if (!authenticated) redactUnauthenticatedDirectory(directory);
+            // 目录按是否认证返回不同视图（未认证会抹掉渠道 id/host）：不能进
+            // 任何缓存，否则同一私有缓存 30 秒内会把完整目录回给未认证请求。
             return NextResponse.json(directory, {
-                headers: { 'cache-control': 'private, max-age=30' }
+                headers: { 'cache-control': 'private, no-store' }
             });
         }
         const probeLimited = consumeProbeQuota(request);

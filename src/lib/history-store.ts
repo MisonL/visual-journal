@@ -135,13 +135,17 @@ export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTomb
         // 否则每次开标签页都会往 localStorage 里留一份永久残留。
         for (const key of listTombstoneKeys(storage)) {
             if (key === ownTombstoneKey() || !key.startsWith(HISTORY_TOMBSTONE_KEY_PREFIX)) continue;
-            const parsed = parseTombstoneJson(storage.getItem(key));
+            const raw = storage.getItem(key);
+            const parsed = parseTombstoneJson(raw);
             const newest = Math.max(
                 0,
                 ...Object.values(parsed.ids),
                 parsed.clearedAt === undefined ? 0 : parsed.clearedAt
             );
-            if (newest < cutoff) storage.removeItem(key);
+            if (newest >= cutoff) continue;
+            // 比较后再删：读取与删除之间那个写方可能已经补了新墓碑
+            // （长期开着的标签页 key 年龄超期、却还在继续写），值变了就不能删。
+            if (storage.getItem(key) === raw) storage.removeItem(key);
         }
     }
     return { ids, ...(merged.clearedAt !== undefined ? { clearedAt: merged.clearedAt } : {}) };

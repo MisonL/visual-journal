@@ -357,6 +357,9 @@ async function pruneOrphanedIndexedDbImages(
         const filenames = (await db.images.toCollection().primaryKeys()) as string[];
         const orphans = filenames.filter((filename) => !referenced.has(filename));
         if (orphans.length === 0) return;
+        // 上面读历史、读主键都是异步的：临删前再确认没有标签页正在落图，
+        // 否则就会删掉那次读取之后刚写入、还没进历史的付费图。
+        if (hasRecentImageWrite()) return;
         await db.images.bulkDelete(orphans);
         // 缩略图是图片的派生物，图没了缩略图也不能留，否则缓存只涨不清。
         await db.thumbnails.bulkDelete(orphans).catch(() => {});
@@ -409,6 +412,45 @@ function readLegacyGenerationActivity(now: number): boolean {
     }
     const legacyActiveUntil = Number(raw);
     return Number.isFinite(legacyActiveUntil) && legacyActiveUntil > now;
+}
+
+// 图片写库与「把条目落进历史」不是一个原子动作：handleApiCall 的 finally 会先
+// 撤销生成标记，历史要等 React 提交后的副作用才写盘。这段窗口里另一个标签页做
+// 孤儿回收，就会把刚付过费的图删掉。写图时另外留一个短时效标记，回收前检查它。
+const IMAGE_WRITE_ACTIVITY_KEY = 'openaiImageLastWriteAt.';
+const IMAGE_WRITE_ACTIVITY_WINDOW_MS = 60_000;
+
+function imageWriteActivityKey(tabId: string): string {
+    return `${IMAGE_WRITE_ACTIVITY_KEY}${tabId}`;
+}
+
+function markImageWriteActivity(): void {
+    try {
+        localStorage.setItem(imageWriteActivityKey(GENERATION_ACTIVITY_TAB_ID), String(Date.now()));
+    } catch {
+        // 存储不可用只影响这次回收判断，不影响写入本身。
+    }
+}
+
+function hasRecentImageWrite(now = Date.now()): boolean {
+    try {
+        const cutoff = now - IMAGE_WRITE_ACTIVITY_WINDOW_MS;
+        let recent = false;
+        for (let index = 0; index < localStorage.length; index += 1) {
+            const key = localStorage.key(index);
+            if (!key || !key.startsWith(IMAGE_WRITE_ACTIVITY_KEY)) continue;
+            const writtenAt = Number(localStorage.getItem(key));
+            if (Number.isFinite(writtenAt) && writtenAt > cutoff) {
+                recent = true;
+            } else {
+                localStorage.removeItem(key);
+            }
+        }
+        return recent;
+    } catch {
+        // 读不动 localStorage 时按「可能有刚写的图」处理：宁可少删。
+        return true;
+    }
 }
 
 function markGenerationActivity(active: boolean): void {
@@ -1644,6 +1686,7 @@ export default function HomePage() {
         blobUrlCacheEpochRef.current += 1;
         return () => {
             componentUnmountedRef.current = true;
+            localStorage.removeItem(imageWriteActivityKey(GENERATION_ACTIVITY_TAB_ID));
             blobUrlCacheEpochRef.current += 1;
             cache.forEach((url) => URL.revokeObjectURL(url));
             cache.clear();
@@ -2319,12 +2362,21 @@ export default function HomePage() {
                         // 「刷新就没了」。别的写库错误照旧抛出。
                         try {
                             const db = await loadImageDb();
+                            markImageWriteActivity();
                             await db.images.put({ filename: img.filename, blob });
                         } catch (storageError) {
                             if (!isIndexedDbQuotaError(storageError)) throw storageError;
                             setError(createErrorNotice(t('error.storageFull')));
                         }
 
+                        if (componentUnmountedRef.current) {
+                            // 组件已卸载：清理回调跑完了，这里再建 URL 不会有人撤销。
+                            return {
+                                filename: img.filename,
+                                path: '',
+                                ...(img.clientRequestId ? { clientRequestId: img.clientRequestId } : {})
+                            };
+                        }
                         const existingUrl = blobUrlCacheRef.current.get(img.filename);
                         if (existingUrl) {
                             URL.revokeObjectURL(existingUrl);

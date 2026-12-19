@@ -175,6 +175,27 @@ describe('appLogger', { concurrency: false }, () => {
         assert.deepEqual(calls, [['plain message'], ['context message', { requestId: 'req-1' }]]);
     });
 
+    it('redacts secrets in the console mirror as well as in the stored entry', () => {
+        const calls: unknown[][] = [];
+        process.env.APP_LOG_LEVEL = 'error';
+        console.error = (...args: unknown[]) => {
+            calls.push(args);
+        };
+
+        appLogger.error('upstream failed with Bearer abc123def456', {
+            password: 'hunter2!backup',
+            apiKey: 'sk-secret1234567890',
+            requestId: 'req-safe'
+        });
+        appLogger.error('stack mirror', new Error('failed password=hunter2!backup'));
+
+        const serialized = JSON.stringify(calls);
+        assert.equal(serialized.includes('abc123def456'), false);
+        assert.equal(serialized.includes('hunter2!backup'), false);
+        assert.equal(serialized.includes('sk-secret1234567890'), false);
+        assert.ok(serialized.includes('req-safe'));
+    });
+
     it('keeps test diagnostics when test console mirroring is disabled', () => {
         const calls: unknown[][] = [];
         const received: string[] = [];

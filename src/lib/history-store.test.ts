@@ -110,6 +110,39 @@ describe('history store cross-tab tombstones', () => {
         );
     });
 
+    it('does not prune a foreign tombstone key that was rewritten while inspecting', () => {
+        // 长期开着的标签页，它的墓碑 key 年龄已超保留期：A 读过判定过期、
+        // 正要删除时，B 又往同一个 key 写了新墓碑。删除前必须复查原始值。
+        const key = `${HISTORY_TOMBSTONE_STORAGE_KEY}.long-lived-tab`;
+        const stale = JSON.stringify({ ids: { 'ancient-id': Date.now() - 30 * 24 * 60 * 60 * 1000 } });
+        const rewritten = JSON.stringify({ ids: { 'fresh-delete': Date.now() } });
+        const data = new Map<string, string>([[key, stale]]);
+        let reads = 0;
+        const storage = {
+            getItem: (name: string) => {
+                if (name !== key) return data.get(name) ?? null;
+                reads += 1;
+                return reads <= 2 ? stale : rewritten;
+            },
+            setItem: (name: string, value: string) => {
+                data.set(name, value);
+            },
+            removeItem: (name: string) => {
+                data.delete(name);
+            },
+            key: (index: number) => [...data.keys()][index] ?? null,
+            get length() {
+                return data.size;
+            }
+        };
+
+        readHistoryTombstones(storage);
+
+        // 复查发现值已被写方更新，删除必须放弃：key 还在，内容也没被本方覆盖。
+        assert.equal(data.has(key), true);
+        assert.equal(data.get(key), stale);
+    });
+
     it('drops tombstones older than the retention window', () => {
         const storage = createTombstoneStorage({
             [`${HISTORY_TOMBSTONE_STORAGE_KEY}.ancient-tab`]: JSON.stringify({

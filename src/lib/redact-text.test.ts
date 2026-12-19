@@ -43,6 +43,11 @@ describe('redactErrorText', () => {
             redactErrorText('Authorization: Digest username="alice", response="0123456789abcdef0123456789abcdef"'),
             'Authorization: Digest ***'
         );
+        // 引号里含转义引号也不能提前收尾把后面的 response 参数漏出来。
+        assert.equal(
+            redactErrorText('Authorization: Digest username="a\\"b", response="0123456789abcdef0123456789abcdef"'),
+            'Authorization: Digest ***'
+        );
     });
 
     it('keeps the known provider key formats redacted', () => {

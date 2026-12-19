@@ -552,7 +552,7 @@ describe('page state regressions', () => {
         // 至少要留在当前页面，并明确提示刷新会丢。
         assert.match(
             source,
-            /try \{\s*const db = await loadImageDb\(\);\s*await db\.images\.put\(\{ filename: img\.filename, blob \}\);/
+            /try \{\s*const db = await loadImageDb\(\);\s*markImageWriteActivity\(\);\s*await db\.images\.put\(\{ filename: img\.filename, blob \}\);/
         );
         assert.match(source, /if \(!isIndexedDbQuotaError\(storageError\)\) throw storageError;/);
         assert.match(source, /setError\(createErrorNotice\(t\('error\.storageFull'\)\)\)/);
@@ -580,6 +580,36 @@ describe('page state regressions', () => {
         );
         // 生成过程中不能清理：刚写入的图还没进历史。
         assert.match(source, /\}, \[history, isLoading,/);
+    });
+
+    it('does not reclaim images another tab is still persisting', async () => {
+        const source = await readFile(new URL('./page.tsx', import.meta.url), 'utf-8');
+
+        // 生成标记在 handleApiCall 的 finally 就撤销了，历史要等副作用写盘：
+        // 中间这段窗口里另一个标签页回收，会把刚付费的图删掉。写图时另打短时效标记。
+        assert.match(source, /const IMAGE_WRITE_ACTIVITY_KEY = 'openaiImageLastWriteAt\.';/);
+        assert.match(source, /markImageWriteActivity\(\);\s*await db\.images\.put\(/);
+        // 真正删除前要复查一次标记（读历史、读主键都是异步的）。
+        const pruneBody = source.slice(
+            source.indexOf('async function pruneOrphanedIndexedDbImages('),
+            source.indexOf('function markGenerationActivity(')
+        );
+        assert.match(pruneBody, /if \(hasRecentImageWrite\(\)\) return;/);
+        assert.ok(
+            pruneBody.indexOf('if (hasRecentImageWrite()) return;') <
+                pruneBody.indexOf('await db.images.bulkDelete(orphans);'),
+            '复查要在删除之前'
+        );
+        // 卸载后不再创建 objectURL：清理回调已经跑完，这条 URL 不会有人撤销。
+        const materializeBody = source.slice(
+            source.indexOf('const materializeImages = React.useCallback('),
+            source.indexOf('const fsImages = images')
+        );
+        assert.match(materializeBody, /if \(componentUnmountedRef\.current\) \{/);
+        assert.match(
+            source,
+            /componentUnmountedRef\.current = true;\s*localStorage\.removeItem\(imageWriteActivityKey\(GENERATION_ACTIVITY_TAB_ID\)\);/
+        );
     });
 
     it('syncs history across tabs instead of overwriting it with a stale copy', async () => {

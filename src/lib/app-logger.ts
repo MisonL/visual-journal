@@ -233,7 +233,20 @@ function persistEntries(rewrite: boolean) {
     }
 }
 
-function appendLogEntry(level: LogLevel, rawMessage: string, context?: unknown) {
+function redactContextForConsole(context: unknown): unknown {
+    // 与落盘内容走同一套脱敏：先序列化成文本脱敏，再还原结构给 console，
+    // 否则 { password: '...' } 这类键值对在控制台会原样打出来。
+    const serialized = serializeContext(context);
+    if (serialized === undefined) return undefined;
+    if (context instanceof Error) return serialized;
+    try {
+        return JSON.parse(serialized);
+    } catch {
+        return serialized;
+    }
+}
+
+function appendLogEntry(level: LogLevel, rawMessage: string, context?: unknown): AppLogEntry {
     hydratePersistedEntries();
     const clientRequestId = readClientRequestId(context);
     const filenames = readFilenames(context);
@@ -258,6 +271,7 @@ function appendLogEntry(level: LogLevel, rawMessage: string, context?: unknown) 
             console.error('日志订阅者处理失败。', error);
         }
     });
+    return entry;
 }
 
 function writeLog(
@@ -269,15 +283,17 @@ function writeLog(
     if (!canLog(level)) {
         return;
     }
-    appendLogEntry(level, message, context);
+    const entry = appendLogEntry(level, message, context);
     if (!shouldMirrorToConsole()) {
         return;
     }
+    // 控制台镜像同样必须用脱敏后的内容：生产模式下 stderr 直接进容器日志，
+    // 之前把原始 message/context 传给 console 等于把脱敏白做了。
     if (context === undefined) {
-        writer(message);
+        writer(entry.message);
         return;
     }
-    writer(message, context);
+    writer(entry.message, redactContextForConsole(context));
 }
 
 export const appLogger = {
