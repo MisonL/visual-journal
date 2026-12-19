@@ -247,8 +247,24 @@ export function mergeHistorySnapshots(
     knownIds: ReadonlySet<string>,
     tombstones?: HistoryTombstones
 ): HistoryMetadata[] {
-    const liveLocal = tombstones ? local.filter((entry) => !isTombstoned(entry, tombstones)) : local;
+    const rawLocal = tombstones ? local.filter((entry) => !isTombstoned(entry, tombstones)) : local;
     const liveStored = tombstones ? stored.filter((entry) => !isTombstoned(entry, tombstones)) : stored;
+    const storedById = new Map(
+        liveStored
+            .filter(
+                (entry): entry is HistoryMetadata & { id: string } =>
+                    typeof entry.id === 'string' && entry.id.length > 0
+            )
+            .map((entry) => [entry.id, entry])
+    );
+    // 同 id 的条目：本页可能只删了其中一张图，库里的那一份是另一个标签页删了
+    // 另一张之后写下的。整条用本页覆盖会把对方的删除撤销（写回已被删的文件），
+    // 所以图片和反馈按字段调和，其它字段以本页为准。
+    const liveLocal = rawLocal
+        .map((entry) =>
+            reconcileSameIdEntry(entry, typeof entry.id === 'string' ? storedById.get(entry.id) : undefined, 'local')
+        )
+        .filter((entry): entry is HistoryMetadata => entry !== null);
     const localIds = new Set(liveLocal.map((entry) => entry.id).filter((id): id is string => typeof id === 'string'));
     const foreignAdditions = liveStored.filter((entry) => {
         const id = entry.id;
@@ -301,23 +317,10 @@ export function mergeRemoteHistorySnapshot(
             if (knownIds.has(id) && !localIds.has(id)) return false;
             return true;
         })
-        .map((entry) => {
-            // 同 id 的条目：谁的反馈更新用谁。本页刚改的反馈还没落库时，
-            // 直接用库里的旧版本会把用户的操作丢掉；别的标签页改得更晚时，
-            // 用它的版本才能收敛，不会两个标签页来回覆盖。
-            const id = entry.id;
-            if (typeof id !== 'string' || !id) return entry;
-            const localEntry = localById.get(id);
-            if (!localEntry) return entry;
-            // 反馈取更新的那个；图片取本地删过的那份（用户在另一标签页同步过来
-            // 之前删掉的图，不能因为库里还留着就又出现在界面上）。
-            const feedback =
-                feedbackUpdatedAt(localEntry) > feedbackUpdatedAt(entry)
-                    ? localEntry.resultFeedback
-                    : entry.resultFeedback;
-            const images = preferRemovedImages(localEntry, entry);
-            return { ...entry, ...(feedback ? { resultFeedback: feedback } : {}), ...(images ? { images } : {}) };
-        });
+        .map((entry) =>
+            reconcileSameIdEntry(entry, typeof entry.id === 'string' ? localById.get(entry.id) : undefined, 'stored')
+        )
+        .filter((entry): entry is HistoryMetadata => entry !== null);
     const localOnly = local.filter((entry) => {
         const id = entry.id;
         if (typeof id !== 'string' || !id) return false;
@@ -339,25 +342,51 @@ export function mergeRemoteHistorySnapshot(
 function preferRemovedImages(
     localEntry: HistoryMetadata,
     storedEntry: HistoryMetadata
-): HistoryMetadata['images'] | undefined {
+): { keep?: HistoryMetadata['images']; drop?: boolean } | undefined {
     const localImages = localEntry.images ?? [];
     const storedImages = storedEntry.images ?? [];
     // 一边没有图片时不猜：本地可能只是还没拿到图片信息，这时以库为准。
     if (localImages.length === 0 || storedImages.length === 0) return undefined;
     const storedFilenames = new Set(storedImages.map((image) => image.filename));
-    const localFilenames = new Set(localImages.map((image) => image.filename));
-    if (localImages.every((image) => storedFilenames.has(image.filename))) {
-        // 本地的图片库里都有：本地删过的那几张还没同步，以本地为准。
-        return localImages;
-    }
+    // 条目图片只在生成后被删除，不会再追加，所以两边的交集就是「两边都还
+    // 剩下的」：哪边删过，交集里就没有它，两边各删各的也各自生效。
     const kept = localImages.filter((image) => storedFilenames.has(image.filename));
-    if (kept.length === 0) return undefined;
-    if (storedImages.every((image) => localFilenames.has(image.filename))) {
-        // 库里的图片本地都有：别的标签页删过的那几张，以库为准。
+    if (kept.length === 0) {
+        // 两边各删各的，一张都没剩下：条目已经没有可显示的图片，整个条目去掉。
+        return { drop: true };
+    }
+    if (kept.length === localImages.length && kept.length === storedImages.length) {
+        // 两边一样：不用改。
         return undefined;
     }
-    // 两边各删各的：两边都还剩着的那些才是真正还在的。
-    return kept;
+    return { keep: kept };
+}
+
+/**
+ * 同一个 id 在两边都有时的逐字段调和：基础版本取 preferredSide（另一侧只
+ * 提供更新的反馈和更少的图片），这样两个标签页删除同一批不同图片时，删掉的
+ * 图在两边都会消失，而不是被对方的旧列表写回来。
+ * 返回 null 表示两边各删各的、图片已经不剩，条目整个去掉。
+ */
+function reconcileSameIdEntry(
+    entry: HistoryMetadata,
+    counterpart: HistoryMetadata | undefined,
+    base: 'local' | 'stored'
+): HistoryMetadata | null {
+    if (!counterpart) return entry;
+    const localEntry = base === 'local' ? entry : counterpart;
+    const storedEntry = base === 'local' ? counterpart : entry;
+    const feedback =
+        feedbackUpdatedAt(localEntry) > feedbackUpdatedAt(storedEntry)
+            ? localEntry.resultFeedback
+            : storedEntry.resultFeedback;
+    const images = preferRemovedImages(localEntry, storedEntry);
+    if (images?.drop) return null;
+    return {
+        ...entry,
+        ...(feedback ? { resultFeedback: feedback } : {}),
+        ...(images?.keep ? { images: images.keep } : {})
+    };
 }
 
 /** 条目反馈的更新时间；没有反馈时按 0 处理。 */

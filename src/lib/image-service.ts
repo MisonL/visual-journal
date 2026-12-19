@@ -4,7 +4,7 @@ import {
     detectImageFormat,
     hasSupportedImageMagic,
     readImageDimensions,
-    writeFileAtomic
+    writeFileAtomicExclusive
 } from './agent-file-utils';
 import {
     createImageResult,
@@ -226,7 +226,16 @@ function readAcceptedImageTaskRetryDelayMs(value: unknown, fallbackMs: number): 
 // 批量落盘中途失败后的清理重试：一次 EACCES 或临时 I/O 失败会让没有元数据
 // 引用的文件永久留在磁盘上（默认 WebUI 自动清理关闭，没有别的清理路径）。
 const ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
-const pendingOrphanFileCleanup = new Set<string>();
+const ORPHAN_FILE_CLEANUP_MAX_PENDING = 200;
+const ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS.length;
+type PendingOrphanFile = { filepath: string; size: number; mtimeMs: number; attempts: number };
+const pendingOrphanFileCleanup = new Map<string, PendingOrphanFile>();
+let orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 当前还等着重试删除的文件数量（测试用）。 */
+export function pendingOrphanFileCleanupCount(): number {
+    return pendingOrphanFileCleanup.size;
+}
 
 /** 批量落图失败后清理这一批已经写盘的文件；删不掉的会排重试。 */
 export async function cleanupFailedBatchFiles(filepaths: string[]): Promise<void> {
@@ -243,38 +252,64 @@ async function deleteOrphanFile(filepath: string): Promise<boolean> {
         return true;
     } catch (cleanupError) {
         console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
-        pendingOrphanFileCleanup.add(filepath);
+        const previous = pendingOrphanFileCleanup.get(filepath);
+        const attempts = (previous?.attempts ?? 0) + 1;
+        if (attempts > ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS) {
+            // 这个文件重试这么多次都删不掉（多半是权限问题）：继续重试也只是
+            // 反复报同一个错，把它从待清理集合里去掉，集合不会无限增长。
+            pendingOrphanFileCleanup.delete(filepath);
+            console.error('产物文件清理重试用尽，放弃删除。', { filepath, attempts });
+            return false;
+        }
+        if (!previous && pendingOrphanFileCleanup.size >= ORPHAN_FILE_CLEANUP_MAX_PENDING) {
+            // 待清理集合有上限：磁盘上没元数据引用的文件是少数，多了说明是
+            // 目录权限之类的问题，继续攒路径只会让每轮重试越来越重。
+            console.error('待清理的产物文件过多，放弃登记新的路径。', { filepath });
+            return false;
+        }
+        pendingOrphanFileCleanup.set(filepath, { filepath, ...(await readFileIdentity(filepath)), attempts });
         return false;
     }
 }
 
-function scheduleOrphanFileCleanupRetry(attempt = 0): void {
-    if (pendingOrphanFileCleanup.size === 0) return;
-    const delay = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS[attempt];
-    if (delay === undefined) {
-        console.error('批量落盘失败后的产物文件清理重试已用尽。', {
-            files: [...pendingOrphanFileCleanup]
-        });
-        return;
+/** 记下文件的大小与修改时间：重试时文件已经换成别的内容就不能再删。 */
+async function readFileIdentity(filepath: string): Promise<{ size: number; mtimeMs: number }> {
+    try {
+        const stat = await fs.stat(filepath);
+        return { size: stat.size, mtimeMs: stat.mtimeMs };
+    } catch {
+        return { size: -1, mtimeMs: -1 };
     }
-    const timer = setTimeout(() => {
+}
+
+/**
+ * 整个待清理集合只走一条重试链：每批失败都另起一条链的话，一轮重试会把
+ * 每个文件都试 N 次。新失败的文件直接并入同一个集合。
+ */
+function scheduleOrphanFileCleanupRetry(): void {
+    if (orphanCleanupTimer !== null) return;
+    if (pendingOrphanFileCleanup.size === 0) return;
+    // 每个文件各自计数：新一轮失败的文件直接并进来，不会拖着重试已经放弃的旧文件。
+    const nextAttempt = Math.min(...[...pendingOrphanFileCleanup.values()].map((entry) => entry.attempts - 1));
+    const delay = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS[nextAttempt];
+    if (delay === undefined) return;
+    orphanCleanupTimer = setTimeout(() => {
+        orphanCleanupTimer = null;
         void (async () => {
-            for (const filepath of [...pendingOrphanFileCleanup]) {
+            for (const [filepath, identity] of [...pendingOrphanFileCleanup]) {
+                const current = await readFileIdentity(filepath);
+                if (current.size !== identity.size || current.mtimeMs !== identity.mtimeMs) {
+                    // 那个路径上的文件已经换成别的内容（另一批写上去的）：
+                    // 不能删，删掉会毁掉已经返回给用户的结果。
+                    pendingOrphanFileCleanup.delete(filepath);
+                    continue;
+                }
                 await deleteOrphanFile(filepath);
             }
-            scheduleOrphanFileCleanupRetry(attempt + 1);
+            scheduleOrphanFileCleanupRetry();
         })();
     }, delay);
-    (timer as { unref?: () => void }).unref?.();
-}
-
-async function fileExists(filepath: string): Promise<boolean> {
-    try {
-        await fs.access(filepath);
-        return true;
-    } catch {
-        return false;
-    }
+    (orphanCleanupTimer as { unref?: () => void }).unref?.();
 }
 
 export async function persistOpenAiImages(options: {
@@ -343,11 +378,10 @@ export async function persistOpenAiImages(options: {
             const filename = createImageFilename(batchId, index, detectedFormat.outputFormat);
             const filepath = path.join(outputDir, filename);
             if (options.storageMode === 'fs') {
-                // 记录写之前是否已存在：万一文件名撞上更早那批的文件，
-                // 失败清理不能把更早那批的文件删掉（历史里还引用着它）。
-                const existedBefore = await fileExists(filepath);
-                await writeFileAtomic(filepath, buffer);
-                if (!existedBefore) writtenFilepaths.push(filepath);
+                // 排他写入：文件名撞上已有文件时直接失败，不覆盖那个文件
+                // （它可能正被历史条目引用），也不会把它算进这一批的清理范围。
+                await writeFileAtomicExclusive(filepath, buffer);
+                writtenFilepaths.push(filepath);
             }
             const dimensions = readImageDimensions(buffer);
             // 调用方不要内联数据时完全不编码：Agent 的 path 模式只用 responseJson，

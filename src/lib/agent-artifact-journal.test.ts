@@ -1,0 +1,98 @@
+import {
+    cleanupPendingAgentArtifacts,
+    recordPendingAgentArtifact,
+    resolveAgentArtifactJournalPath
+} from './agent-artifact-journal';
+import type { AgentStateStore } from './agent-state-store';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+
+describe('agent artifact pending journal', () => {
+    let root = '';
+    let env: Record<string, string | undefined> = {};
+
+    let originalWorkbenchRoot: string | undefined;
+
+    beforeEach(async () => {
+        root = await mkdtemp(path.join(os.tmpdir(), 'agent-artifact-journal-'));
+        env = { WORKBENCH_ROOT: root, IMAGE_OUTPUT_DIR: 'generated-images' };
+        // 产物服务用的是进程环境：这里也要指向同一个目录。
+        originalWorkbenchRoot = process.env.WORKBENCH_ROOT;
+        process.env.WORKBENCH_ROOT = root;
+        process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+    });
+
+    afterEach(async () => {
+        if (originalWorkbenchRoot === undefined) delete process.env.WORKBENCH_ROOT;
+        else process.env.WORKBENCH_ROOT = originalWorkbenchRoot;
+        await rm(root, { recursive: true, force: true });
+    });
+
+    function createStore(artifactFilepaths: string[]): AgentStateStore {
+        return {
+            listArtifactFilepaths: async () => artifactFilepaths
+        } as unknown as AgentStateStore;
+    }
+
+    it('deletes files that were never recorded as artifacts', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await writeFile(path.join(root, 'placeholder'), '');
+        const filepath = path.join(outputDir, 'orphan.png');
+        await (await import('node:fs/promises')).mkdir(outputDir, { recursive: true });
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env);
+        assert.equal(summary.deletedCount, 1);
+        await assert.rejects(() => readFile(filepath));
+    });
+
+    it('keeps files that are recorded as artifacts', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await (await import('node:fs/promises')).mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'committed.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-2', env);
+        const summary = await cleanupPendingAgentArtifacts(createStore([filepath]), env);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('clears the journal entry when the artifacts are saved', async () => {
+        // 产物行入库后，文件已经有元数据引用，不能再被启动恢复当成孤儿删掉。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'committed.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-4', env);
+        const saved: string[] = [];
+        const store = {
+            saveArtifacts: async (artifacts: { filepath: string }[]) => {
+                saved.push(...artifacts.map((artifact) => artifact.filepath));
+            }
+        } as unknown as AgentStateStore;
+        const { saveAgentExecutionArtifacts } = await import('./agent-image-service');
+        await saveAgentExecutionArtifacts(store, {
+            artifacts: [{ filepath }],
+            response: { request_id: 'request-4' }
+        } as never);
+        assert.deepEqual(saved, [filepath]);
+        const journal = JSON.parse(await readFile(resolveAgentArtifactJournalPath(env), 'utf8')) as unknown[];
+        assert.deepEqual(journal, []);
+    });
+
+    it('drops the journal entry once the artifact is committed', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await (await import('node:fs/promises')).mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'committed.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-3', env);
+        const { clearPendingAgentArtifacts } = await import('./agent-artifact-journal');
+        await clearPendingAgentArtifacts([filepath], env);
+        const journal = JSON.parse(await readFile(resolveAgentArtifactJournalPath(env), 'utf8')) as unknown[];
+        assert.deepEqual(journal, []);
+    });
+});

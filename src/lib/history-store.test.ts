@@ -458,6 +458,17 @@ describe('history store', () => {
         );
     });
 
+    it('keeps the images another tab deleted when this tab writes back', () => {
+        // 本页删了 a，另一个标签页删了 b：写盘时不能把对方删掉的 b 又写回去。
+        const localEntry = createEntry('shared', 1000);
+        localEntry.images = [{ filename: 'b.png' }, { filename: 'c.png' }];
+        const storedEntry = createEntry('shared', 1000);
+        storedEntry.images = [{ filename: 'a.png' }, { filename: 'c.png' }];
+        const merged = mergeHistorySnapshots([localEntry], [storedEntry], new Set());
+        assert.equal(merged.length, 1);
+        assert.deepEqual(merged[0].images, [{ filename: 'c.png' }]);
+    });
+
     it('still honours a local delete for entries the tab already knew', async () => {
         const merged = mergeHistorySnapshots(
             [createEntry('kept', 3000)],
@@ -527,10 +538,10 @@ describe('history store', () => {
     it('prefers the stored version when both sides have the same entry', () => {
         const localEntry = createEntry('same', 1000);
         const storedEntry = createEntry('same', 1000);
-        storedEntry.images = [{ filename: 'newer.png' }];
+        storedEntry.prompt = 'stored-prompt';
         const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
         assert.equal(merged.length, 1);
-        assert.deepEqual(merged[0].images, [{ filename: 'newer.png' }]);
+        assert.equal(merged[0].prompt, 'stored-prompt');
     });
 
     it('keeps a newer local feedback over an older stored one', () => {
@@ -538,12 +549,20 @@ describe('history store', () => {
         localEntry.resultFeedback = { value: 'usable', updatedAt: 5000 };
         const storedEntry = createEntry('same', 1000);
         storedEntry.resultFeedback = { value: 'needs_revision', updatedAt: 1000 };
-        storedEntry.images = [{ filename: 'stored.png' }];
         const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
         assert.equal(merged.length, 1);
         assert.equal(merged[0].resultFeedback?.value, 'usable');
-        // 只取更新的反馈：库里那条的其它字段不能被本页的旧值覆盖。
-        assert.deepEqual(merged[0].images, [{ filename: 'stored.png' }]);
+    });
+
+    it('drops the entry when two tabs deleted every image between them', () => {
+        // 一个标签页删了 a，另一个标签页删了 b：两边合起来一张都不剩，
+        // 留着的条目指向的文件都已经不在了。
+        const localEntry = createEntry('same', 1000);
+        localEntry.images = [{ filename: 'b.png' }];
+        const storedEntry = createEntry('same', 1000);
+        storedEntry.images = [{ filename: 'a.png' }];
+        const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
+        assert.deepEqual(merged, []);
     });
 
     it('keeps the local image removal when the store still lists the deleted image', () => {

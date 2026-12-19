@@ -49,6 +49,34 @@ export async function writeFileAtomic(filepath: string, buffer: Buffer): Promise
     }
 }
 
+/**
+ * 排他写入：目标文件已存在时失败，不覆盖。
+ *
+ * 覆盖写入会把已经被历史条目引用的图换掉：那个条目还在，但图的内容已经不是
+ * 用户当时拿到的。用 link 做最终落位（目标存在时 EEXIST），临时文件随后删掉。
+ */
+export async function writeFileAtomicExclusive(filepath: string, buffer: Buffer): Promise<void> {
+    await fs.mkdir(path.dirname(filepath), { recursive: true });
+    const tmpPath = `${filepath}.tmp-${crypto.randomUUID()}`;
+    try {
+        await fs.writeFile(tmpPath, buffer);
+        await fs.link(tmpPath, filepath);
+    } catch (error) {
+        try {
+            await deleteFileIfExists(tmpPath);
+        } catch (cleanupError) {
+            console.error('清理临时产物文件失败。', cleanupError);
+        }
+        throw error;
+    } finally {
+        try {
+            await deleteFileIfExists(tmpPath);
+        } catch (cleanupError) {
+            console.error('清理临时产物文件失败。', cleanupError);
+        }
+    }
+}
+
 export async function deleteFileIfExists(filepath: string): Promise<boolean> {
     try {
         await fs.unlink(filepath);

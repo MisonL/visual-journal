@@ -5,6 +5,7 @@ import {
     InvalidOpenAiImagesResponseError,
     MissingOpenAiImageDataError,
     cleanupFailedBatchFiles,
+    pendingOrphanFileCleanupCount,
     persistOpenAiImages,
     ImageDimensionMismatchError,
     normalizeImageBuffer,
@@ -14,7 +15,7 @@ import {
     resolveAcceptedImageTaskResponse
 } from './image-service';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -146,9 +147,9 @@ describe('persistOpenAiImages', () => {
         }
     });
 
-    it('keeps a file that already existed before this batch wrote it', async () => {
-        // 重试可能撞上同样的文件名（同一批次号、同一毫秒）：那批文件可能已经被
-        // 别的历史条目引用，失败清理不能把它删掉。
+    it('fails the batch instead of overwriting a file that already exists', async () => {
+        // 文件名撞上已有文件时不能覆盖：那个文件可能正被历史条目引用，
+        // 覆盖后用户看到的就不是当时那张图了。
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-existing-'));
         const originalCwd = process.cwd();
         const originalEnv = process.env.IMAGE_OUTPUT_DIR;
@@ -160,22 +161,21 @@ describe('persistOpenAiImages', () => {
             const outputDir = path.join(process.cwd(), 'generated-images');
             await mkdir(outputDir, { recursive: true });
             const existingPath = path.join(outputDir, '1700000000000-fixed-batch-0.png');
-            await writeFile(existingPath, Buffer.from(PNG_BASE64, 'base64'));
-            await assert.rejects(
-                () =>
-                    persistOpenAiImages({
-                        result: {
-                            data: [{ b64_json: PNG_BASE64 }, { b64_json: '!!!!' }]
-                        } as OpenAI.Images.ImagesResponse,
-                        outputFormat: 'png',
-                        storageMode: 'fs',
-                        includeBase64: false,
-                        batchId: 'fixed-batch'
-                    }),
-                (error) => error instanceof InvalidOpenAiImagesResponseError
+            const existingBytes = Buffer.from(WIDE_PNG_BASE64, 'base64');
+            await writeFile(existingPath, existingBytes);
+            await assert.rejects(() =>
+                persistOpenAiImages({
+                    result: {
+                        data: [{ b64_json: PNG_BASE64 }]
+                    } as OpenAI.Images.ImagesResponse,
+                    outputFormat: 'png',
+                    storageMode: 'fs',
+                    includeBase64: false,
+                    batchId: 'fixed-batch'
+                })
             );
-            // 之前就存在的文件不能被这批的失败清理删掉。
-            assert.equal((await readdir(outputDir)).includes('1700000000000-fixed-batch-0.png'), true);
+            // 已有文件的内容不能被这一批改掉。
+            assert.deepEqual(await readFile(existingPath), existingBytes);
         } finally {
             Date.now = originalNow;
             process.chdir(originalCwd);
@@ -185,7 +185,7 @@ describe('persistOpenAiImages', () => {
         }
     });
 
-    it('retries the cleanup when deleting a written file fails', async (t) => {
+    it('retries the cleanup and keeps a file whose content changed meanwhile', async (t) => {
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-cleanup-retry-'));
         const originalCwd = process.cwd();
         try {
@@ -197,18 +197,23 @@ describe('persistOpenAiImages', () => {
             await mkdir(filepath);
             t.mock.timers.enable({ apis: ['setTimeout'] });
             await cleanupFailedBatchFiles([filepath]);
-            // 第一次删除失败，文件还在。
-            assert.deepEqual(await readdir(outputDir), ['stuck.png']);
-            // 换成真正的文件后放行重试。
-            await rmdir(filepath);
-            await writeFile(filepath, Buffer.from(PNG_BASE64, 'base64'));
+            assert.equal(pendingOrphanFileCleanupCount(), 1);
+            // 第一次删除失败，重试后仍然失败：文件还在待清理集合里。
             t.mock.timers.tick(5_000);
-            let removed = false;
-            for (let attempt = 0; attempt < 200 && !removed; attempt += 1) {
+            for (let attempt = 0; attempt < 200; attempt += 1) {
                 await new Promise((resolve) => setImmediate(resolve));
-                removed = (await readdir(outputDir).catch(() => [])).length === 0;
             }
-            assert.equal(removed, true);
+            assert.equal(pendingOrphanFileCleanupCount(), 1);
+            // 那个路径上的内容换了（另一批写上去的）：不能删，删掉会毁掉结果。
+            await rmdir(filepath);
+            const replacement = Buffer.from(PNG_BASE64, 'base64');
+            await writeFile(filepath, replacement);
+            t.mock.timers.tick(30_000);
+            for (let attempt = 0; attempt < 200; attempt += 1) {
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+            assert.deepEqual(await readFile(filepath), replacement);
+            assert.equal(pendingOrphanFileCleanupCount(), 0);
         } finally {
             t.mock.timers.reset();
             process.chdir(originalCwd);

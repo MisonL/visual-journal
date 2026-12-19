@@ -4,10 +4,12 @@ import {
     readAgentSqlitePath,
     type AgentStateBackend
 } from './agent-api-contracts';
+import { cleanupPendingAgentArtifacts } from './agent-artifact-journal';
 import { MemoryAgentStateStore } from './agent-state-memory';
 import { PostgresAgentStateStore } from './agent-state-postgres';
 import { SqliteAgentStateStore } from './agent-state-sqlite';
 import type { AgentStateStore } from './agent-state-store';
+import { appLogger } from './app-logger';
 import { purgeExpiredImageSharesForStore } from './share-store';
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -189,6 +191,10 @@ export async function recoverAgentStateOnStartup(
             // .shares/ 里还挂在新进程里的文件当成无主文件清掉。
             await purgeExpiredImageSharesForStore(cached.store, new Date(), {
                 purgeOrphanFiles: cached.backend !== 'memory'
+            });
+            // 落盘后进程退出、产物行还没入库的文件：按状态库比对回收。
+            await cleanupPendingAgentArtifacts(cached.store).catch((error) => {
+                appLogger.warn('启动恢复时清理未入库的 Agent 产物文件失败。', error);
             });
             cached.lastRecoveryAtMs = Date.now();
             return recovered;

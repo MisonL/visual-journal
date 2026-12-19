@@ -7,6 +7,7 @@ import {
     validateAgentGenerateRequest
 } from './agent-api-contracts';
 import { AGENT_ENDPOINTS } from './agent-api-paths.mjs';
+import { clearPendingAgentArtifacts, recordPendingAgentArtifact } from './agent-artifact-journal';
 import {
     buildAgentChannelRequestModeDecision,
     createAgentChannelRequestModePlan,
@@ -1569,6 +1570,11 @@ export async function saveAgentExecutionArtifacts(
 ): Promise<void> {
     // 透传租约持有者：被接管的旧执行不能往新执行的请求里混写产物行。
     await store.saveArtifacts(execution.artifacts, ownerId);
+    try {
+        await clearPendingAgentArtifacts(execution.artifacts.map((artifact) => artifact.filepath));
+    } catch (journalError) {
+        appLogger.error('清理 Agent 产物待清理日志失败。', journalError);
+    }
 }
 
 export async function completeAgentExecutionState(
@@ -1858,6 +1864,15 @@ async function persistOpenAiImages(options: {
         });
     }
 
+    // 产物先落盘、产物行后入库：两步之间进程退出的话文件没有任何元数据引用。
+    // 先把路径记到磁盘日志，进程重启后按状态库比对回收（入库成功后从日志清掉）。
+    try {
+        await Promise.all(
+            persistedImages.map((image) => recordPendingAgentArtifact(image.filepath, options.requestId))
+        );
+    } catch (journalError) {
+        appLogger.error('记录 Agent 产物待清理日志失败。', journalError);
+    }
     const completedAtMs = Date.now();
     const createdAt = isoDate(new Date(completedAtMs));
     const execution = buildAgentImageExecution(options.execution, options.apiBaseUrl, options.upstreamHeaders);
