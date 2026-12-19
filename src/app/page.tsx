@@ -2364,31 +2364,39 @@ export default function HomePage() {
             if (!hasLoadedStoredHistoryRef.current) return;
             void (async () => {
                 try {
-                    // 先取本页内存与已知 id 的快照，再去读库：这期间本页可能正好
-                    // 完成一次写盘（knownIds 会变）。用读库之后的 knownIds 去解释
-                    // 读库之前（或同时）的快照，会把刚写好的条目当成「本页删的」。
-                    const localSnapshot = historyRef.current;
+                    // 先取已知 id 的快照，再去读库：这期间本页可能正好完成一次
+                    // 写盘（knownIds 会变）。用读库之后的 knownIds 去解释读库之前
+                    // （或同时）的快照，会把刚写好的条目当成「本页删的」。
                     const knownSnapshot = new Set(historyKnownIdsRef.current);
+                    const localBeforeRead = historyRef.current;
                     const nextHistory = await readStoredHistory();
                     const tombstones = readHistoryTombstones();
-                    // 同 id 以库为准，只保留本页独有的未落盘新条目。
-                    const merged = mergeRemoteHistorySnapshot(localSnapshot, nextHistory, knownSnapshot, tombstones);
+                    // 合并用「当前」的内存历史：读库期间本页可能刚新增了条目
+                    // （生成完成、图已物化），用读库前的快照会把它们从界面上抹掉，
+                    // 那时这些条目还没落盘，唯一的内存引用丢了就等于丢了作品。
+                    const merged = mergeRemoteHistorySnapshot(
+                        historyRef.current,
+                        nextHistory,
+                        knownSnapshot,
+                        tombstones
+                    );
                     // 别的标签页清空历史时，本页还没落盘的条目会被一起清掉：
                     // 这时没有待保护的未落盘条目了，写盘失败状态要一起复位，
                     // 否则未落盘标记会一直续期，别的标签页的孤儿回收被永久跳过。
                     const pendingLocalIds = new Set(
-                        localSnapshot
+                        localBeforeRead
                             .map((entry) => entry.id)
                             .filter((id): id is string => typeof id === 'string' && !knownSnapshot.has(id))
                     );
-                    if (pendingLocalIds.size > 0) {
-                        const mergedIds = new Set(merged.map((entry) => entry.id));
-                        const stillPending = [...pendingLocalIds].some((id) => mergedIds.has(id));
-                        if (!stillPending) {
-                            latestSaveFailed = false;
-                            historyPersistFailedRef.current = false;
-                            syncUnpersistedMarker();
-                        }
+                    const mergedIds = new Set(merged.map((entry) => entry.id));
+                    const stillPending = [...pendingLocalIds].some((id) => mergedIds.has(id));
+                    // 远端清空把本页的条目全清了（合并结果为空）也算没有待保护条目：
+                    // 已落盘的条目被别的标签页删掉后，本页的失败状态不该一直挂着。
+                    const remoteClearedEverything = localBeforeRead.length > 0 && merged.length === 0;
+                    if (!stillPending && (pendingLocalIds.size > 0 || remoteClearedEverything)) {
+                        latestSaveFailed = false;
+                        historyPersistFailedRef.current = false;
+                        syncUnpersistedMarker();
                     }
                     // knownIds 只记已落盘的 id：本页独有的新条目在下次广播时仍要保留。
                     historyKnownIdsRef.current = new Set(
@@ -2429,6 +2437,11 @@ export default function HomePage() {
                     latestSaveFailed = false;
                 }
                 syncUnpersistedMarker();
+                if (revision !== historySaveRevision) {
+                    // 过期结果：更新的那次写盘才代表当前状态，用它更新界面和
+                    // 已知 id 会把更新的条目从界面上撤掉。
+                    return;
+                }
                 historyKnownIdsRef.current = new Set(
                     merged.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
                 );

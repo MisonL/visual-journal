@@ -538,9 +538,12 @@ describe('history store', () => {
         localEntry.resultFeedback = { value: 'usable', updatedAt: 5000 };
         const storedEntry = createEntry('same', 1000);
         storedEntry.resultFeedback = { value: 'needs_revision', updatedAt: 1000 };
+        storedEntry.images = [{ filename: 'stored.png' }];
         const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
         assert.equal(merged.length, 1);
         assert.equal(merged[0].resultFeedback?.value, 'usable');
+        // 只取更新的反馈：库里那条的其它字段不能被本页的旧值覆盖。
+        assert.deepEqual(merged[0].images, [{ filename: 'stored.png' }]);
     });
 
     it('takes the stored feedback when it is newer', () => {

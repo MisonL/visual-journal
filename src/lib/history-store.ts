@@ -309,7 +309,10 @@ export function mergeRemoteHistorySnapshot(
             if (typeof id !== 'string' || !id) return entry;
             const localEntry = localById.get(id);
             if (!localEntry) return entry;
-            return feedbackUpdatedAt(localEntry) > feedbackUpdatedAt(entry) ? localEntry : entry;
+            // 只取更新的反馈，不整条替换：库里那条的其它字段（图片、耗时等）
+            // 可能比本页内存里的新，整条替换会把它们退回旧值。
+            if (feedbackUpdatedAt(localEntry) <= feedbackUpdatedAt(entry)) return entry;
+            return { ...entry, resultFeedback: localEntry.resultFeedback };
         });
     const localOnly = local.filter((entry) => {
         const id = entry.id;
