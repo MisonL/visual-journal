@@ -257,6 +257,11 @@ export function pendingOrphanFileCleanupCount(): number {
 /** 清空待清理集合（测试用）：不同用例之间互不影响。 */
 export function resetPendingOrphanFileCleanupForTests(): void {
     pendingOrphanFileCleanup.clear();
+    if (orphanCleanupTimer !== null) {
+        clearTimeout(orphanCleanupTimer);
+        orphanCleanupTimer = null;
+    }
+    orphanCleanupRunning = false;
 }
 
 /** 批量落图失败后清理这一批已经写盘的文件；删不掉的会排重试。 */

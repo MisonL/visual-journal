@@ -265,7 +265,7 @@ describe('persistOpenAiImages', () => {
         }
     });
 
-    it('caps the number of files waiting for cleanup', async () => {
+    it('caps the number of files waiting for cleanup', async (t) => {
         // 每个文件都删不掉，全部进待清理集合。集合有上限，否则每批失败都会
         // 无限攒路径，重试一轮比一轮更重。
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-cap-'));
@@ -283,9 +283,12 @@ describe('persistOpenAiImages', () => {
             setOrphanFileDeleteFailureHookForTests(() => {
                 throw new Error('EACCES');
             });
+            // 用假定时器：重试不许真的排到后面（否则它会在这条用例之后真的跑）。
+            t.mock.timers.enable({ apis: ['setTimeout'] });
             await cleanupFailedBatchFiles(paths);
             assert.ok(pendingOrphanFileCleanupCount() <= 200, `待清理集合超过上限：${pendingOrphanFileCleanupCount()}`);
         } finally {
+            t.mock.timers.reset();
             setOrphanFileDeleteFailureHookForTests(undefined);
             resetPendingOrphanFileCleanupForTests();
             process.chdir(originalCwd);
