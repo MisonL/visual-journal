@@ -243,7 +243,7 @@ export function setOrphanFileDeleteFailureHookForTests(hook: ((filepath: string)
 export function setOrphanFileIdentityReadFailureHookForTests(hook: ((filepath: string) => void) | undefined): void {
     orphanFileIdentityReadFailureHook = hook;
 }
-export type FileIdentity = { size: number; mtimeMs: number; ino: number };
+export type FileIdentity = { size: number; mtimeMs: number; sha256: string };
 type PendingOrphanFile = { filepath: string; identity: FileIdentity | undefined; attempts: number };
 const pendingOrphanFileCleanup = new Map<string, PendingOrphanFile>();
 let orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -342,22 +342,41 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
 }
 
 /**
- * 记下文件的大小、修改时间和 inode：重试时文件已经换成别的内容就不能再删。
+ * 记下文件的大小、修改时间和内容摘要：重试时文件已经换成别的内容就不能删。
  *
- * inode 也记上：同一个路径上的文件被换掉时，新文件的大小和修改时间可能
- * 和旧文件一样（时间戳精度有限），inode 不同才能看出来换了。
+ * 内容摘要也记上：同一个路径上的文件被换掉时，新文件的大小和修改时间
+ * 可能和旧文件一样（时间戳精度有限，inode 也可能被系统复用），
+ * 只有内容不同才能确定换了。
  */
-async function readFileIdentity(filepath: string): Promise<FileIdentity | undefined> {
+export async function readFileIdentity(filepath: string): Promise<FileIdentity | undefined> {
     try {
         if (orphanFileIdentityReadFailureHook) orphanFileIdentityReadFailureHook(filepath);
         const stat = await fs.stat(filepath);
-        return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
+        const sha256 = await hashFileContents(filepath);
+        return { size: stat.size, mtimeMs: stat.mtimeMs, sha256 };
     } catch (error) {
         // 只有「文件不在了」才当作没有；权限、IO 错误这类读不到状态的
         // 情况当成「读不到」，不能当成文件已经没了（那样就再也不会删）。
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
         throw error;
     }
+}
+
+/** 流式算文件内容摘要：图片有几 MB，一次读进内存没必要。 */
+async function hashFileContents(filepath: string): Promise<string> {
+    const hash = crypto.createHash('sha256');
+    const handle = await fs.open(filepath, 'r');
+    try {
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        for (;;) {
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            hash.update(buffer.subarray(0, bytesRead));
+        }
+    } finally {
+        await handle.close();
+    }
+    return hash.digest('hex');
 }
 
 type DeleteOutcome =
@@ -432,10 +451,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
 }
 
 function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
-    if (left.size !== right.size || left.mtimeMs !== right.mtimeMs) return false;
-    // inode 拿不到时（某些文件系统不返回），退回只比大小和修改时间。
-    if (left.ino > 0 && right.ino > 0) return left.ino === right.ino;
-    return true;
+    return left.size === right.size && left.mtimeMs === right.mtimeMs && left.sha256 === right.sha256;
 }
 
 /**

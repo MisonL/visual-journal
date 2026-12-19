@@ -6,6 +6,7 @@ import {
     MissingOpenAiImageDataError,
     cleanupFailedBatchFiles,
     deleteFileIfIdentityMatches,
+    readFileIdentity,
     pendingOrphanFileCleanupCount,
     resetPendingOrphanFileCleanupForTests,
     runPendingOrphanFileCleanupOnce,
@@ -82,13 +83,9 @@ async function readImageServiceSource(): Promise<string> {
 }
 
 async function readFileIdentityForTest(filepath: string): Promise<FileIdentity> {
-    const stat = await statForTest(filepath);
-    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
-}
-
-async function statForTest(filepath: string) {
-    const { stat } = await import('node:fs/promises');
-    return stat(filepath);
+    const identity = await readFileIdentity(filepath);
+    assert.ok(identity, `读不到文件身份：${filepath}`);
+    return identity;
 }
 
 async function fileExistsForTest(filepath: string): Promise<boolean> {
@@ -337,7 +334,7 @@ describe('persistOpenAiImages', () => {
             const replacementIdentity = await readFileIdentityForTest(filepath);
             assert.equal(replacementIdentity.size, identity.size);
             assert.equal(replacementIdentity.mtimeMs, identity.mtimeMs);
-            assert.notEqual(replacementIdentity.ino, identity.ino);
+            assert.notEqual(replacementIdentity.sha256, identity.sha256);
             const outcome = await deleteFileIfIdentityMatches(filepath, identity);
             assert.equal(outcome, 'changed');
             assert.equal(await readFile(filepath, 'utf8'), 'replaced-bytes');
