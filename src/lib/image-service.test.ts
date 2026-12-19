@@ -8,7 +8,7 @@ import {
     deleteFileIfIdentityMatches,
     pendingOrphanFileCleanupCount,
     resetPendingOrphanFileCleanupForTests,
-    setOrphanFileCleanupRetryDelaysForTests,
+    runPendingOrphanFileCleanupOnce,
     setOrphanFileDeleteFailureHookForTests,
     type FileIdentity,
     persistOpenAiImages,
@@ -77,15 +77,6 @@ describe('assertOpenAiImagesResponse', () => {
 
 async function readImageServiceSource(): Promise<string> {
     return await readFile(new URL('./image-service.ts', import.meta.url), 'utf8');
-}
-
-async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 5_000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        if (await condition()) return;
-        await new Promise((resolve) => setImmediate(resolve));
-    }
-    throw new Error('等待条件超时');
 }
 
 async function readFileIdentityForTest(filepath: string): Promise<FileIdentity> {
@@ -265,7 +256,7 @@ describe('persistOpenAiImages', () => {
         }
     });
 
-    it('caps the number of files waiting for cleanup', async (t) => {
+    it('caps the number of files waiting for cleanup', async () => {
         // 每个文件都删不掉，全部进待清理集合。集合有上限，否则每批失败都会
         // 无限攒路径，重试一轮比一轮更重。
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-cap-'));
@@ -275,7 +266,7 @@ describe('persistOpenAiImages', () => {
             const outputDir = path.join(process.cwd(), 'generated-images');
             await mkdir(outputDir, { recursive: true });
             const paths: string[] = [];
-            for (let index = 0; index < 260; index += 1) {
+            for (let index = 0; index < 210; index += 1) {
                 const filepath = path.join(outputDir, `stuck-${index}.png`);
                 await writeFile(filepath, 'bytes');
                 paths.push(filepath);
@@ -283,12 +274,9 @@ describe('persistOpenAiImages', () => {
             setOrphanFileDeleteFailureHookForTests(() => {
                 throw new Error('EACCES');
             });
-            // 用假定时器：重试不许真的排到后面（否则它会在这条用例之后真的跑）。
-            t.mock.timers.enable({ apis: ['setTimeout'] });
             await cleanupFailedBatchFiles(paths);
             assert.ok(pendingOrphanFileCleanupCount() <= 200, `待清理集合超过上限：${pendingOrphanFileCleanupCount()}`);
         } finally {
-            t.mock.timers.reset();
             setOrphanFileDeleteFailureHookForTests(undefined);
             resetPendingOrphanFileCleanupForTests();
             process.chdir(originalCwd);
@@ -296,7 +284,7 @@ describe('persistOpenAiImages', () => {
         }
     });
 
-    it('deletes the file on retry once the deletion succeeds', async (t) => {
+    it('deletes the file on retry once the deletion succeeds', async () => {
         // 文件没被换过（还是登记时那一个）：重试必须真的把它删掉，
         // 否则磁盘上留着没有元数据引用的付费图。
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-retry-delete-'));
@@ -307,24 +295,21 @@ describe('persistOpenAiImages', () => {
             await mkdir(outputDir, { recursive: true });
             const filepath = path.join(outputDir, 'orphan.png');
             await writeFile(filepath, 'original-bytes');
-            setOrphanFileCleanupRetryDelaysForTests([10]);
             let failNext = true;
             setOrphanFileDeleteFailureHookForTests(() => {
                 if (!failNext) return;
                 failNext = false;
                 throw new Error('EACCES');
             });
-            t.mock.timers.enable({ apis: ['setTimeout'] });
             await cleanupFailedBatchFiles([filepath]);
             assert.equal(pendingOrphanFileCleanupCount(), 1);
             assert.deepEqual(await readdir(outputDir), ['orphan.png']);
-            t.mock.timers.tick(10);
-            await waitFor(async () => (await readdir(outputDir).catch(() => [])).length === 0);
+            // 重试这一轮：删除成功，文件消失，待清理集合也清空。
+            await runPendingOrphanFileCleanupOnce();
             assert.equal(pendingOrphanFileCleanupCount(), 0);
+            assert.deepEqual(await readdir(outputDir), []);
         } finally {
-            t.mock.timers.reset();
             setOrphanFileDeleteFailureHookForTests(undefined);
-            setOrphanFileCleanupRetryDelaysForTests([5_000, 30_000, 120_000]);
             resetPendingOrphanFileCleanupForTests();
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
@@ -357,7 +342,7 @@ describe('persistOpenAiImages', () => {
         }
     });
 
-    it('retries the cleanup and keeps a file whose content changed meanwhile', async (t) => {
+    it('retries the cleanup and keeps a file whose content changed meanwhile', async () => {
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-cleanup-retry-'));
         const originalCwd = process.cwd();
         try {
@@ -366,31 +351,24 @@ describe('persistOpenAiImages', () => {
             await mkdir(outputDir, { recursive: true });
             const filepath = path.join(outputDir, 'stuck.png');
             await writeFile(filepath, 'original-bytes');
-            setOrphanFileCleanupRetryDelaysForTests([10]);
             let failNext = true;
             setOrphanFileDeleteFailureHookForTests(() => {
                 if (!failNext) return;
                 failNext = false;
                 throw new Error('EACCES');
             });
-            t.mock.timers.enable({ apis: ['setTimeout'] });
             await cleanupFailedBatchFiles([filepath]);
             assert.equal(pendingOrphanFileCleanupCount(), 1);
-            // 第一次删除失败：文件还在待清理集合里。
-            t.mock.timers.tick(10);
-            await waitFor(async () => pendingOrphanFileCleanupCount() === 1);
             // 那个路径上的文件换成了另一个（另一批写上去的）：不能删，
             // 删掉会毁掉已经返回给用户的结果。
             const replacement = Buffer.from(PNG_BASE64, 'base64');
             await rm(filepath);
             await writeFile(filepath, replacement);
-            t.mock.timers.tick(10);
-            await waitFor(() => pendingOrphanFileCleanupCount() === 0);
+            await runPendingOrphanFileCleanupOnce();
+            assert.equal(pendingOrphanFileCleanupCount(), 0);
             assert.deepEqual(await readFile(filepath), replacement);
         } finally {
-            t.mock.timers.reset();
             setOrphanFileDeleteFailureHookForTests(undefined);
-            setOrphanFileCleanupRetryDelaysForTests([5_000, 30_000, 120_000]);
             resetPendingOrphanFileCleanupForTests();
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });

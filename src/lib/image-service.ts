@@ -227,17 +227,10 @@ function readAcceptedImageTaskRetryDelayMs(value: unknown, fallbackMs: number): 
 // 批量落盘中途失败后的清理重试：一次 EACCES 或临时 I/O 失败会让没有元数据
 // 引用的文件永久留在磁盘上（默认 WebUI 自动清理关闭，没有别的清理路径）。
 const ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
-/** 测试用：覆盖重试延迟，避免用例真的等 5 秒。 */
-let orphanFileCleanupRetryDelaysMs = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS;
 /** 测试用：注入删除失败（模拟 EACCES 等 I/O 错误）。 */
 let orphanFileDeleteFailureHook: ((filepath: string) => void) | undefined;
 const ORPHAN_FILE_CLEANUP_MAX_PENDING = 200;
 const ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS.length;
-
-/** 测试用：覆盖重试延迟。 */
-export function setOrphanFileCleanupRetryDelaysForTests(delays: number[]): void {
-    orphanFileCleanupRetryDelaysMs = delays;
-}
 
 /** 测试用：让删除操作按需失败（模拟权限或临时 I/O 错误）。 */
 export function setOrphanFileDeleteFailureHookForTests(hook: ((filepath: string) => void) | undefined): void {
@@ -380,16 +373,14 @@ function scheduleOrphanFileCleanupRetry(): void {
     if (pendingOrphanFileCleanup.size === 0) return;
     // 每个文件各自计数：新一轮失败的文件直接并进来，不会拖着重试已经放弃的旧文件。
     const nextAttempt = Math.min(...[...pendingOrphanFileCleanup.values()].map((entry) => entry.attempts - 1));
-    const delay = orphanFileCleanupRetryDelaysMs[nextAttempt];
+    const delay = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS[nextAttempt];
     if (delay === undefined) return;
     orphanCleanupTimer = setTimeout(() => {
         orphanCleanupTimer = null;
         orphanCleanupRunning = true;
         void (async () => {
             try {
-                for (const [filepath, entry] of [...pendingOrphanFileCleanup]) {
-                    await deleteOrphanFile(filepath, entry.identity);
-                }
+                await runPendingOrphanFileCleanupOnce();
             } finally {
                 // 这轮跑完之前不能起下一轮：两轮同时跑会重复删除，也会让
                 // 每个文件实际被删的次数超过上限。
@@ -399,6 +390,13 @@ function scheduleOrphanFileCleanupRetry(): void {
         })();
     }, delay);
     (orphanCleanupTimer as { unref?: () => void }).unref?.();
+}
+
+/** 跑一轮待清理重试：逐个按登记时的身份核对后删除。 */
+export async function runPendingOrphanFileCleanupOnce(): Promise<void> {
+    for (const [filepath, entry] of [...pendingOrphanFileCleanup]) {
+        await deleteOrphanFile(filepath, entry.identity);
+    }
 }
 
 export async function persistOpenAiImages(options: {
