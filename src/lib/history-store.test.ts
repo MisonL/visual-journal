@@ -159,6 +159,41 @@ describe('history store cross-tab tombstones', () => {
         assert.ok(data.get(HISTORY_TOMBSTONE_STORAGE_KEY)!.length <= 300 * 1024);
     });
 
+    it('rebuilds the legacy mirror from every per-tab tombstone key', () => {
+        // 旧版标签页只读固定 key，并且仍会按它自己的 500 条上限回写固定 key；
+        // 被它裁掉的删除记录要在下次写入时从各标签页的墓碑 key 补回来。
+        const data = new Map<string, string>();
+        const storage = {
+            getItem: (name: string) => data.get(name) ?? null,
+            setItem: (name: string, value: string) => {
+                data.set(name, value);
+            },
+            removeItem: (name: string) => {
+                data.delete(name);
+            },
+            key: (index: number) => [...data.keys()][index] ?? null,
+            get length() {
+                return data.size;
+            }
+        };
+        const now = Date.now();
+        const otherTabIds = Object.fromEntries(
+            Array.from({ length: 600 }, (_, index) => [`other-deleted-${index}`, now - 1000])
+        );
+        data.set(`${HISTORY_TOMBSTONE_STORAGE_KEY}.other-tab`, JSON.stringify({ ids: otherTabIds }));
+        // 旧版标签页把固定 key 裁到 500 条。
+        const trimmedLegacy = Object.fromEntries(Object.entries(otherTabIds).slice(0, 500));
+        data.set(HISTORY_TOMBSTONE_STORAGE_KEY, JSON.stringify({ ids: trimmedLegacy }));
+
+        recordHistoryDeletedIds(['own-deleted'], now, storage);
+
+        const mirrored = JSON.parse(data.get(HISTORY_TOMBSTONE_STORAGE_KEY) as string) as {
+            ids: Record<string, number>;
+        };
+        assert.equal(mirrored.ids['own-deleted'], now);
+        assert.equal(Object.keys(mirrored.ids).length, 601);
+    });
+
     it('does not prune a foreign tombstone key that was rewritten while inspecting', () => {
         // 长期开着的标签页，它的墓碑 key 年龄已超保留期：A 读过判定过期、
         // 正要删除时，B 又往同一个 key 写了新墓碑。删除前必须复查原始值。
@@ -433,6 +468,63 @@ describe('history store', () => {
             merged.map((entry) => entry.id),
             ['kept', 'added-elsewhere']
         );
+    });
+
+    it('reads default tombstones only after the transaction has started', async () => {
+        const storedRows: HistoryMetadata[] = [createEntry('shared', 1000), createEntry('from-b', 2500)];
+        const table = {
+            toArray: async () => storedRows.map((row) => ({ ...row })),
+            clear: async () => {},
+            bulkPut: async () => {}
+        };
+        let releaseTransaction: (() => void) | undefined;
+        const gate = new Promise<void>((resolve) => {
+            releaseTransaction = resolve;
+        });
+        let runStarted = false;
+        const backend = createDexieHistoryBackend(table, async (body) => {
+            // 事务真正开始前先等一拍：在这期间另一个标签页记下删除。
+            await gate;
+            runStarted = true;
+            return await body();
+        });
+        assert.ok(backend.mergeWithKnown);
+
+        const previousWindow = (globalThis as { window?: unknown }).window;
+        const data = new Map<string, string>();
+        const storage = {
+            getItem: (key: string) => data.get(key) ?? null,
+            setItem: (key: string, value: string) => {
+                data.set(key, value);
+            },
+            removeItem: (key: string) => {
+                data.delete(key);
+            },
+            key: (index: number) => [...data.keys()][index] ?? null,
+            get length() {
+                return data.size;
+            }
+        };
+        (globalThis as { window?: unknown }).window = { localStorage: storage };
+        try {
+            const pending = backend.mergeWithKnown(
+                [createEntry('shared', 1000), createEntry('from-a', 3000)],
+                new Set(['shared'])
+            );
+            // 事务还没起步：这时另一个标签页删掉了 from-b。
+            recordHistoryDeletedIds(['from-b'], Date.now(), storage);
+            releaseTransaction?.();
+            const merged = await pending;
+            assert.equal(runStarted, true);
+            // from-b 被另一个标签页在事务启动前删掉：事务内现读的墓碑必须挡住它，
+            // 不能按进事务前的旧快照把它写回。
+            assert.deepEqual(
+                merged.map((entry) => entry.id),
+                ['shared', 'from-a']
+            );
+        } finally {
+            (globalThis as { window?: unknown }).window = previousWindow;
+        }
     });
 
     it('reads tombstones at merge time instead of a pre-read snapshot', async () => {

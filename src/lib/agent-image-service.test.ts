@@ -16,7 +16,7 @@ import { AgentApiError } from './api-error-response';
 import { RequestValidationError } from './image-request-utils';
 import { resetServerChannelStateForTests } from './server-channel-router';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -431,6 +431,87 @@ describe('deleteUncommittedAgentExecutionFiles', () => {
                 );
             }
             assert.equal(removed, true);
+        } finally {
+            t.mock.timers.reset();
+            for (const key of Object.keys(process.env)) {
+                if (!(key in originalEnv)) delete process.env[key];
+            }
+            Object.assign(process.env, originalEnv);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('deleteUncommittedAgentExecutionFiles retry on failed delete', () => {
+    it('schedules another attempt when the file deletion itself fails', async (t) => {
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'agent-uncommitted-delete-retry-'));
+        const originalEnv = { ...process.env };
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            // 先放一个同名目录：unlink 会失败（EISDIR/EPERM），触发删除失败重试。
+            const filepath = path.join(outputDir, 'uncommitted.png');
+            await mkdir(filepath);
+            let lookups = 0;
+            const store = {
+                ...createReplayStore([]),
+                async listArtifactsForRequest() {
+                    lookups += 1;
+                    return [];
+                },
+                async listArtifactFilepaths(): Promise<string[]> {
+                    return [];
+                }
+            };
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+            await deleteUncommittedAgentExecutionFiles(store, {
+                response: {
+                    request_id: 'request-delete-retry',
+                    idempotency_key: 'idem-delete-retry',
+                    cached: false,
+                    images: [],
+                    created_at: '2026-05-12T00:00:00.000Z'
+                },
+                artifacts: [
+                    {
+                        id: 'artifact-delete-retry',
+                        requestId: 'request-delete-retry',
+                        filename: 'uncommitted.png',
+                        filepath,
+                        contentUrl: '/api/agent/artifacts/artifact-delete-retry/content',
+                        metadataUrl: '/api/agent/artifacts/artifact-delete-retry',
+                        outputFormat: 'png',
+                        mimeType: 'image/png',
+                        sizeBytes: 12,
+                        width: 1,
+                        height: 1,
+                        model: 'gpt-image-2',
+                        promptHash: 'hash',
+                        createdAt: '2026-05-12T00:00:00.000Z'
+                    }
+                ]
+            } as never);
+            // 第一轮删除失败：目录还在。
+            await access(filepath);
+
+            // 换成真正的文件后放行重试。
+            await rmdir(filepath);
+            await writeFile(filepath, Buffer.from(PNG_BASE64, 'base64'));
+            t.mock.timers.tick(5_000);
+            let removed = false;
+            for (let attempt = 0; attempt < 200 && !removed; attempt += 1) {
+                await new Promise((resolve) => setImmediate(resolve));
+                removed = await access(filepath).then(
+                    () => false,
+                    () => true
+                );
+            }
+            assert.equal(removed, true);
+            assert.ok(lookups >= 1);
         } finally {
             t.mock.timers.reset();
             for (const key of Object.keys(process.env)) {

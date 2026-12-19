@@ -622,14 +622,48 @@ describe('page state regressions', () => {
             source.indexOf('const { merged } = await saveMergedHistory('),
             source.indexOf("console.error('保存历史记录到 IndexedDB 失败：', e);")
         );
-        assert.match(saveEffect, /markHistoryUnpersisted\(false\);/);
+        assert.match(saveEffect, /syncUnpersistedMarker\(\);/);
         const markBeforeSave = source.slice(
             source.indexOf('markHistoryUnpersisted(true);'),
             source.indexOf('const { merged } = await saveMergedHistory(')
         );
         assert.ok(markBeforeSave.length < 400, '未落盘标记要在写盘之前挂上');
         const failBranch = source.slice(source.indexOf("console.error('保存历史记录到 IndexedDB 失败：', e);"));
-        assert.match(failBranch, /markHistoryUnpersisted\(true\);/);
+        assert.match(failBranch, /latestSaveFailed = true;/);
+        // 未落盘标记由状态机决定：在途保存计数不为零或最新一次写盘失败；早到的旧写盘结果不改变状态。
+        assert.match(source, /const revision = \(historySaveRevisionRef\.current \+= 1\);/);
+        assert.match(source, /pendingHistorySaves \+= 1;/);
+        assert.match(source, /const shouldBeActive = pendingHistorySaves > 0 \|\| latestSaveFailed;/);
+        assert.match(saveEffect, /if \(revision === historySaveRevisionRef\.current\) \{\s*latestSaveFailed = false;/);
+        assert.match(saveEffect, /syncUnpersistedMarker\(\);/);
+        assert.match(failBranch, /revision === historySaveRevisionRef\.current && !componentUnmountedRef\.current/);
+        assert.match(failBranch, /latestSaveFailed = true;/);
+        assert.match(failBranch, /syncUnpersistedMarker\(\);/);
+        // 卸载时还有写盘在途：先停续期、保留标记，等在途保存收尾再撤。
+        const unmountBody = source.slice(
+            source.indexOf('componentUnmountedRef.current = true;'),
+            source.indexOf('markGenerationActivity(false);') + 500
+        );
+        assert.match(unmountBody, /if \(pendingHistorySaves === 0\) \{\s*markHistoryUnpersisted\(false\);/);
+        assert.match(unmountBody, /stopUnsavedHistoryRefresh\(\);/);
+        // 复查发现标记被别的标签页续期时，要按「未落盘」处理而不是按过期删掉。
+        const unsavedCheckBody = source.slice(
+            source.indexOf('function hasOtherTabUnpersistedHistory('),
+            source.indexOf('function hasRecentImageWrite(')
+        );
+        assert.match(unsavedCheckBody, /const currentAt = Number\(current\);/);
+        assert.match(unsavedCheckBody, /pending = true;/);
+        // 写不动活动标记（配额满）时不能按孤儿删图。
+        assert.match(source, /if \(!activityMarkersWritable\(\)\) \{/);
+        // 因别的标签页未落盘而跳过回收时，也要排延迟重试。
+        const pendingSkipBody = source.slice(
+            source.indexOf('if (!activityMarkersWritable()) {'),
+            source.indexOf('const db = await loadImageDb();')
+        );
+        assert.match(
+            pendingSkipBody,
+            /if \(otherTabPending === null \|\| otherTabPending\) \{[\s\S]{0,200}scheduleDeferredOrphanPrune\(/
+        );
         // 墓碑必须让后端在事务内现读，不能先在事务外读一份旧快照传进去。
         assert.doesNotMatch(source, /mergeWithKnown\(entries, knownIds, readHistoryTombstones\(\)\)/);
         assert.match(source, /const merged = await backend\.mergeWithKnown\(entries, knownIds\);/);

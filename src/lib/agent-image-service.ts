@@ -1556,6 +1556,9 @@ export async function deleteUncommittedAgentExecutionFiles(
     const failed = results.find((result) => result.status === 'rejected');
     if (failed?.status === 'rejected') {
         appLogger.error('清理未入库的 Agent 产物文件失败。', failed.reason);
+        // 一次 EACCES 或临时 I/O 失败会留下无元数据的文件；默认 WebUI 自动
+        // 清理关闭时没有别的清理路径，按同一组延迟再试。
+        scheduleUncommittedArtifactCleanupRetry(store, execution, attempt);
     }
 }
 
