@@ -352,7 +352,7 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
             try {
                 // 读不到身份（权限、IO 错误）不是「文件没了」：这次先记着
                 // 「身份未知」，下一轮重试时再读一次。
-                identity = await readFileIdentity(filepath).catch(() => undefined);
+                identity = await readFileIdentity(filepath, { withDigest: true }).catch(() => undefined);
             } finally {
                 orphanCleanupReservedSlots -= 1;
             }
@@ -391,11 +391,16 @@ function registerPendingOrphanFile(filepath: string, identity: FileIdentity | un
  * 可能和旧文件一样（时间戳精度有限，inode 也可能被系统复用），
  * 只有内容不同才能确定换了。
  */
-export async function readFileIdentity(filepath: string): Promise<FileIdentity | undefined> {
+export async function readFileIdentity(
+    filepath: string,
+    options?: { withDigest?: boolean }
+): Promise<FileIdentity | undefined> {
     try {
         if (orphanFileIdentityReadFailureHook) orphanFileIdentityReadFailureHook(filepath);
         const stat = await fs.stat(filepath);
-        const sha256 = await hashFileContents(filepath);
+        // 没有要跟别的身份比对时不用算摘要：读一遍几 MB 的图只为拿个
+        // 「是不是同一个文件」的结论，是白花的 IO。
+        const sha256 = options?.withDigest === false ? '' : await hashFileContents(filepath);
         return { size: stat.size, mtimeMs: stat.mtimeMs, sha256 };
     } catch (error) {
         // 只有「文件不在了」才当作没有；权限、IO 错误这类读不到状态的
@@ -405,8 +410,22 @@ export async function readFileIdentity(filepath: string): Promise<FileIdentity |
     }
 }
 
+/** 测试用：统计算过多少次内容摘要。 */
+let orphanFileDigestComputations = 0;
+
+/** 测试用：看算过多少次内容摘要。 */
+export function orphanFileDigestComputationCountForTests(): number {
+    return orphanFileDigestComputations;
+}
+
+/** 测试用：清零内容摘要计数。 */
+export function resetOrphanFileDigestComputationCountForTests(): void {
+    orphanFileDigestComputations = 0;
+}
+
 /** 流式算文件内容摘要：图片有几 MB，一次读进内存没必要。 */
 async function hashFileContents(filepath: string): Promise<string> {
+    orphanFileDigestComputations += 1;
     const hash = crypto.createHash('sha256');
     const handle = await fs.open(filepath, 'r');
     try {
@@ -422,7 +441,7 @@ async function hashFileContents(filepath: string): Promise<string> {
     return hash.digest('hex');
 }
 
-type DeleteOutcome =
+export type DeleteOutcome =
     { kind: 'deleted' | 'gone' | 'changed' } | { kind: 'failed'; quarantinePath: string; identity: FileIdentity };
 
 /**
@@ -432,21 +451,19 @@ type DeleteOutcome =
  * 中间没有「核对完又被别人换掉」的窗口。核对不上就把文件放回去（它不是
  * 我们的文件，可能是另一批已经交付出去的结果）。
  */
-export async function deleteFileIfIdentityMatches(
-    filepath: string,
-    expected?: FileIdentity
-): Promise<'deleted' | 'gone' | 'changed'> {
-    const outcome = await deleteFileIfIdentityMatchesDetailed(filepath, expected);
-    if (outcome.kind === 'failed') {
-        // 删不掉、也放不回原处：文件停在临时名下。这个结果只在这里出现，
-        // 调用方（deleteOrphanFile）会登记临时路径去重试。
-        throw new Error(`产物文件删除失败且无法放回原处：${outcome.quarantinePath}`);
-    }
-    return outcome.kind;
+/**
+ * 按身份删除一个产物文件。
+ *
+ * 返回 failed 时文件停在临时路径下（quarantinePath），调用方必须把它
+ * 登记起来继续处理，否则那个文件就没人管了。
+ */
+export async function deleteFileIfIdentityMatches(filepath: string, expected?: FileIdentity): Promise<DeleteOutcome> {
+    return deleteFileIfIdentityMatchesDetailed(filepath, expected);
 }
 
 async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: FileIdentity): Promise<DeleteOutcome> {
-    const before = await readFileIdentity(filepath);
+    // 只有要跟已登记的身份比对时才需要摘要；首次尝试没有可比对象。
+    const before = await readFileIdentity(filepath, { withDigest: expected !== undefined });
     if (!before) return { kind: 'gone' };
     if (expected && !isSameFileIdentity(before, expected)) return { kind: 'changed' };
     const quarantine = path.join(path.dirname(filepath), `.orphan-delete-${crypto.randomBytes(8).toString('hex')}`);
@@ -458,7 +475,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     }
     let after: FileIdentity | undefined;
     try {
-        after = await readFileIdentity(quarantine);
+        after = await readFileIdentity(quarantine, { withDigest: expected !== undefined });
     } catch (identityError) {
         // 改完名之后读不到身份：先把它放回原处，不能让文件停在临时名下
         // 没人管（那会变成真正的孤儿文件）。放不回去（原处已被别的文件
@@ -466,6 +483,8 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         // （那已经是别的批次的新文件了），只能继续盯着临时路径。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
         if (!restored) {
+            // 身份没读到（读身份这一步就失败了）：用改名前记下的那份，
+            // 它至少是同一个文件的大小和修改时间。
             return { kind: 'failed', quarantinePath: quarantine, identity: before };
         }
         throw identityError;
@@ -490,8 +509,10 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         const restored = await restoreQuarantinedFile(quarantine, filepath);
         if (!restored) {
             // 原处已经被别的文件占了：文件留在临时名下，登记这个临时路径，
-            // 后面的重试直接删它，不会变成没人管的孤儿。
-            return { kind: 'failed', quarantinePath: quarantine, identity: after };
+            // 后面的重试直接删它，不会变成没人管的孤儿。登记的身份要带
+            // 摘要：首次尝试没算过，后面的重试才有得比对。
+            const identity = after.sha256 ? after : await readFileIdentity(quarantine, { withDigest: true });
+            return { kind: 'failed', quarantinePath: quarantine, identity: identity ?? after };
         }
         throw deleteError;
     }
@@ -499,7 +520,10 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
 }
 
 function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
-    return left.size === right.size && left.mtimeMs === right.mtimeMs && left.sha256 === right.sha256;
+    if (left.size !== right.size || left.mtimeMs !== right.mtimeMs) return false;
+    // 没算摘要的一方不比摘要（摘要只在需要比对时才算）。
+    if (!left.sha256 || !right.sha256) return true;
+    return left.sha256 === right.sha256;
 }
 
 /**

@@ -7,8 +7,10 @@ import {
     cleanupFailedBatchFiles,
     deleteFileIfIdentityMatches,
     readFileIdentity,
+    orphanFileDigestComputationCountForTests,
     pendingOrphanFileCleanupCount,
     pendingOrphanFileCleanupEntriesForTests,
+    resetOrphanFileDigestComputationCountForTests,
     resetPendingOrphanFileCleanupForTests,
     setOrphanFileQuarantineUnlinkFailureHookForTests,
     runPendingOrphanFileCleanupOnce,
@@ -382,6 +384,25 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('does not compute the content digest on the first attempt', async () => {
+        // 首次尝试没有可比对的身份：读一遍几 MB 的图算摘要是白花的 IO。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-digest-cost-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            resetOrphanFileDigestComputationCountForTests();
+            await deleteFileIfIdentityMatches(filepath);
+            assert.equal(orphanFileDigestComputationCountForTests(), 0);
+        } finally {
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps a replacement file with the same size and mtime', async () => {
         // 同大小、同修改时间（时间戳精度有限）的替换文件：光比大小和时间
         // 看不出来，得靠 inode。
@@ -408,7 +429,7 @@ describe('persistOpenAiImages', () => {
             );
             assert.notEqual(replacementIdentity.sha256, identity.sha256);
             const outcome = await deleteFileIfIdentityMatches(filepath, identity);
-            assert.equal(outcome, 'changed');
+            assert.equal(outcome.kind, 'changed');
             assert.equal(await readFile(filepath, 'utf8'), 'replaced-bytes');
         } finally {
             process.chdir(originalCwd);
@@ -506,6 +527,7 @@ describe('persistOpenAiImages', () => {
             await writeFile(notADirectory, 'bytes');
             const filepath = path.join(notADirectory, 'child.png');
             await assert.rejects(() => deleteFileIfIdentityMatches(filepath));
+            // 读不到状态不是「文件没了」：这次会抛错，不会当成已删除。
         } finally {
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
@@ -529,7 +551,7 @@ describe('persistOpenAiImages', () => {
             const replacement = Buffer.from(PNG_BASE64, 'base64');
             await writeFile(filepath, replacement);
             const outcome = await deleteFileIfIdentityMatches(filepath, identity);
-            assert.equal(outcome, 'changed');
+            assert.equal(outcome.kind, 'changed');
             // 换上去的文件还在。
             assert.deepEqual(await readFile(filepath), replacement);
         } finally {

@@ -59,9 +59,30 @@ describe('agent artifact pending journal', () => {
         await assert.rejects(() => readFile(filepath));
     });
 
-    it('keeps a journal record it cannot read', async () => {
-        // 记录读不出来（损坏或读不到）：留着它。直接删掉记录，那个产物
-        // 文件就再也没人回收了。
+    it('keeps a journal record it cannot read for now', async () => {
+        // 记录暂时读不到（权限、IO 错误）：留着它，下一轮再读。直接删掉
+        // 记录，那个产物文件就再也没人回收了。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'orphan.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-unreadable', env);
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        const entries = await readdir(journalDir);
+        assert.equal(entries.length, 1);
+        // 用目录占住记录路径：读它会失败（不是「不存在」）。
+        await rm(path.join(journalDir, entries[0]));
+        await mkdir(path.join(journalDir, entries[0]));
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.skippedCount, 1);
+        assert.deepEqual(await readdir(journalDir), entries);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('drops a corrupted journal record', async () => {
+        // 记录内容坏了：里面没有可用的产物路径，留着也回收不了什么，
+        // 还会一直躺在 pending 目录里。
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
         const filepath = path.join(outputDir, 'orphan.png');
@@ -73,9 +94,32 @@ describe('agent artifact pending journal', () => {
         await writeFile(path.join(journalDir, entries[0]), '{ not json');
         const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 0);
-        assert.equal(summary.skippedCount, 1);
-        assert.deepEqual(await readdir(journalDir), entries);
+        assert.deepEqual(await readdir(journalDir), []);
+    });
+
+    it('eventually reclaims the file when the request record stays unreadable', async () => {
+        // 状态库读不到这条请求（记录损坏）：不能永远跳过，否则它的产物
+        // 文件永远回收不掉。超过额外的宽限期后按孤儿回收。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'unknown-request.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-unknown', env);
+        const brokenStore = {
+            listArtifactFilepaths: async () => [],
+            getRequest: async () => {
+                throw new Error('request_json 损坏');
+            }
+        } as unknown as AgentStateStore;
+        // 额外宽限期内：留着。
+        const duringGrace = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(duringGrace.deletedCount, 0);
+        assert.equal(duringGrace.skippedCount, 1);
         assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        // 超过额外宽限期：按孤儿回收。
+        const afterGrace = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + 48 * 60 * 60 * 1000);
+        assert.equal(afterGrace.deletedCount, 1);
+        await assert.rejects(() => readFile(filepath));
     });
 
     it('keeps the file while its request is still running', async () => {

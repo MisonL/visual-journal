@@ -31,6 +31,11 @@ type PendingAgentArtifact = {
  * 超过这个时间还没入库的，才当作真正的孤儿回收。
  */
 const PENDING_AGENT_ARTIFACT_GRACE_MS = 15 * 60 * 1000;
+/**
+ * 状态库读不到这条请求时的额外宽限期：正常请求的状态随时能读到，
+ * 读不到说明记录本身有问题，超过这个时间还没恢复就按孤儿回收。
+ */
+const PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_GRACE_MS = 24 * 60 * 60 * 1000;
 
 export function resolveAgentArtifactJournalDir(env: Record<string, string | undefined> = process.env): string {
     return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(env), JOURNAL_DIR_NAME);
@@ -42,7 +47,12 @@ function resolveJournalFilePath(filepath: string, env: Record<string, string | u
 }
 
 type PendingAgentArtifactRead =
-    { kind: 'record'; record: PendingAgentArtifact } | { kind: 'corrupted' } | { kind: 'missing' };
+    | { kind: 'record'; record: PendingAgentArtifact }
+    /** 暂时读不到（权限、IO 错误）：留着，下一轮再读。 */
+    | { kind: 'unreadable' }
+    /** 内容坏了：里面没有可用的产物路径，留着也回收不了什么。 */
+    | { kind: 'corrupted' }
+    | { kind: 'missing' };
 
 async function readPendingAgentArtifact(journalPath: string): Promise<PendingAgentArtifactRead> {
     let raw: string;
@@ -51,7 +61,7 @@ async function readPendingAgentArtifact(journalPath: string): Promise<PendingAge
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
         // 读不到（权限、IO 错误）不等于记录坏了：留着它，下一轮再读。
-        return { kind: 'corrupted' };
+        return { kind: 'unreadable' };
     }
     try {
         const parsed = JSON.parse(raw) as Partial<PendingAgentArtifact>;
@@ -103,19 +113,29 @@ function isPathInsideOutputDir(filepath: string, env: Record<string, string | un
     return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
 }
 
-/** 这次请求还在跑吗：还在跑就不能删它的产物文件。 */
-async function isRequestStillRunning(store: AgentStateStore, requestId: string): Promise<boolean> {
-    if (!requestId) return false;
+/**
+ * 这次请求还在跑吗。
+ *
+ * 返回三种结果：
+ * - running：还在跑，不能删它的产物文件。
+ * - not-running：请求已经结束（成功、失败或已清理），产物文件可以回收。
+ * - unknown：状态库读不到这条请求（记录损坏等）。这时按「还在跑」处理，
+ *   但不能永远这样：记录坏掉的请求会让它的产物文件永远回收不掉。
+ *   所以 unknown 时给一个更长的宽限期，超过之后按孤儿回收。
+ */
+async function isRequestStillRunning(
+    store: AgentStateStore,
+    requestId: string
+): Promise<'running' | 'not-running' | 'unknown'> {
+    if (!requestId) return 'not-running';
     let record: Awaited<ReturnType<AgentStateStore['getRequest']>>;
     try {
         record = await store.getRequest(requestId);
     } catch {
-        // 状态库读不到：按「还在跑」处理，宁可多留一个文件，也不要把
-        // 已经交付给用户的结果删掉。
-        return true;
+        return 'unknown';
     }
-    if (!record) return false;
-    return record.status === 'pending' || record.status === 'running';
+    if (!record) return 'not-running';
+    return record.status === 'pending' || record.status === 'running' ? 'running' : 'not-running';
 }
 
 /**
@@ -150,10 +170,16 @@ export async function cleanupPendingAgentArtifacts(
         const journalPath = path.join(journalDir, entry);
         const read = await readPendingAgentArtifact(journalPath);
         if (read.kind === 'missing') continue;
-        if (read.kind === 'corrupted') {
-            // 记录读不出来：先留着。直接删掉记录，那个产物文件就再也没人
-            // 回收了；留着最多是下次再处理一次。
+        if (read.kind === 'unreadable') {
+            // 暂时读不到（权限、IO 错误）：先留着，下一轮再读。
             skippedCount += 1;
+            continue;
+        }
+        if (read.kind === 'corrupted') {
+            // 内容坏了：这条记录里没有可用的产物路径，留着也回收不了什么，
+            // 而且它会一直躺在 pending 目录里。删掉记录本身。
+            appLogger.error('待清理的 Agent 产物记录已损坏，删除该记录。', { journalPath });
+            await deleteFileIfExists(journalPath).catch(() => false);
             continue;
         }
         const pending = read.record;
@@ -168,9 +194,16 @@ export async function cleanupPendingAgentArtifacts(
             skippedCount += 1;
             continue;
         }
-        if (await isRequestStillRunning(store, pending.requestId)) {
+        const requestState = await isRequestStillRunning(store, pending.requestId);
+        if (requestState === 'running') {
             // 这次请求还在跑（一个大批次可能十几分钟才落完盘）：产物行
             // 还没入库，现在删掉文件，响应里就会指向一个不存在的文件。
+            skippedCount += 1;
+            continue;
+        }
+        if (requestState === 'unknown' && now - pending.recordedAt < PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_GRACE_MS) {
+            // 状态库读不到这条请求：先按「还在跑」留着，但只留这么久。
+            // 记录坏掉的请求如果永远跳过，它的产物文件就永远回收不掉。
             skippedCount += 1;
             continue;
         }
