@@ -5,6 +5,7 @@ import {
     createArtifactPersistenceError,
     createCompletionPersistenceError,
     deleteAgentExecutionFiles,
+    deleteUncommittedAgentExecutionFiles,
     errorToAgentErrorBody,
     executeAgentGenerate,
     hydrateAgentReplayResponse,
@@ -261,6 +262,12 @@ async function persistAgentJobSuccess(
         if (!applied) {
             // 围栏拒绝写入：记录已经属于接管方或已回收，轮询会读到那份结果。
             appLogger.warn('Agent job 完成状态未写入（归属已失效）。', { requestId });
+            // saveArtifacts 走同一道围栏时也被静默拒绝过，清掉没入库的文件。
+            try {
+                await deleteUncommittedAgentExecutionFiles(store, execution);
+            } catch (cleanupError) {
+                appLogger.error('清理未入库的 Agent job 产物文件失败。', cleanupError);
+            }
         }
     } catch (error) {
         appLogger.error('保存 Agent job 完成状态失败。', error);

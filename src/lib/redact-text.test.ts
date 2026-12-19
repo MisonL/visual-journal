@@ -36,6 +36,9 @@ describe('redactErrorText', () => {
         // 标点出现在值开头/中间也不能截断：password=hunter2!backup、!leading。
         assert.equal(redactErrorText('password=hunter2!backup'), 'password=***');
         assert.equal(redactErrorText('password=!leading'), 'password=***');
+        // 1~3 个字符的 Bearer token 同样是凭据，不能因为短就放过。
+        assert.equal(redactErrorText('Authorization: Bearer x'), 'Authorization: Bearer ***');
+        assert.equal(redactErrorText('Authorization: Basic YQ=='), 'Authorization: Basic ***');
         assert.equal(redactErrorText('password: ab'), 'password: ***');
         assert.equal(redactErrorText('password: p@ss,w0rd'), 'password: ***');
         // RFC 7616 Digest 参数列表整体抹掉，不能只换掉 "Digest username="。

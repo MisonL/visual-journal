@@ -7,6 +7,7 @@ import {
     createArtifactPersistenceError,
     createCompletionPersistenceError,
     deleteAgentExecutionFiles,
+    deleteUncommittedAgentExecutionFiles,
     errorToAgentErrorBody,
     executeAgentGenerate,
     parseAgentGenerateRequest,
@@ -116,6 +117,13 @@ export async function POST(request: NextRequest) {
             // 归属围栏拒绝写入说明租约已被回收/接管（回收可能已把带产物的记录
             // 恢复成 succeeded）：本次响应里的产物引用从未入库，直接返回就是
             // 幽灵响应。按冲突让客户端用同一幂等键重试，取回真正落盘的结果。
+            // saveArtifacts 走同一道归属围栏时会被静默拒绝，文件留在磁盘上却没有
+            // 记录引用；清掉未入库的，已入库的（可能正被恢复出的成功结果引用）保留。
+            try {
+                await deleteUncommittedAgentExecutionFiles(store, execution);
+            } catch (cleanupError) {
+                appLogger.error('清理未入库的 Agent 产物文件失败。', cleanupError);
+            }
             return agentErrorResponse(
                 new AgentApiError({
                     code: 'request_in_progress',

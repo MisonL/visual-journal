@@ -1472,6 +1472,37 @@ export async function deleteAgentExecutionFiles(execution: AgentRequestExecution
     }
 }
 
+/**
+ * 完成状态被归属围栏拒绝时，删掉本次执行写了文件、但产物元数据没入库的那些文件。
+ * saveArtifacts 和 completeRequest 走同一套归属检查：租约在保存前被接管或回收时，
+ * 元数据会被静默拒绝，磁盘上就留下没有任何记录引用的图。已经入库的产物不能删——
+ * 回收可能已经把带产物的记录恢复成 succeeded，响应里还引用着这些文件。
+ */
+export async function deleteUncommittedAgentExecutionFiles(
+    store: AgentStateStore,
+    execution: AgentRequestExecutionResult
+): Promise<void> {
+    if (execution.artifacts.length === 0) return;
+    let recorded: AgentArtifactRecord[];
+    try {
+        recorded = await store.listArtifactsForRequest(execution.response.request_id);
+    } catch (error) {
+        appLogger.error('查询已入库的 Agent 产物失败，跳过清理未提交文件。', error);
+        return;
+    }
+    // 按路径比对而不是按 id：若另一执行写了同内容文件（同路径），也不能把它引用的删掉。
+    const recordedPaths = new Set(recorded.map((artifact) => artifact.filepath));
+    const uncommitted = execution.artifacts.filter((artifact) => !recordedPaths.has(artifact.filepath));
+    if (uncommitted.length === 0) return;
+    const results = await Promise.allSettled(
+        uncommitted.map((artifact) => deleteArtifactFileIfAllowed(artifact.filepath))
+    );
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed?.status === 'rejected') {
+        appLogger.error('清理未入库的 Agent 产物文件失败。', failed.reason);
+    }
+}
+
 export async function saveAgentExecutionArtifacts(
     store: AgentStateStore,
     execution: AgentRequestExecutionResult,

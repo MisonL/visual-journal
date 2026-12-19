@@ -29,7 +29,9 @@ export function redactErrorText(text: string): string {
         )
         // 认证头里的 scheme 值不管是 Bearer 还是 Basic 都要整段抹掉；
         // 短值（abc123）曾经因 {8,} 门槛被放过，凭据没有「短到不用藏」这回事。
-        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '$1 ***');
+        // 长度门槛只能是「至少 1 个字符」：短 token（Bearer x）同样是凭据，
+        // 而过短的散文词（Bearer token）被抹掉也只是日志少个词。
+        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 ***');
     // 键名明确的凭据（JSON 字段或 key=value）：值本身没有 sk- 之类前缀时
     // 也要抹掉，否则 { "authorization": "..." } 或 apiKey=... 会原样进日志。
     // key=value 形式允许值里带空格（密码常含空格），只在新行/引号/逗号处停：

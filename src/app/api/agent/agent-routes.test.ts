@@ -1,3 +1,4 @@
+import type { AgentArtifactRecord } from '@/lib/agent-state-store';
 import type { AgentErrorCode } from '@/lib/api-error-response';
 import { isFeedbackStateStore } from '@/lib/feedback-store';
 import { resetShareCreationLimitsForTests } from '@/lib/share-creation-limit';
@@ -3737,6 +3738,89 @@ describe('Agent route integration', () => {
             assert.equal(JSON.stringify(body).includes('content_url'), false);
             assert.equal(upstreamCalls, 1);
             assert.equal(failCalls, 0);
+            // saveArtifacts 走同一道围栏被静默拒绝时，图留在磁盘上没有任何记录引用：
+            // 返回 409 之前必须把未入库的产物文件清掉。
+            assert.deepEqual(await listGeneratedImageFiles(), []);
+        } finally {
+            await upstream.close();
+        }
+    });
+
+    it('keeps artifact files that the store already recorded when the completion fence rejects', async () => {
+        const { generateImage } = await loadAgentRoutes();
+        const { setAgentStateStoreFactoryForTests } = await import('@/lib/agent-state-runtime');
+        const requestId = 'generate-completion-fenced-recorded';
+        let savedFilepath = '';
+        let savedArtifacts: AgentArtifactRecord[] = [];
+        const upstream = await startImageUpstream(() => ({ data: [{ b64_json: PNG_BASE64 }] }));
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        setAgentStateStoreFactoryForTests(() => ({
+            async init() {},
+            async recoverExpiredRequests() {
+                return 0;
+            },
+            async purgeExpiredRequests() {
+                return 0;
+            },
+            async beginRequest() {
+                return {
+                    type: 'acquired',
+                    record: {
+                        requestId,
+                        idempotencyKey: 'generate-completion-fenced-recorded',
+                        requestHash: 'hash',
+                        mode: 'generate',
+                        status: 'running',
+                        requestJson: { fields: { prompt: 'recorded artifacts' } },
+                        createdAt: '2026-05-12T00:00:00.000Z',
+                        updatedAt: '2026-05-12T00:00:00.000Z',
+                        expiresAt: '2026-05-13T00:00:00.000Z'
+                    }
+                };
+            },
+            async refreshRequestLease() {
+                return false;
+            },
+            async saveArtifacts(artifacts: AgentArtifactRecord[]) {
+                savedArtifacts = artifacts;
+                savedFilepath = artifacts[0]?.filepath || '';
+            },
+            async completeRequest() {
+                // 产物已经落库（例如回收把它们恢复成 succeeded），完成写入却被围栏拒绝。
+                return false;
+            },
+            async failRequest() {},
+            async releaseRequest() {},
+            async getRequest() {
+                return undefined;
+            },
+            async getRequestByIdempotencyKey() {
+                return undefined;
+            },
+            async getArtifact() {
+                return undefined;
+            },
+            async listArtifactsForRequest() {
+                return savedArtifacts;
+            },
+            async listArtifactFilepaths() {
+                return savedFilepath ? [savedFilepath] : [];
+            },
+            async deleteArtifact() {
+                return false;
+            }
+        }));
+
+        try {
+            const response = await generateImage(
+                agentJobJsonRequest('generate-completion-fenced-recorded', { prompt: 'recorded artifacts' })
+            );
+
+            assert.equal(response.status, 409);
+            assert.ok(savedFilepath, '产物文件要先真的落盘');
+            // 已入库的产物正被记录引用，删掉就会把恢复出来的结果打成坏文件。
+            assert.deepEqual(await listGeneratedImageFiles(), [path.basename(savedFilepath)]);
         } finally {
             await upstream.close();
         }

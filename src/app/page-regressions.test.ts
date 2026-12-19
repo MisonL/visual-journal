@@ -594,11 +594,17 @@ describe('page state regressions', () => {
             source.indexOf('async function pruneOrphanedIndexedDbImages('),
             source.indexOf('function markGenerationActivity(')
         );
-        assert.match(pruneBody, /if \(hasRecentImageWrite\(\)\) return;/);
+        assert.match(pruneBody, /if \(hasRecentImageWrite\(\)\) \{\s*scheduleDeferredOrphanPrune\(/);
         assert.ok(
-            pruneBody.indexOf('if (hasRecentImageWrite()) return;') <
+            pruneBody.indexOf('if (hasRecentImageWrite()) {') <
                 pruneBody.indexOf('await db.images.bulkDelete(orphans);'),
             '复查要在删除之前'
+        );
+        // 跳过之后要排延迟重试，否则孤儿图片永远等不到回收；重试按落盘历史重算引用。
+        assert.match(source, /function scheduleDeferredOrphanPrune\(/);
+        assert.match(
+            source,
+            /const latest = await readStoredHistory\(\);\s*await pruneOrphanedIndexedDbImages\(latest,/
         );
         // 卸载后不再创建 objectURL：清理回调已经跑完，这条 URL 不会有人撤销。
         const materializeBody = source.slice(
@@ -606,9 +612,10 @@ describe('page state regressions', () => {
             source.indexOf('const fsImages = images')
         );
         assert.match(materializeBody, /if \(componentUnmountedRef\.current\) \{/);
+        // 删标记 key 的 localStorage 访问要单独 catch，不能因为 SecurityError 打断后续清理。
         assert.match(
             source,
-            /componentUnmountedRef\.current = true;\s*localStorage\.removeItem\(imageWriteActivityKey\(GENERATION_ACTIVITY_TAB_ID\)\);/
+            /componentUnmountedRef\.current = true;\s*try \{\s*localStorage\.removeItem\(imageWriteActivityKey\(GENERATION_ACTIVITY_TAB_ID\)\);\s*\} catch \{/
         );
     });
 

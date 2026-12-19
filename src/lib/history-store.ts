@@ -151,7 +151,7 @@ export function readHistoryTombstones(storage = tombstoneStorage()): HistoryTomb
     return { ids, ...(merged.clearedAt !== undefined ? { clearedAt: merged.clearedAt } : {}) };
 }
 
-function writeOwnTombstones(tombstones: HistoryTombstones, storage: Pick<Storage, 'setItem'>): void {
+function writeOwnTombstones(tombstones: HistoryTombstones, storage: Pick<Storage, 'getItem' | 'setItem'>): void {
     const cutoff = Date.now() - HISTORY_TOMBSTONE_MAX_AGE_MS;
     const entries = Object.entries(tombstones.ids).filter(([, at]) => at >= cutoff);
     let ids = Object.fromEntries(entries);
@@ -170,6 +170,24 @@ function writeOwnTombstones(tombstones: HistoryTombstones, storage: Pick<Storage
         storage.setItem(ownTombstoneKey(), JSON.stringify(next));
     } catch {
         // 墓碑写不进去只影响跨标签页删除传播，不阻塞历史本身。
+    }
+    try {
+        // 兼容镜像：部署时还开着的旧版标签页只读固定 key，看不到按标签页写的
+        // 新墓碑，下一次保存会把已删条目写回来。固定 key 只是镜像，权威数据
+        // 始终在按标签页的 key 里，镜像丢更新不影响新版标签页的合并结果。
+        const cutoff = Date.now() - HISTORY_TOMBSTONE_MAX_AGE_MS;
+        const legacy = parseTombstoneJson(storage.getItem(HISTORY_TOMBSTONE_STORAGE_KEY));
+        const mirrored = mergeTombstones(legacy, next);
+        const mirroredIds = Object.fromEntries(Object.entries(mirrored.ids).filter(([, at]) => at >= cutoff));
+        storage.setItem(
+            HISTORY_TOMBSTONE_STORAGE_KEY,
+            JSON.stringify({
+                ids: mirroredIds,
+                ...(mirrored.clearedAt !== undefined ? { clearedAt: mirrored.clearedAt } : {})
+            })
+        );
+    } catch {
+        // 镜像写失败只影响旧版标签页。
     }
 }
 

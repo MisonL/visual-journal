@@ -373,6 +373,52 @@ export async function startHangingImagesStreamUpstream(): Promise<{
  * 非流式请求也一直挂着不回，用来验证「用户取消」这条路径。
  * startHangingImagesStreamUpstream 对非流式请求会立刻返回成功，拿它测不了。
  */
+/**
+ * 流式请求返回非 2xx，但错误体只发个头就挂住：读错误体期间内部超时触发。
+ * 用来验证「上游错误体停滞」被当成超时（走同步回退），而不是用户取消（499）。
+ */
+export async function startStalledImagesErrorUpstream(): Promise<{
+    baseUrl: string;
+    calls: Array<{ stream?: boolean }>;
+    close: () => Promise<void>;
+}> {
+    const calls: Array<{ stream?: boolean }> = [];
+    const activeResponses = new Set<http.ServerResponse>();
+    const server = http.createServer(async (request, response) => {
+        if (request.method !== 'POST' || !request.url?.endsWith('/images/generations')) {
+            response.writeHead(404, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify({ error: { message: 'not found' } }));
+            return;
+        }
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk: Buffer) => chunks.push(chunk));
+        await new Promise<void>((resolve) => request.on('end', resolve));
+        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { stream?: boolean };
+        calls.push({ stream: payload.stream });
+        if (!payload.stream) {
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify({ data: [{ b64_json: PNG_BASE64 }] }));
+            return;
+        }
+        activeResponses.add(response);
+        response.on('close', () => activeResponses.delete(response));
+        response.writeHead(502, { 'Content-Type': 'application/json' });
+        response.write('{"error":{"message":"');
+        // 不结束响应：错误体读取会一直挂着，直到内部超时把它中止。
+    });
+    const result = await listen(server);
+    return {
+        ...result,
+        calls,
+        close: async () => {
+            for (const response of activeResponses) {
+                response.destroy();
+            }
+            await result.close();
+        }
+    };
+}
+
 export async function startHangingImagesJsonUpstream(): Promise<{
     baseUrl: string;
     calls: number;

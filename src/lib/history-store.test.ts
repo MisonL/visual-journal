@@ -78,12 +78,18 @@ describe('history store cross-tab tombstones', () => {
         const merged = readHistoryTombstones(storage);
 
         assert.deepEqual(Object.keys(merged.ids).sort(), ['local-deleted', 'other-deleted']);
-        // 写自己那份带标签页前缀的 key，不去读改写共享单键：那正是丢更新的来源。
-        assert.equal(storage.data.has(HISTORY_TOMBSTONE_STORAGE_KEY), false);
-        assert.equal(
-            [...storage.data.keys()].some((key) => key.startsWith(`${HISTORY_TOMBSTONE_STORAGE_KEY}.`)),
-            true
+        // 权威数据写在带标签页前缀的 key 上：共享单键只是给旧版标签页的兼容镜像。
+        const ownKeys = [...storage.data.keys()].filter(
+            (key) =>
+                key.startsWith(`${HISTORY_TOMBSTONE_STORAGE_KEY}.`) &&
+                key !== `${HISTORY_TOMBSTONE_STORAGE_KEY}.other-tab`
         );
+        assert.equal(ownKeys.length, 1);
+        assert.deepEqual(Object.keys(JSON.parse(storage.data.get(ownKeys[0]) as string).ids), ['local-deleted']);
+        // 兼容镜像：部署时还开着的旧版标签页只读这个固定 key。
+        assert.deepEqual(Object.keys(JSON.parse(storage.data.get(HISTORY_TOMBSTONE_STORAGE_KEY) as string).ids), [
+            'local-deleted'
+        ]);
     });
 
     it("keeps another tab's clearedAt when this tab deletes afterwards", () => {

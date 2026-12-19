@@ -345,7 +345,7 @@ async function pruneOrphanedIndexedDbImages(
     history: Array<{ images?: Array<{ filename?: unknown }> }>,
     blobUrlCache: Map<string, string>,
     thumbnailUrlCache: Map<string, string> = new Map()
-): Promise<void> {
+): Promise<boolean> {
     const referenced = new Set<string>();
     for (const entry of history) {
         for (const image of entry.images ?? []) {
@@ -356,10 +356,15 @@ async function pruneOrphanedIndexedDbImages(
         const db = await loadImageDb();
         const filenames = (await db.images.toCollection().primaryKeys()) as string[];
         const orphans = filenames.filter((filename) => !referenced.has(filename));
-        if (orphans.length === 0) return;
+        if (orphans.length === 0) return true;
         // 上面读历史、读主键都是异步的：临删前再确认没有标签页正在落图，
         // 否则就会删掉那次读取之后刚写入、还没进历史的付费图。
-        if (hasRecentImageWrite()) return;
+        // 这时不能删，但要排一次延迟重试：否则每次生成都会刷新标记，
+        // 孤儿图片永远等不到回收，配额只涨不降。
+        if (hasRecentImageWrite()) {
+            scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache);
+            return false;
+        }
         await db.images.bulkDelete(orphans);
         // 缩略图是图片的派生物，图没了缩略图也不能留，否则缓存只涨不清。
         await db.thumbnails.bulkDelete(orphans).catch(() => {});
@@ -371,9 +376,30 @@ async function pruneOrphanedIndexedDbImages(
             if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
             thumbnailUrlCache.delete(filename);
         }
+        return true;
     } catch (error) {
         console.error('清理 IndexedDB 中的孤儿图片失败：', error);
+        return false;
     }
+}
+
+let orphanPruneRetryTimer: number | null = null;
+
+function scheduleDeferredOrphanPrune(blobUrlCache: Map<string, string>, thumbnailUrlCache: Map<string, string>): void {
+    if (typeof window === 'undefined' || orphanPruneRetryTimer !== null) return;
+    orphanPruneRetryTimer = window.setTimeout(() => {
+        orphanPruneRetryTimer = null;
+        void (async () => {
+            try {
+                if (isOtherTabGenerating()) return;
+                // 重试时按落盘的历史重算引用：这段时间里别的标签页可能又存了新条目。
+                const latest = await readStoredHistory();
+                await pruneOrphanedIndexedDbImages(latest, blobUrlCache, thumbnailUrlCache);
+            } catch (error) {
+                console.error('延迟清理 IndexedDB 孤儿图片失败：', error);
+            }
+        })();
+    }, IMAGE_WRITE_ACTIVITY_WINDOW_MS + 1000);
 }
 
 /**
@@ -435,17 +461,24 @@ function markImageWriteActivity(): void {
 function hasRecentImageWrite(now = Date.now()): boolean {
     try {
         const cutoff = now - IMAGE_WRITE_ACTIVITY_WINDOW_MS;
-        let recent = false;
+        // 先把 key 快照出来：边遍历边删会让后面的 key 移位，
+        // 刚写过图的标签页可能被跳过，误判成「没有近期写入」。
+        const keys: string[] = [];
         for (let index = 0; index < localStorage.length; index += 1) {
             const key = localStorage.key(index);
-            if (!key || !key.startsWith(IMAGE_WRITE_ACTIVITY_KEY)) continue;
+            if (key && key.startsWith(IMAGE_WRITE_ACTIVITY_KEY)) keys.push(key);
+        }
+        let recent = false;
+        const expired: string[] = [];
+        for (const key of keys) {
             const writtenAt = Number(localStorage.getItem(key));
             if (Number.isFinite(writtenAt) && writtenAt > cutoff) {
                 recent = true;
             } else {
-                localStorage.removeItem(key);
+                expired.push(key);
             }
         }
+        for (const key of expired) localStorage.removeItem(key);
         return recent;
     } catch {
         // 读不动 localStorage 时按「可能有刚写的图」处理：宁可少删。
@@ -1686,7 +1719,12 @@ export default function HomePage() {
         blobUrlCacheEpochRef.current += 1;
         return () => {
             componentUnmountedRef.current = true;
-            localStorage.removeItem(imageWriteActivityKey(GENERATION_ACTIVITY_TAB_ID));
+            try {
+                localStorage.removeItem(imageWriteActivityKey(GENERATION_ACTIVITY_TAB_ID));
+            } catch {
+                // 隐私模式/策略禁用存储时这里会抛 SecurityError：不能让它
+                // 打断后面的 URL 撤销和定时器清理。
+            }
             blobUrlCacheEpochRef.current += 1;
             cache.forEach((url) => URL.revokeObjectURL(url));
             cache.clear();

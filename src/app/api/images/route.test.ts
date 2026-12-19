@@ -8,6 +8,7 @@ import {
     startImagesAcceptedTaskStreamFallbackUpstream,
     startImagesJsonUpstream,
     startImagesStreamFallbackUpstream,
+    startStalledImagesErrorUpstream,
     startStreamingImageUpstream
 } from './route-test-helpers';
 import { registerRouteTestLifecycle } from './route-test-setup';
@@ -938,6 +939,39 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
             assert.equal(body.diagnostics?.category, 'unknown_response_format');
             assert.equal(JSON.stringify(body.diagnostics).includes('test-key'), false);
         } finally {
+            await upstream.close();
+        }
+    });
+
+    it('falls back to the synchronous call when the upstream error body stalls', async () => {
+        const { POST } = await import('./route');
+        const upstream = await startStalledImagesErrorUpstream();
+        const previousTimeout = process.env.IMAGE_UPSTREAM_TIMEOUT_MS;
+        process.env.IMAGE_UPSTREAM_TIMEOUT_MS = '300';
+
+        try {
+            const response = await POST(
+                imageFormRequest({
+                    apiBaseUrl: upstream.baseUrl,
+                    apiKey: 'test-key',
+                    streamMode: 'auto',
+                    imageStreamingStrategy: 'force-sse',
+                    clientRequestId: 'client-route-error-body-timeout'
+                })
+            );
+
+            // 读错误体期间的内部超时不是用户取消：必须走同步回退拿到结果，
+            // 不能返回 499 request_aborted（客户端根本没点取消）。
+            assert.equal(response.status, 200);
+            const body = (await response.json()) as { images?: Array<Record<string, unknown>> };
+            assert.equal(typeof body.images?.[0]?.b64_json, 'string');
+            assert.deepEqual(
+                upstream.calls.map((call) => call.stream),
+                [true, false]
+            );
+        } finally {
+            if (previousTimeout === undefined) delete process.env.IMAGE_UPSTREAM_TIMEOUT_MS;
+            else process.env.IMAGE_UPSTREAM_TIMEOUT_MS = previousTimeout;
             await upstream.close();
         }
     });

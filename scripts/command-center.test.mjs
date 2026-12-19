@@ -1805,7 +1805,9 @@ exit 1
             async (baseUrl) => {
                 const result = await runNodeCommandAsync(
                     ['scripts/agent-doctor.mjs', '--base-url', baseUrl, '--allow-billable'],
-                    { timeoutMs: 15_000 }
+                    // 全量 verify 并发跑 2130 个测试时，子进程启动会被事件循环拖慢；
+                    // 15s 会把 doctor 在输出 JSON 之前 kill 掉（单独跑却正常）。
+                    { timeoutMs: 60_000 }
                 );
 
                 assert.equal(result.ok, true);
@@ -1993,7 +1995,9 @@ exit 1
             async (baseUrl) => {
                 const result = await runNodeCommandAsync(
                     ['scripts/agent-doctor.mjs', '--base-url', baseUrl, '--allow-billable'],
-                    { timeoutMs: 15_000 }
+                    // 全量 verify 并发跑 2130 个测试时，子进程启动会被事件循环拖慢；
+                    // 15s 会把 doctor 在输出 JSON 之前 kill 掉（单独跑却正常）。
+                    { timeoutMs: 60_000 }
                 );
 
                 assert.equal(result.ok, false);
