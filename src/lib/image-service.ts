@@ -227,9 +227,23 @@ function readAcceptedImageTaskRetryDelayMs(value: unknown, fallbackMs: number): 
 // 批量落盘中途失败后的清理重试：一次 EACCES 或临时 I/O 失败会让没有元数据
 // 引用的文件永久留在磁盘上（默认 WebUI 自动清理关闭，没有别的清理路径）。
 const ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+/** 测试用：覆盖重试延迟，避免用例真的等 5 秒。 */
+let orphanFileCleanupRetryDelaysMs = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS;
+/** 测试用：注入删除失败（模拟 EACCES 等 I/O 错误）。 */
+let orphanFileDeleteFailureHook: ((filepath: string) => void) | undefined;
 const ORPHAN_FILE_CLEANUP_MAX_PENDING = 200;
 const ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS.length;
-export type FileIdentity = { size: number; mtimeMs: number; ino: number };
+
+/** 测试用：覆盖重试延迟。 */
+export function setOrphanFileCleanupRetryDelaysForTests(delays: number[]): void {
+    orphanFileCleanupRetryDelaysMs = delays;
+}
+
+/** 测试用：让删除操作按需失败（模拟权限或临时 I/O 错误）。 */
+export function setOrphanFileDeleteFailureHookForTests(hook: ((filepath: string) => void) | undefined): void {
+    orphanFileDeleteFailureHook = hook;
+}
+export type FileIdentity = { size: number; mtimeMs: number };
 type PendingOrphanFile = { filepath: string; identity: FileIdentity; attempts: number };
 const pendingOrphanFileCleanup = new Map<string, PendingOrphanFile>();
 let orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -286,13 +300,17 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
     }
 }
 
-/** 记下文件的大小、修改时间和 inode：重试时文件已经换成别的内容就不能再删。 */
+/**
+ * 记下文件的大小和修改时间：重试时文件已经换成别的内容就不能再删。
+ * 不用 inode：删掉再新建的文件可能复用同一个 inode，inode 相同不代表
+ * 还是同一个文件。
+ */
 async function readFileIdentity(filepath: string): Promise<FileIdentity> {
     try {
         const stat = await fs.stat(filepath);
-        return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
+        return { size: stat.size, mtimeMs: stat.mtimeMs };
     } catch {
-        return { size: -1, mtimeMs: -1, ino: -1 };
+        return { size: -1, mtimeMs: -1 };
     }
 }
 
@@ -324,6 +342,7 @@ export async function deleteFileIfIdentityMatches(
         return 'changed';
     }
     try {
+        if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(quarantine);
     } catch (deleteError) {
         // 删不掉就放回原处：文件还在原路径上，后面的重试还能找到它。
@@ -334,7 +353,6 @@ export async function deleteFileIfIdentityMatches(
 }
 
 function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
-    if (right.ino >= 0 && left.ino >= 0) return left.ino === right.ino;
     return left.size === right.size && left.mtimeMs === right.mtimeMs;
 }
 
@@ -357,7 +375,7 @@ function scheduleOrphanFileCleanupRetry(): void {
     if (pendingOrphanFileCleanup.size === 0) return;
     // 每个文件各自计数：新一轮失败的文件直接并进来，不会拖着重试已经放弃的旧文件。
     const nextAttempt = Math.min(...[...pendingOrphanFileCleanup.values()].map((entry) => entry.attempts - 1));
-    const delay = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS[nextAttempt];
+    const delay = orphanFileCleanupRetryDelaysMs[nextAttempt];
     if (delay === undefined) return;
     orphanCleanupTimer = setTimeout(() => {
         orphanCleanupTimer = null;
