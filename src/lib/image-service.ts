@@ -229,6 +229,8 @@ function readAcceptedImageTaskRetryDelayMs(value: unknown, fallbackMs: number): 
 const ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
 /** 测试用：注入删除失败（模拟 EACCES 等 I/O 错误）。 */
 let orphanFileDeleteFailureHook: ((filepath: string) => void) | undefined;
+/** 测试用：注入身份读取失败（模拟 EACCES 等 I/O 错误）。 */
+let orphanFileIdentityReadFailureHook: ((filepath: string) => void) | undefined;
 const ORPHAN_FILE_CLEANUP_MAX_PENDING = 200;
 const ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS.length;
 
@@ -236,11 +238,18 @@ const ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS.len
 export function setOrphanFileDeleteFailureHookForTests(hook: ((filepath: string) => void) | undefined): void {
     orphanFileDeleteFailureHook = hook;
 }
-export type FileIdentity = { size: number; mtimeMs: number };
-type PendingOrphanFile = { filepath: string; identity: FileIdentity; attempts: number };
+
+/** 测试用：让身份读取按需失败。 */
+export function setOrphanFileIdentityReadFailureHookForTests(hook: ((filepath: string) => void) | undefined): void {
+    orphanFileIdentityReadFailureHook = hook;
+}
+export type FileIdentity = { size: number; mtimeMs: number; ino: number };
+type PendingOrphanFile = { filepath: string; identity: FileIdentity | undefined; attempts: number };
 const pendingOrphanFileCleanup = new Map<string, PendingOrphanFile>();
 let orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
 let orphanCleanupRunning = false;
+/** 正在登记（已占容量、还没写进集合）的路径数。 */
+let orphanCleanupReservedSlots = 0;
 
 /** 当前还等着重试删除的文件数量（测试用）。 */
 export function pendingOrphanFileCleanupCount(): number {
@@ -250,6 +259,7 @@ export function pendingOrphanFileCleanupCount(): number {
 /** 清空待清理集合（测试用）：不同用例之间互不影响。 */
 export function resetPendingOrphanFileCleanupForTests(): void {
     pendingOrphanFileCleanup.clear();
+    orphanCleanupReservedSlots = 0;
     if (orphanCleanupTimer !== null) {
         clearTimeout(orphanCleanupTimer);
         orphanCleanupTimer = null;
@@ -266,18 +276,37 @@ export async function cleanupFailedBatchFiles(filepaths: string[]): Promise<void
 }
 
 async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Promise<boolean> {
+    const previous = pendingOrphanFileCleanup.get(filepath);
+    if (expected === undefined && previous?.identity === undefined && previous !== undefined) {
+        // 一开始就没读到身份（权限、IO 错误）：不知道这个路径上现在是哪个
+        // 文件，重试也不能删——删掉的可能正是另一批已经交付的结果。
+        // 之后就算读得到身份，也无法确认还是原来那个文件，所以直接放弃。
+        pendingOrphanFileCleanup.delete(filepath);
+        console.error('产物文件身份读不到，放弃删除。', { filepath, attempts: previous.attempts + 1 });
+        return false;
+    }
     try {
-        const outcome = await deleteFileIfIdentityMatches(filepath, expected);
-        if (outcome === 'deleted' || outcome === 'gone') {
+        const outcome = await deleteFileIfIdentityMatchesDetailed(filepath, expected);
+        if (outcome.kind === 'deleted' || outcome.kind === 'gone') {
             pendingOrphanFileCleanup.delete(filepath);
             return true;
+        }
+        if (outcome.kind === 'failed') {
+            // 文件留在临时名下：登记临时路径，后面的重试直接删它。
+            // 原路径上现在是别人的文件，不能再按原路径重试（会删错）。
+            pendingOrphanFileCleanup.delete(filepath);
+            pendingOrphanFileCleanup.set(outcome.quarantinePath, {
+                filepath: outcome.quarantinePath,
+                identity: outcome.identity,
+                attempts: 0
+            });
+            return false;
         }
         // 那个路径上的文件已经不是我们登记的那一个：不再删，也不能重试。
         pendingOrphanFileCleanup.delete(filepath);
         return false;
     } catch (cleanupError) {
         console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
-        const previous = pendingOrphanFileCleanup.get(filepath);
         const attempts = (previous?.attempts ?? 0) + 1;
         if (attempts > ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS) {
             // 这个文件重试这么多次都删不掉（多半是权限问题）：继续重试也只是
@@ -286,12 +315,26 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
             console.error('产物文件清理重试用尽，放弃删除。', { filepath, attempts });
             return false;
         }
-        const identity = await readFileIdentity(filepath);
-        if (!previous && pendingOrphanFileCleanup.size >= ORPHAN_FILE_CLEANUP_MAX_PENDING) {
-            // 待清理集合有上限：磁盘上没元数据引用的文件是少数，多了说明是
-            // 目录权限之类的问题，继续攒路径只会让每轮重试越来越重。
-            console.error('待清理的产物文件过多，放弃登记新的路径。', { filepath });
-            return false;
+        // 身份沿用第一次读到的：中途文件被换掉时，重新读到的身份是新文件的，
+        // 拿它当「要删的那个文件」，下一轮就会把别人的文件删掉。
+        let identity = previous?.identity;
+        if (!identity) {
+            // 容量检查和占位必须同步做完：多个批次同时失败时，检查和登记
+            // 之间只要有一次 await，就会一起挤进集合，上限形同虚设。
+            if (pendingOrphanFileCleanup.size + orphanCleanupReservedSlots >= ORPHAN_FILE_CLEANUP_MAX_PENDING) {
+                // 待清理集合有上限：磁盘上没元数据引用的文件是少数，多了说明是
+                // 目录权限之类的问题，继续攒路径只会让每轮重试越来越重。
+                console.error('待清理的产物文件过多，放弃登记新的路径。', { filepath });
+                return false;
+            }
+            orphanCleanupReservedSlots += 1;
+            try {
+                // 读不到身份（权限、IO 错误）不是「文件没了」：这次先记着
+                // 「身份未知」，下一轮重试时再读一次。
+                identity = await readFileIdentity(filepath).catch(() => undefined);
+            } finally {
+                orphanCleanupReservedSlots -= 1;
+            }
         }
         pendingOrphanFileCleanup.set(filepath, { filepath, identity, attempts });
         return false;
@@ -299,23 +342,31 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
 }
 
 /**
- * 记下文件的大小和修改时间：重试时文件已经换成别的内容就不能再删。
- * 不用 inode：删掉再新建的文件可能复用同一个 inode，inode 相同不代表
- * 还是同一个文件。
+ * 记下文件的大小、修改时间和 inode：重试时文件已经换成别的内容就不能再删。
+ *
+ * inode 也记上：同一个路径上的文件被换掉时，新文件的大小和修改时间可能
+ * 和旧文件一样（时间戳精度有限），inode 不同才能看出来换了。
  */
-async function readFileIdentity(filepath: string): Promise<FileIdentity> {
+async function readFileIdentity(filepath: string): Promise<FileIdentity | undefined> {
     try {
+        if (orphanFileIdentityReadFailureHook) orphanFileIdentityReadFailureHook(filepath);
         const stat = await fs.stat(filepath);
-        return { size: stat.size, mtimeMs: stat.mtimeMs };
-    } catch {
-        return { size: -1, mtimeMs: -1 };
+        return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
+    } catch (error) {
+        // 只有「文件不在了」才当作没有；权限、IO 错误这类读不到状态的
+        // 情况当成「读不到」，不能当成文件已经没了（那样就再也不会删）。
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw error;
     }
 }
+
+type DeleteOutcome =
+    { kind: 'deleted' | 'gone' | 'changed' } | { kind: 'failed'; quarantinePath: string; identity: FileIdentity };
 
 /**
  * 只删确认是登记过的那一个文件。
  *
- * 先按 inode 核对，再把文件改名到临时名，最后删临时名：改���是原子的，
+ * 先按身份核对，再把文件改名到临时名，最后删临时名：改名是原子的，
  * 中间没有「核对完又被别人换掉」的窗口。核对不上就把文件放回去（它不是
  * 我们的文件，可能是另一批已经交付出去的结果）。
  */
@@ -323,45 +374,91 @@ export async function deleteFileIfIdentityMatches(
     filepath: string,
     expected?: FileIdentity
 ): Promise<'deleted' | 'gone' | 'changed'> {
+    const outcome = await deleteFileIfIdentityMatchesDetailed(filepath, expected);
+    if (outcome.kind === 'failed') {
+        // 删不掉、也放不回原处：文件停在临时名下。这个结果只在这里出现，
+        // 调用方（deleteOrphanFile）会登记临时路径去重试。
+        throw new Error(`产物文件删除失败且无法放回原处：${outcome.quarantinePath}`);
+    }
+    return outcome.kind;
+}
+
+async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: FileIdentity): Promise<DeleteOutcome> {
     const before = await readFileIdentity(filepath);
-    if (before.size < 0) return 'gone';
+    if (!before) return { kind: 'gone' };
+    if (expected && !isSameFileIdentity(before, expected)) return { kind: 'changed' };
     const quarantine = path.join(path.dirname(filepath), `.orphan-delete-${crypto.randomBytes(8).toString('hex')}`);
     try {
         await fs.rename(filepath, quarantine);
     } catch (renameError) {
-        if ((renameError as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
+        if ((renameError as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'gone' };
         throw renameError;
     }
-    const after = await readFileIdentity(quarantine);
+    let after: FileIdentity | undefined;
+    try {
+        after = await readFileIdentity(quarantine);
+    } catch (identityError) {
+        // 改完名之后读不到身份：先把它放回原处，不能让文件停在临时名下
+        // 没人管（那会变成真正的孤儿文件）。
+        await restoreQuarantinedFile(quarantine, filepath);
+        throw identityError;
+    }
+    if (!after) return { kind: 'gone' };
     if (expected && !isSameFileIdentity(after, expected)) {
         // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，
         // 不能删——那可能是另一批已经交付出去的结果。
-        await restoreQuarantinedFile(quarantine, filepath);
-        return 'changed';
+        const restored = await restoreQuarantinedFile(quarantine, filepath);
+        if (!restored) {
+            // 放不回去：这不是我们的文件（身份不匹配），不能登记进待清理
+            // 集合去删它，只能记下来让人知道有这么个残留。
+            console.error('产物文件被替换后无法放回原处，文件暂留在临时名下。', { quarantine });
+        }
+        return { kind: 'changed' };
     }
     try {
         if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(quarantine);
     } catch (deleteError) {
         // 删不掉就放回原处：文件还在原路径上，后面的重试还能找到它。
-        await restoreQuarantinedFile(quarantine, filepath);
+        const restored = await restoreQuarantinedFile(quarantine, filepath);
+        if (!restored) {
+            // 原处已经被别的文件占了：文件留在临时名下，登记这个临时路径，
+            // 后面的重试直接删它，不会变成没人管的孤儿。
+            return { kind: 'failed', quarantinePath: quarantine, identity: after };
+        }
         throw deleteError;
     }
-    return 'deleted';
+    return { kind: 'deleted' };
 }
 
 function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
-    return left.size === right.size && left.mtimeMs === right.mtimeMs;
+    if (left.size !== right.size || left.mtimeMs !== right.mtimeMs) return false;
+    // inode 拿不到时（某些文件系统不返回），退回只比大小和修改时间。
+    if (left.ino > 0 && right.ino > 0) return left.ino === right.ino;
+    return true;
 }
 
-/** 把改到临时名的文件放回原处；原处已经有别的文件时不能覆盖。 */
-async function restoreQuarantinedFile(quarantine: string, filepath: string): Promise<void> {
+/**
+ * 把改到临时名的文件放回原处。
+ *
+ * 用硬链接而不是改名：改名会覆盖原处已经存在的文件（那可能是别的批次
+ * 刚写上去、已经交付给用户的结果）。原处已经被占用时放不回去，返回
+ * false，调用方负责接着处理临时名下的这个文件。
+ */
+async function restoreQuarantinedFile(quarantine: string, filepath: string): Promise<boolean> {
     try {
-        await fs.rename(quarantine, filepath);
-        return;
-    } catch (renameError) {
-        console.error('把改名的产物文件放回原处失败。', renameError);
+        await fs.link(quarantine, filepath);
+    } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') {
+            // 原处已经有别的文件了：不能覆盖，那个文件不是我们的。
+            return false;
+        }
+        console.error('把改名的产物文件放回原处失败。', linkError);
+        return false;
     }
+    await deleteFileIfExists(quarantine).catch(() => false);
+    return true;
 }
 
 /**

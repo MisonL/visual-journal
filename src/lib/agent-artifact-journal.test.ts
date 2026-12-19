@@ -31,9 +31,18 @@ describe('agent artifact pending journal', () => {
         await rm(root, { recursive: true, force: true });
     });
 
-    function createStore(artifactFilepaths: string[]): AgentStateStore {
+    function createStore(
+        artifactFilepaths: string[],
+        request?: { requestId: string; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'orphaned' }
+    ): AgentStateStore {
         return {
-            listArtifactFilepaths: async () => artifactFilepaths
+            listArtifactFilepaths: async () => artifactFilepaths,
+            getRequest: async (requestId: string) =>
+                request && request.requestId === requestId
+                    ? ({ requestId, status: request.status } as unknown as Awaited<
+                          ReturnType<AgentStateStore['getRequest']>
+                      >)
+                    : undefined
         } as unknown as AgentStateStore;
     }
 
@@ -48,6 +57,43 @@ describe('agent artifact pending journal', () => {
         const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 1);
         await assert.rejects(() => readFile(filepath));
+    });
+
+    it('keeps a journal record it cannot read', async () => {
+        // 记录读不出来（损坏或读不到）：留着它。直接删掉记录，那个产物
+        // 文件就再也没人回收了。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'orphan.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-corrupt', env);
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        const entries = await readdir(journalDir);
+        assert.equal(entries.length, 1);
+        await writeFile(path.join(journalDir, entries[0]), '{ not json');
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.skippedCount, 1);
+        assert.deepEqual(await readdir(journalDir), entries);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('keeps the file while its request is still running', async () => {
+        // 一个大批次可能十几分钟才落完盘：请求还在跑时产物行还没入库，
+        // 这时删掉文件，响应里就会指向一个不存在的文件。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'running.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-running', env);
+        const summary = await cleanupPendingAgentArtifacts(
+            createStore([], { requestId: 'request-running', status: 'running' }),
+            env,
+            Date.now() + 60 * 60 * 1000
+        );
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.skippedCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
     });
 
     it('tolerates a journal entry whose file was never created', async () => {

@@ -41,19 +41,31 @@ function resolveJournalFilePath(filepath: string, env: Record<string, string | u
     return path.join(resolveAgentArtifactJournalDir(env), `${digest}.json`);
 }
 
-async function readPendingAgentArtifact(journalPath: string): Promise<PendingAgentArtifact | undefined> {
+type PendingAgentArtifactRead =
+    { kind: 'record'; record: PendingAgentArtifact } | { kind: 'corrupted' } | { kind: 'missing' };
+
+async function readPendingAgentArtifact(journalPath: string): Promise<PendingAgentArtifactRead> {
+    let raw: string;
     try {
-        const raw = await fs.readFile(journalPath, 'utf8');
+        raw = await fs.readFile(journalPath, 'utf8');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
+        // 读不到（权限、IO 错误）不等于记录坏了：留着它，下一轮再读。
+        return { kind: 'corrupted' };
+    }
+    try {
         const parsed = JSON.parse(raw) as Partial<PendingAgentArtifact>;
-        if (typeof parsed.filepath !== 'string' || parsed.filepath.length === 0) return undefined;
+        if (typeof parsed.filepath !== 'string' || parsed.filepath.length === 0) return { kind: 'corrupted' };
         return {
-            filepath: parsed.filepath,
-            requestId: typeof parsed.requestId === 'string' ? parsed.requestId : '',
-            recordedAt: typeof parsed.recordedAt === 'number' ? parsed.recordedAt : 0
+            kind: 'record',
+            record: {
+                filepath: parsed.filepath,
+                requestId: typeof parsed.requestId === 'string' ? parsed.requestId : '',
+                recordedAt: typeof parsed.recordedAt === 'number' ? parsed.recordedAt : 0
+            }
         };
     } catch {
-        // 记录文件不存在或损坏：按没有登记处理。
-        return undefined;
+        return { kind: 'corrupted' };
     }
 }
 
@@ -91,6 +103,21 @@ function isPathInsideOutputDir(filepath: string, env: Record<string, string | un
     return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
 }
 
+/** 这次请求还在跑吗：还在跑就不能删它的产物文件。 */
+async function isRequestStillRunning(store: AgentStateStore, requestId: string): Promise<boolean> {
+    if (!requestId) return false;
+    let record: Awaited<ReturnType<AgentStateStore['getRequest']>>;
+    try {
+        record = await store.getRequest(requestId);
+    } catch {
+        // 状态库读不到：按「还在跑」处理，宁可多留一个文件，也不要把
+        // 已经交付给用户的结果删掉。
+        return true;
+    }
+    if (!record) return false;
+    return record.status === 'pending' || record.status === 'running';
+}
+
 /**
  * 启动恢复：把记录里那些状态库里查不到产物记录的文件删掉。
  * 已经入库的（状态库里有记录）只是记录没来得及清掉，文件要留着。
@@ -121,11 +148,15 @@ export async function cleanupPendingAgentArtifacts(
     for (const entry of entries) {
         if (!entry.endsWith('.json')) continue;
         const journalPath = path.join(journalDir, entry);
-        const pending = await readPendingAgentArtifact(journalPath);
-        if (!pending) {
-            await deleteFileIfExists(journalPath).catch(() => false);
+        const read = await readPendingAgentArtifact(journalPath);
+        if (read.kind === 'missing') continue;
+        if (read.kind === 'corrupted') {
+            // 记录读不出来：先留着。直接删掉记录，那个产物文件就再也没人
+            // 回收了；留着最多是下次再处理一次。
+            skippedCount += 1;
             continue;
         }
+        const pending = read.record;
         if (recordedFilepaths.has(pending.filepath)) {
             // 已经入库：文件是正式产物，只是记录没清掉。
             keptCount += 1;
@@ -134,6 +165,12 @@ export async function cleanupPendingAgentArtifacts(
         }
         if (now - pending.recordedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) {
             // 刚记录不久：另一个进程可能正在处理这次请求，先留着。
+            skippedCount += 1;
+            continue;
+        }
+        if (await isRequestStillRunning(store, pending.requestId)) {
+            // 这次请求还在跑（一个大批次可能十几分钟才落完盘）：产物行
+            // 还没入库，现在删掉文件，响应里就会指向一个不存在的文件。
             skippedCount += 1;
             continue;
         }

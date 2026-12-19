@@ -10,6 +10,7 @@ import {
     resetPendingOrphanFileCleanupForTests,
     runPendingOrphanFileCleanupOnce,
     setOrphanFileDeleteFailureHookForTests,
+    setOrphanFileIdentityReadFailureHookForTests,
     type FileIdentity,
     persistOpenAiImages,
     ImageDimensionMismatchError,
@@ -20,7 +21,8 @@ import {
     resolveAcceptedImageTaskResponse
 } from './image-service';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -81,7 +83,7 @@ async function readImageServiceSource(): Promise<string> {
 
 async function readFileIdentityForTest(filepath: string): Promise<FileIdentity> {
     const stat = await statForTest(filepath);
-    return { size: stat.size, mtimeMs: stat.mtimeMs };
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
 }
 
 async function statForTest(filepath: string) {
@@ -311,6 +313,127 @@ describe('persistOpenAiImages', () => {
         } finally {
             setOrphanFileDeleteFailureHookForTests(undefined);
             resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps a replacement file with the same size and mtime', async () => {
+        // 同大小、同修改时间（时间戳精度有限）的替换文件：光比大小和时间
+        // 看不出来，得靠 inode。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-identity-same-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            const identity = await readFileIdentityForTest(filepath);
+            await rm(filepath);
+            await writeFile(filepath, 'replaced-bytes');
+            // 用秒数（带小数）设置时间，大小和修改时间都和原来一样。
+            await utimes(filepath, identity.mtimeMs / 1000, identity.mtimeMs / 1000);
+            const replacementIdentity = await readFileIdentityForTest(filepath);
+            assert.equal(replacementIdentity.size, identity.size);
+            assert.equal(replacementIdentity.mtimeMs, identity.mtimeMs);
+            assert.notEqual(replacementIdentity.ino, identity.ino);
+            const outcome = await deleteFileIfIdentityMatches(filepath, identity);
+            assert.equal(outcome, 'changed');
+            assert.equal(await readFile(filepath, 'utf8'), 'replaced-bytes');
+        } finally {
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('registers the temporary path when the original path is taken', async () => {
+        // 删除失败、原路径又已经被别的文件占了：文件留在临时名下，
+        // 登记临时路径让后面的重试删它，而不是停在临时名下没人管。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-restore-taken-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            let failNext = true;
+            setOrphanFileDeleteFailureHookForTests(() => {
+                // 模拟另一个写入在原路径上放了新文件。
+                void writeFileSync(filepath, 'other-batch');
+                if (!failNext) return;
+                failNext = false;
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            assert.equal(pendingOrphanFileCleanupCount(), 1);
+            assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
+            // 重试删掉临时名下的那个旧文件，原路径上的新文件不能动。
+            await runPendingOrphanFileCleanupOnce();
+            assert.equal(pendingOrphanFileCleanupCount(), 0);
+            assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
+            assert.deepEqual(await readdir(outputDir), ['image.png']);
+        } finally {
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('does not delete when the file identity could never be read', async () => {
+        // 读身份一直失败（权限、IO 错误）：不知道路径上现在是谁的文件，
+        // 重试也不能盲删——删掉的可能正是另一批已经交付的结果。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-no-identity-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            let failNext = true;
+            setOrphanFileDeleteFailureHookForTests(() => {
+                if (!failNext) return;
+                failNext = false;
+                throw new Error('EACCES');
+            });
+            setOrphanFileIdentityReadFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            assert.equal(pendingOrphanFileCleanupCount(), 1);
+            // 换成别的文件；身份读取恢复正常也不能删（不知道是不是原来那个）。
+            await rm(filepath);
+            await writeFile(filepath, 'replacement-bytes');
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            await runPendingOrphanFileCleanupOnce();
+            assert.equal(await readFile(filepath, 'utf8'), 'replacement-bytes');
+            assert.equal(pendingOrphanFileCleanupCount(), 0);
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('does not treat a stat failure as a missing file', async () => {
+        // 路径的父级不是目录（ENOTDIR）：读不到状态不等于文件没了，
+        // 当成「没了」的话这个文件就再也不会被清理。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-stat-error-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const notADirectory = path.join(outputDir, 'plain-file');
+            await writeFile(notADirectory, 'bytes');
+            const filepath = path.join(notADirectory, 'child.png');
+            await assert.rejects(() => deleteFileIfIdentityMatches(filepath));
+        } finally {
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
         }
