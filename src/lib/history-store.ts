@@ -268,8 +268,9 @@ export function mergeHistorySnapshots(
  *   写回去会让两个标签页来回覆盖、反复写库。
  * - 本页独有的条目（库里没有、本页也没见过它落盘）要保留：写盘失败后它们
  *   还只在内存里，丢掉就等于用户刚付过费的图片没了历史引用。
- * - 本页见过但库里没有的条目按「本页删了」处理，不复活。
- * - 墓碑里的条目一律去掉。
+ * - 本页内存里有、库里没有的条目保留：库快照可能比本页刚落盘的那次更旧，
+ *   按「本页删了」处理会把刚写好的条目连同它的付费图片一起弄丢。
+ * - 别的标签页删掉的条目按墓碑去掉。
  */
 export function mergeRemoteHistorySnapshot(
     local: HistoryMetadata[],
@@ -283,24 +284,50 @@ export function mergeRemoteHistorySnapshot(
     const localIds = new Set(
         local.map((entry) => entry.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
     );
-    const liveStored = stored.filter((entry) => {
-        const id = entry.id;
-        if (tombstones && isTombstoned(entry, tombstones)) return false;
-        if (typeof id !== 'string' || !id) return true;
-        // 本页见过它、现在本页内存里没有：这是本页删掉的，不复活。
-        if (knownIds.has(id) && !localIds.has(id)) return false;
-        return true;
-    });
+    const localById = new Map(
+        local
+            .filter(
+                (entry): entry is HistoryMetadata & { id: string } =>
+                    typeof entry.id === 'string' && entry.id.length > 0
+            )
+            .map((entry) => [entry.id, entry])
+    );
+    const liveStored = stored
+        .filter((entry) => {
+            const id = entry.id;
+            if (tombstones && isTombstoned(entry, tombstones)) return false;
+            if (typeof id !== 'string' || !id) return true;
+            // 本页见过它、现在本页内存里没有：这是本页删掉的，不复活。
+            if (knownIds.has(id) && !localIds.has(id)) return false;
+            return true;
+        })
+        .map((entry) => {
+            // 同 id 的条目：谁的反馈更新用谁。本页刚改的反馈还没落库时，
+            // 直接用库里的旧版本会把用户的操作丢掉；别的标签页改得更晚时，
+            // 用它的版本才能收敛，不会两个标签页来回覆盖。
+            const id = entry.id;
+            if (typeof id !== 'string' || !id) return entry;
+            const localEntry = localById.get(id);
+            if (!localEntry) return entry;
+            return feedbackUpdatedAt(localEntry) > feedbackUpdatedAt(entry) ? localEntry : entry;
+        });
     const localOnly = local.filter((entry) => {
         const id = entry.id;
         if (typeof id !== 'string' || !id) return false;
         if (storedIds.has(id)) return false;
-        // 本页见过它落盘、现在库里没有：这是本页删掉的，不复活。
-        if (knownIds.has(id)) return false;
+        // 本页内存里还有、库里没有：不因为「以前见过它落盘」就丢掉。库快照
+        // 可能比本页刚落盘的那次更旧，这时按「本页删了」处理会把刚写好的
+        // 条目连同它的付费图片一起弄丢。别的标签页删掉的条目有墓碑，按墓碑删。
         return tombstones ? !isTombstoned(entry, tombstones) : true;
     });
     if (localOnly.length === 0) return sortNewestFirst(liveStored);
     return sortNewestFirst(normalizeHistoryEntries([...liveStored, ...localOnly]));
+}
+
+/** 条目反馈的更新时间；没有反馈时按 0 处理。 */
+function feedbackUpdatedAt(entry: HistoryMetadata): number {
+    const value = entry.resultFeedback?.updatedAt;
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 /** 按时间倒序：最新的在最前面，界面和「最近生成」都依赖这个顺序。 */

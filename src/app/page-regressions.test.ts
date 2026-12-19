@@ -662,14 +662,23 @@ describe('page state regressions', () => {
             source.indexOf('channel.onmessage = () => {'),
             source.indexOf('return () => channel.close();')
         );
-        assert.match(syncHandler, /const merged = mergeRemoteHistorySnapshot\(/);
+        assert.match(syncHandler, /const localSnapshot = historyRef\.current;/);
+        assert.match(syncHandler, /const knownSnapshot = new Set\(historyKnownIdsRef\.current\);/);
         assert.match(
             syncHandler,
-            /const merged = mergeRemoteHistorySnapshot\(\s*historyRef\.current,\s*nextHistory,\s*historyKnownIdsRef\.current,/
+            /const merged = mergeRemoteHistorySnapshot\(localSnapshot, nextHistory, knownSnapshot, tombstones\);/
         );
         const mergeIndex = syncHandler.indexOf('const merged = mergeRemoteHistorySnapshot(');
         const setKnownIndex = syncHandler.indexOf('historyKnownIdsRef.current = new Set(');
         assert.ok(mergeIndex >= 0 && mergeIndex < setKnownIndex, 'knownIds 必须在合并之后更新');
+        // 写盘成功后按内容比较合并结果：只看长度会漏掉「换掉条目但总数不变」，
+        // 界面留着已不存在的条目，随后广播合并会把它当成本页删的写回库里。
+        assert.match(source, /if \(mergedPayload !== payload\) \{/);
+        assert.doesNotMatch(source, /if \(merged\.length !== history\.length\) \{/);
+        // 广播把本页未落盘的条目清掉时，写盘失败状态要复位，标记不再无限续期。
+        assert.match(syncHandler, /if \(!stillPending\) \{/);
+        assert.match(syncHandler, /latestSaveFailed = false;/);
+        assert.match(syncHandler, /syncUnpersistedMarker\(\);/);
         // 清空成功要把之前的写盘失败状态一起清掉，否则未落盘标记会一直续期。
         const clearStart = source.indexOf(
             'historyKnownIdsRef.current = new Set(',

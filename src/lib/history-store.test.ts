@@ -510,17 +510,17 @@ describe('history store', () => {
         );
     });
 
-    it('drops a local entry that was known-persisted but is gone from the store', () => {
-        // 本页内存里还留着、库里已经没有了、本页又见过它落盘：是别的标签页删的，
-        // 不能再写回库里。
+    it('keeps a local entry that a stale store snapshot no longer has', () => {
+        // 库快照可能比本页刚落盘的那次更旧：按「本页删了」处理会把刚写好的
+        // 条目连同它的付费图片一起弄丢。别的标签页删掉的条目有墓碑，按墓碑删。
         const merged = mergeRemoteHistorySnapshot(
-            [createEntry('deleted-by-other', 1000), createEntry('fresh-local', 1500)],
+            [createEntry('just-saved-locally', 1000), createEntry('fresh-local', 1500)],
             [],
-            new Set(['deleted-by-other'])
+            new Set(['just-saved-locally'])
         );
         assert.deepEqual(
             merged.map((entry) => entry.id),
-            ['fresh-local']
+            ['fresh-local', 'just-saved-locally']
         );
     });
 
@@ -531,6 +531,26 @@ describe('history store', () => {
         const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
         assert.equal(merged.length, 1);
         assert.deepEqual(merged[0].images, [{ filename: 'newer.png' }]);
+    });
+
+    it('keeps a newer local feedback over an older stored one', () => {
+        const localEntry = createEntry('same', 1000);
+        localEntry.resultFeedback = { value: 'usable', updatedAt: 5000 };
+        const storedEntry = createEntry('same', 1000);
+        storedEntry.resultFeedback = { value: 'needs_revision', updatedAt: 1000 };
+        const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
+        assert.equal(merged.length, 1);
+        assert.equal(merged[0].resultFeedback?.value, 'usable');
+    });
+
+    it('takes the stored feedback when it is newer', () => {
+        const localEntry = createEntry('same', 1000);
+        localEntry.resultFeedback = { value: 'usable', updatedAt: 1000 };
+        const storedEntry = createEntry('same', 1000);
+        storedEntry.resultFeedback = { value: 'needs_revision', updatedAt: 5000 };
+        const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
+        assert.equal(merged.length, 1);
+        assert.equal(merged[0].resultFeedback?.value, 'needs_revision');
     });
 
     it('drops tombstoned entries from the remote snapshot', () => {

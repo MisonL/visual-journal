@@ -2364,15 +2364,32 @@ export default function HomePage() {
             if (!hasLoadedStoredHistoryRef.current) return;
             void (async () => {
                 try {
+                    // 先取本页内存与已知 id 的快照，再去读库：这期间本页可能正好
+                    // 完成一次写盘（knownIds 会变）。用读库之后的 knownIds 去解释
+                    // 读库之前（或同时）的快照，会把刚写好的条目当成「本页删的」。
+                    const localSnapshot = historyRef.current;
+                    const knownSnapshot = new Set(historyKnownIdsRef.current);
                     const nextHistory = await readStoredHistory();
                     const tombstones = readHistoryTombstones();
                     // 同 id 以库为准，只保留本页独有的未落盘新条目。
-                    const merged = mergeRemoteHistorySnapshot(
-                        historyRef.current,
-                        nextHistory,
-                        historyKnownIdsRef.current,
-                        tombstones
+                    const merged = mergeRemoteHistorySnapshot(localSnapshot, nextHistory, knownSnapshot, tombstones);
+                    // 别的标签页清空历史时，本页还没落盘的条目会被一起清掉：
+                    // 这时没有待保护的未落盘条目了，写盘失败状态要一起复位，
+                    // 否则未落盘标记会一直续期，别的标签页的孤儿回收被永久跳过。
+                    const pendingLocalIds = new Set(
+                        localSnapshot
+                            .map((entry) => entry.id)
+                            .filter((id): id is string => typeof id === 'string' && !knownSnapshot.has(id))
                     );
+                    if (pendingLocalIds.size > 0) {
+                        const mergedIds = new Set(merged.map((entry) => entry.id));
+                        const stillPending = [...pendingLocalIds].some((id) => mergedIds.has(id));
+                        if (!stillPending) {
+                            latestSaveFailed = false;
+                            historyPersistFailedRef.current = false;
+                            syncUnpersistedMarker();
+                        }
+                    }
                     // knownIds 只记已落盘的 id：本页独有的新条目在下次广播时仍要保留。
                     historyKnownIdsRef.current = new Set(
                         nextHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
@@ -2416,9 +2433,12 @@ export default function HomePage() {
                     merged.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
                 );
                 historyPersistFailedRef.current = false;
-                if (merged.length !== history.length) {
+                // 按内容比较而不是按长度：合并可能换掉条目（别的标签页删了一条、
+                // 加了一条）而总数不变，只看长度会让界面留着已经不存在的条目，
+                // 随后广播合并就会把它当成「本页删的」再写回库里。
+                const mergedPayload = JSON.stringify(merged);
+                if (mergedPayload !== payload) {
                     // 合并进了别的标签页的新条目：让界面和后续孤儿回收都按落盘结果走。
-                    const mergedPayload = JSON.stringify(merged);
                     if (historySyncRef.current?.payload !== mergedPayload) {
                         historySyncRef.current = { payload: mergedPayload, source: 'local' };
                     }
