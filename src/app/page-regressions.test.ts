@@ -683,8 +683,24 @@ describe('page state regressions', () => {
         );
         assert.match(syncHandler, /latestSaveFailed = false;/);
         assert.match(syncHandler, /syncUnpersistedMarker\(\);/);
+        // 广播同步按序列号只认最新一次读库结果：旧消息的结果后到会覆盖新快照。
+        assert.match(source, /const seq = \(historySyncSeqRef\.current \+= 1\);/);
+        assert.match(source, /if \(seq !== historySyncSeqRef\.current\) \{/);
+        // 缩略图先删再删主图：缩略图删除失败要能重试，不能吞掉。
+        assert.match(source, /await db\.thumbnails\.bulkDelete\(orphans\);\s*await db\.images\.bulkDelete\(orphans\);/);
+        assert.doesNotMatch(source, /db\.thumbnails\.bulkDelete\(orphans\)\.catch\(\(\) => \{\}\)/);
+        // 孤儿回收失败也要排延迟重试；页面卸载后不再重新排队。
+        assert.match(
+            source,
+            /scheduleDeferredOrphanPrune\(blobUrlCache, thumbnailUrlCache, canPrune, attempt \+ 1\);\s*return false;\s*\}\s*\}/
+        );
+        // 卸载后不排队：排队入口和重试入口都要挡（两处）。
+        assert.equal((source.match(/if \(orphanPruneSuspended\) return;/g) || []).length, 2);
+        assert.match(source, /orphanPruneSuspended = true;/);
+        // 过期写盘结果不能更新界面与已知 id，但落库了要广播出去。
+        assert.match(source, /staleChannel\.postMessage\(\{ type: 'history-changed' \}\);/);
         // 过期写盘结果不能更新界面与已知 id：更新的那次写盘才代表当前状态。
-        assert.match(source, /if \(revision !== historySaveRevision\) \{\s*\/\/ 过期结果[\s\S]{0,200}return;/);
+        assert.match(source, /if \(revision !== historySaveRevision\) \{[\s\S]{0,600}?return;/);
         // 清空成功要把之前的写盘失败状态一起清掉，否则未落盘标记会一直续期。
         const clearStart = source.indexOf(
             'historyKnownIdsRef.current = new Set(',
@@ -709,7 +725,7 @@ describe('page state regressions', () => {
                     /scheduleDeferredOrphanPrune\(blobUrlCache, thumbnailUrlCache, canPrune, attempt \+ 1\);/g
                 ) || []
             ).length,
-            3
+            4
         );
         const scheduler = source.slice(
             source.indexOf('function scheduleDeferredOrphanPrune('),
@@ -741,7 +757,7 @@ describe('page state regressions', () => {
         // 删标记 key 的 localStorage 访问要单独 catch，不能因为 SecurityError 打断后续清理。
         assert.match(
             source,
-            /componentUnmountedRef\.current = true;\s*try \{\s*localStorage\.removeItem\(imageWriteActivityKey\(GENERATION_ACTIVITY_TAB_ID\)\);\s*\} catch \{/
+            /componentUnmountedRef\.current = true;[\s\S]{0,200}?try \{\s*localStorage\.removeItem\(imageWriteActivityKey\(GENERATION_ACTIVITY_TAB_ID\)\);\s*\} catch \{/
         );
     });
 

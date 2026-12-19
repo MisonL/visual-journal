@@ -6,7 +6,6 @@ import {
     completeAgentExecutionState,
     createArtifactPersistenceError,
     createCompletionPersistenceError,
-    deleteAgentExecutionFiles,
     deleteUncommittedAgentExecutionFiles,
     errorToAgentErrorBody,
     executeAgentEdit,
@@ -96,11 +95,10 @@ export async function POST(request: NextRequest) {
         } catch (error) {
             appLogger.error('保存 Agent 编辑产物元数据失败。', error);
             const persistenceError = createArtifactPersistenceError();
-            try {
-                await deleteAgentExecutionFiles(execution);
-            } catch (cleanupError) {
-                appLogger.error('产物元数据保存失败后清理 Agent 编辑文件失败。', cleanupError);
-            }
+            // 用「未入库产物」清理：它只删没有入库记录引用的文件（删文件本身
+            // 失败时会自动排重试），直接全删会把已经入库、可能被恢复结果引用的
+            // 文件一起删掉。
+            await deleteUncommittedAgentExecutionFiles(store, execution);
             await store.failRequest({
                 requestId,
                 error: errorToAgentErrorBody(persistenceError, requestId),

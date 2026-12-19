@@ -546,6 +546,16 @@ describe('history store', () => {
         assert.deepEqual(merged[0].images, [{ filename: 'stored.png' }]);
     });
 
+    it('keeps the local image removal when the store still lists the deleted image', () => {
+        const localEntry = createEntry('same', 1000);
+        localEntry.images = [{ filename: 'kept.png' }];
+        const storedEntry = createEntry('same', 1000);
+        storedEntry.images = [{ filename: 'kept.png' }, { filename: 'deleted.png' }];
+        const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
+        assert.equal(merged.length, 1);
+        assert.deepEqual(merged[0].images, [{ filename: 'kept.png' }]);
+    });
+
     it('takes the stored feedback when it is newer', () => {
         const localEntry = createEntry('same', 1000);
         localEntry.resultFeedback = { value: 'usable', updatedAt: 1000 };

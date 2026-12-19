@@ -389,9 +389,11 @@ async function pruneOrphanedIndexedDbImages(
             scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
             return false;
         }
+        // 缩略图先删：缩略图删除失败时主图还在，外层 catch 返回 false 后
+        // 延迟重试能按同一批孤儿再删一次；反过来先删主图再吞掉缩略图错误，
+        // 缩略图就再也没人回收了。
+        await db.thumbnails.bulkDelete(orphans);
         await db.images.bulkDelete(orphans);
-        // 缩略图是图片的派生物，图没了缩略图也不能留，否则缓存只涨不清。
-        await db.thumbnails.bulkDelete(orphans).catch(() => {});
         for (const filename of orphans) {
             const url = blobUrlCache.get(filename);
             if (url) URL.revokeObjectURL(url);
@@ -403,11 +405,15 @@ async function pruneOrphanedIndexedDbImages(
         return true;
     } catch (error) {
         console.error('清理 IndexedDB 中的孤儿图片失败：', error);
+        // 失败也要排延迟重试：缩略图删除失败这类问题不会自己好，不重试就
+        // 让这批孤儿一直占着 IndexedDB 空间。
+        scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
         return false;
     }
 }
 
 let orphanPruneRetryTimer: number | null = null;
+let orphanPruneSuspended = false;
 const ORPHAN_PRUNE_MAX_RETRIES = 10;
 
 function scheduleDeferredOrphanPrune(
@@ -417,12 +423,16 @@ function scheduleDeferredOrphanPrune(
     attempt = 1
 ): void {
     if (typeof window === 'undefined' || orphanPruneRetryTimer !== null) return;
+    // 页面已卸载：异步路径（读库、删图）在卸载后才走到排队这一步时不能再
+    // 建定时器，否则卸载清理清不到它，页面关掉后还有任务在读写 IndexedDB。
+    if (orphanPruneSuspended) return;
     // 超过上限就不再排队：否则别的标签页一直有未落盘条目时，这个定时器会永远
     // 存在，变成一个持续跑的后台任务。
     if (attempt > ORPHAN_PRUNE_MAX_RETRIES) return;
     orphanPruneRetryTimer = window.setTimeout(() => {
         orphanPruneRetryTimer = null;
         const retry = () => {
+            if (orphanPruneSuspended) return;
             if (attempt < ORPHAN_PRUNE_MAX_RETRIES) {
                 scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
             }
@@ -1047,6 +1057,9 @@ export default function HomePage() {
     // 记录最后一次落盘/接收到的历史，用来判断这次变化是不是别的标签页写的，
     // 否则两个标签页会互相广播、互相覆盖，来回打成死循环。
     const historySyncRef = React.useRef<{ payload: string; source: 'local' | 'remote' } | null>(null);
+    // 广播同步每次独立读库：旧消息的读库结果可能后到，用序列号只认最新一次，
+    // 否则旧快照会把已经应用的新快照覆盖回去。
+    const historySyncSeqRef = React.useRef(0);
     // 本标签页上一轮见过的历史条目 id：合并写回时用来区分「别的标签页新增」
     // 和「本页删除」，否则跨标签页并发保存会互相覆盖作品。
     const historyKnownIdsRef = React.useRef<Set<string>>(new Set());
@@ -1907,9 +1920,11 @@ export default function HomePage() {
         // StrictMode 会 setup → cleanup → setup，卸载标记必须在新一次 setup 里复位，
         // 否则开发模式下第二次挂载之后所有异步图片加载都会被当成「已卸载」丢掉。
         componentUnmountedRef.current = false;
+        orphanPruneSuspended = false;
         blobUrlCacheEpochRef.current += 1;
         return () => {
             componentUnmountedRef.current = true;
+            orphanPruneSuspended = true;
             try {
                 localStorage.removeItem(imageWriteActivityKey(GENERATION_ACTIVITY_TAB_ID));
             } catch {
@@ -2362,6 +2377,9 @@ export default function HomePage() {
         const channel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
         channel.onmessage = () => {
             if (!hasLoadedStoredHistoryRef.current) return;
+            // 每条消息一次读库，彼此独立并发：旧消息的读库结果可能后到，
+            // 把已经应用的新快照覆盖回去。用序列号只认最新一次读库的结果。
+            const seq = (historySyncSeqRef.current += 1);
             void (async () => {
                 try {
                     // 先取已知 id 的快照，再去读库：这期间本页可能正好完成一次
@@ -2370,6 +2388,10 @@ export default function HomePage() {
                     const knownSnapshot = new Set(historyKnownIdsRef.current);
                     const localBeforeRead = historyRef.current;
                     const nextHistory = await readStoredHistory();
+                    if (seq !== historySyncSeqRef.current) {
+                        // 已经有更新的读库在进行：这次结果是旧的，直接丢掉。
+                        return;
+                    }
                     const tombstones = readHistoryTombstones();
                     // 合并用「当前」的内存历史：读库期间本页可能刚新增了条目
                     // （生成完成、图已物化），用读库前的快照会把它们从界面上抹掉，
@@ -2439,7 +2461,13 @@ export default function HomePage() {
                 syncUnpersistedMarker();
                 if (revision !== historySaveRevision) {
                     // 过期结果：更新的那次写盘才代表当前状态，用它更新界面和
-                    // 已知 id 会把更新的条目从界面上撤掉。
+                    // 已知 id 会把更新的条目从界面上撤掉。但这次写盘确实落库了，
+                    // 别的标签页要能知道去读库，否则它们看不到这次提交。
+                    if (typeof BroadcastChannel !== 'undefined') {
+                        const staleChannel = new BroadcastChannel(HISTORY_SYNC_CHANNEL);
+                        staleChannel.postMessage({ type: 'history-changed' });
+                        staleChannel.close();
+                    }
                     return;
                 }
                 historyKnownIdsRef.current = new Set(

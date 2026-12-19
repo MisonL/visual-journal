@@ -7,7 +7,7 @@ import { cleanupExpiredWebuiImages } from '@/lib/webui-image-cleanup';
 import Database from 'better-sqlite3';
 import type { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readdir, rm, utimes } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, utimes } from 'node:fs/promises';
 import http from 'node:http';
 import type { Socket } from 'node:net';
 import os from 'node:os';
@@ -5287,3 +5287,19 @@ async function waitForJobResult(
     }
     throw new Error('等待 job result 超时');
 }
+
+describe('agent route cleanup on metadata persistence failure', () => {
+    it('deletes uncommitted files through the retrying cleanup helper', async () => {
+        // 元数据保存失败后的清理失败时路由只记日志；要交给会排重试的
+        // deleteUncommittedAgentExecutionFiles，不能只调一次性的全量删除。
+        const generateSource = await readFile(new URL('./images/generate/route.ts', import.meta.url), 'utf8');
+        const editSource = await readFile(new URL('./images/edit/route.ts', import.meta.url), 'utf8');
+        const jobSource = await readFile(new URL('../../../lib/agent-job-service.ts', import.meta.url), 'utf8');
+        for (const source of [generateSource, editSource]) {
+            assert.match(source, /await deleteUncommittedAgentExecutionFiles\(store, execution\);/);
+            assert.doesNotMatch(source, /deleteAgentExecutionFiles\(execution\)/);
+        }
+        assert.match(jobSource, /await deleteUncommittedAgentExecutionFiles\(store, execution\);/);
+        assert.doesNotMatch(jobSource, /deleteAgentExecutionFiles\(execution\)/);
+    });
+});

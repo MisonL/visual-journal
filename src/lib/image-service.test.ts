@@ -13,6 +13,9 @@ import {
     resolveAcceptedImageTaskResponse
 } from './image-service';
 import assert from 'node:assert/strict';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import type OpenAI from 'openai';
 
@@ -109,6 +112,37 @@ describe('persistOpenAiImages', () => {
                 }),
             (error) => error instanceof InvalidOpenAiImagesResponseError
         );
+    });
+
+    it('removes already written files when a later image in the batch fails', async () => {
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-partial-'));
+        const originalCwd = process.cwd();
+        const originalEnv = process.env.IMAGE_OUTPUT_DIR;
+        try {
+            process.chdir(directory);
+            process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await assert.rejects(
+                () =>
+                    persistOpenAiImages({
+                        result: {
+                            data: [{ b64_json: PNG_BASE64 }, { b64_json: '!!!!' }]
+                        } as OpenAI.Images.ImagesResponse,
+                        outputFormat: 'png',
+                        storageMode: 'fs',
+                        includeBase64: false
+                    }),
+                (error) => error instanceof InvalidOpenAiImagesResponseError
+            );
+            // 第一张已经写盘，但整批失败、结果不会返回：不能留没有元数据引用的文件。
+            const names = await readdir(outputDir).catch(() => []);
+            assert.deepEqual(names, []);
+        } finally {
+            process.chdir(originalCwd);
+            if (originalEnv === undefined) delete process.env.IMAGE_OUTPUT_DIR;
+            else process.env.IMAGE_OUTPUT_DIR = originalEnv;
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('preserves the upstream response on missing image data errors', async () => {

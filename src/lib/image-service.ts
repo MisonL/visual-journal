@@ -1,5 +1,11 @@
 import { readAcceptedImageTaskDetails } from './accepted-image-task';
-import { detectImageFormat, hasSupportedImageMagic, readImageDimensions, writeFileAtomic } from './agent-file-utils';
+import {
+    deleteFileIfExists,
+    detectImageFormat,
+    hasSupportedImageMagic,
+    readImageDimensions,
+    writeFileAtomic
+} from './agent-file-utils';
 import {
     createImageResult,
     RequestValidationError,
@@ -245,64 +251,83 @@ export async function persistOpenAiImages(options: {
     const batchId = options.batchId || createBatchId();
     const persisted: PersistedOpenAiImage[] = [];
     const imageItems = result.data;
+    // 这一批里已经写盘的文件：中途失败时要把它们删掉，否则磁盘上留着没有
+    // 任何元数据引用的图（用户没拿到结果，也没有历史条目指向它们）。
+    const writtenFilepaths: string[] = [];
 
     // 逐张 准备→落盘→释放：以前先把 n 张都准备好再统一落盘，所有解码 buffer 和
     // base64 副本同时驻留内存（n=4 时 RSS 多涨约 20MB）。现在每一张处理完就写出，
     // 只保留结果元数据（b64Json 仅在调用方明确要求 includeBase64 时保留）。
-    for (const [index, imageData] of imageItems.entries()) {
-        const b64Json =
-            imageData.b64_json ||
-            (imageData.url
-                ? await downloadSameOriginImageAsBase64({
-                      imageUrl: imageData.url,
-                      apiBaseUrl: options.apiBaseUrl,
-                      apiKey: options.apiKey,
-                      upstreamProxyUrl: options.upstreamProxyUrl,
-                      upstreamHeaders: options.upstreamHeaders,
-                      abortSignal: options.abortSignal
-                  })
-                : undefined);
-        if (!b64Json) {
-            throw new MissingOpenAiImageDataError(index, result);
+    try {
+        for (const [index, imageData] of imageItems.entries()) {
+            const b64Json =
+                imageData.b64_json ||
+                (imageData.url
+                    ? await downloadSameOriginImageAsBase64({
+                          imageUrl: imageData.url,
+                          apiBaseUrl: options.apiBaseUrl,
+                          apiKey: options.apiKey,
+                          upstreamProxyUrl: options.upstreamProxyUrl,
+                          upstreamHeaders: options.upstreamHeaders,
+                          abortSignal: options.abortSignal
+                      })
+                    : undefined);
+            if (!b64Json) {
+                throw new MissingOpenAiImageDataError(index, result);
+            }
+            const sourceBuffer = Buffer.from(b64Json, 'base64');
+            if (!hasSupportedImageMagic(sourceBuffer)) {
+                // base64 解码是宽松的：'!!!!' 会解成空 buffer，以前会落一个 0 字节的「图片」并报成功。
+                throw new InvalidOpenAiImagesResponseError(result);
+            }
+            const targetDimensions = options.enforceTargetDimensions === false ? undefined : options.targetDimensions;
+            const buffer =
+                options.normalizeOutputFormat || targetDimensions
+                    ? await normalizeImageBuffer(sourceBuffer, options.outputFormat, targetDimensions)
+                    : sourceBuffer;
+            const detectedFormat = detectImageFormat(buffer, options.outputFormat);
+            const filename = createImageFilename(batchId, index, detectedFormat.outputFormat);
+            const filepath = path.join(outputDir, filename);
+            if (options.storageMode === 'fs') {
+                await writeFileAtomic(filepath, buffer);
+                writtenFilepaths.push(filepath);
+            }
+            const dimensions = readImageDimensions(buffer);
+            // 调用方不要内联数据时完全不编码：Agent 的 path 模式只用 responseJson，
+            // 以前每张图仍会生成一份 base64 字符串并留在结果里（10 张 1MiB 图 = 14MB）。
+            const persistedB64Json = options.includeBase64 ? buffer.toString('base64') : '';
+            const legacyResult = createImageResult(
+                filename,
+                persistedB64Json,
+                detectedFormat.outputFormat,
+                options.storageMode
+            );
+            persisted.push({
+                filename,
+                b64Json: persistedB64Json,
+                ...(options.includeBase64 ? { responseJson: persistedB64Json } : {}),
+                ...(legacyResult.path ? { path: legacyResult.path } : {}),
+                outputFormat: detectedFormat.outputFormat,
+                filepath,
+                mimeType: detectedFormat.mimeType,
+                sizeBytes: buffer.byteLength,
+                width: dimensions.width,
+                height: dimensions.height
+            });
         }
-        const sourceBuffer = Buffer.from(b64Json, 'base64');
-        if (!hasSupportedImageMagic(sourceBuffer)) {
-            // base64 解码是宽松的：'!!!!' 会解成空 buffer，以前会落一个 0 字节的「图片」并报成功。
-            throw new InvalidOpenAiImagesResponseError(result);
-        }
-        const targetDimensions = options.enforceTargetDimensions === false ? undefined : options.targetDimensions;
-        const buffer =
-            options.normalizeOutputFormat || targetDimensions
-                ? await normalizeImageBuffer(sourceBuffer, options.outputFormat, targetDimensions)
-                : sourceBuffer;
-        const detectedFormat = detectImageFormat(buffer, options.outputFormat);
-        const filename = createImageFilename(batchId, index, detectedFormat.outputFormat);
-        const filepath = path.join(outputDir, filename);
-        if (options.storageMode === 'fs') {
-            await writeFileAtomic(filepath, buffer);
-        }
-        const dimensions = readImageDimensions(buffer);
-        // 调用方不要内联数据时完全不编码：Agent 的 path 模式只用 responseJson，
-        // 以前每张图仍会生成一份 base64 字符串并留在结果里（10 张 1MiB 图 = 14MB）。
-        const persistedB64Json = options.includeBase64 ? buffer.toString('base64') : '';
-        const legacyResult = createImageResult(
-            filename,
-            persistedB64Json,
-            detectedFormat.outputFormat,
-            options.storageMode
+    } catch (error) {
+        // 这一批中途失败：已经写盘的前几张没有任何元数据引用（结果没返回，
+        // 产物记录也没写），留着就是磁盘上的孤儿文件。删掉再把原始错误抛出去。
+        await Promise.all(
+            writtenFilepaths.map(async (filepath) => {
+                try {
+                    await deleteFileIfExists(filepath);
+                } catch (cleanupError) {
+                    console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
+                }
+            })
         );
-        persisted.push({
-            filename,
-            b64Json: persistedB64Json,
-            ...(options.includeBase64 ? { responseJson: persistedB64Json } : {}),
-            ...(legacyResult.path ? { path: legacyResult.path } : {}),
-            outputFormat: detectedFormat.outputFormat,
-            filepath,
-            mimeType: detectedFormat.mimeType,
-            sizeBytes: buffer.byteLength,
-            width: dimensions.width,
-            height: dimensions.height
-        });
+        throw error;
     }
 
     return persisted;

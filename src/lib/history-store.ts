@@ -309,10 +309,14 @@ export function mergeRemoteHistorySnapshot(
             if (typeof id !== 'string' || !id) return entry;
             const localEntry = localById.get(id);
             if (!localEntry) return entry;
-            // 只取更新的反馈，不整条替换：库里那条的其它字段（图片、耗时等）
-            // 可能比本页内存里的新，整条替换会把它们退回旧值。
-            if (feedbackUpdatedAt(localEntry) <= feedbackUpdatedAt(entry)) return entry;
-            return { ...entry, resultFeedback: localEntry.resultFeedback };
+            // 反馈取更新的那个；图片取本地删过的那份（用户在另一标签页同步过来
+            // 之前删掉的图，不能因为库里还留着就又出现在界面上）。
+            const feedback =
+                feedbackUpdatedAt(localEntry) > feedbackUpdatedAt(entry)
+                    ? localEntry.resultFeedback
+                    : entry.resultFeedback;
+            const images = preferRemovedImages(localEntry, entry);
+            return { ...entry, ...(feedback ? { resultFeedback: feedback } : {}), ...(images ? { images } : {}) };
         });
     const localOnly = local.filter((entry) => {
         const id = entry.id;
@@ -325,6 +329,24 @@ export function mergeRemoteHistorySnapshot(
     });
     if (localOnly.length === 0) return sortNewestFirst(liveStored);
     return sortNewestFirst(normalizeHistoryEntries([...liveStored, ...localOnly]));
+}
+
+/**
+ * 同一条目在两边的图片列表不一致时，取图片更少的那份：本地少的那几张是用户
+ * 已经删掉的（删图后本地条目少一张，库里还没同步），用库里的旧列表会把删掉的
+ * 图又显示回来。图片更多的那份不一定是新增：库里可能有别的标签页刚加的，
+ * 但条目图片本身不在生成后追加，所以少的那份就是删除意图。
+ */
+function preferRemovedImages(
+    localEntry: HistoryMetadata,
+    storedEntry: HistoryMetadata
+): HistoryMetadata['images'] | undefined {
+    const localImages = localEntry.images ?? [];
+    const storedImages = storedEntry.images ?? [];
+    if (localImages.length === storedImages.length) return undefined;
+    const storedFilenames = new Set(storedImages.map((image) => image.filename));
+    const localIsSubset = localImages.every((image) => storedFilenames.has(image.filename));
+    return localIsSubset && localImages.length < storedImages.length ? localImages : undefined;
 }
 
 /** 条目反馈的更新时间；没有反馈时按 0 处理。 */
