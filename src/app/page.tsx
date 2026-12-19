@@ -86,7 +86,9 @@ import {
     clearStoredHistory,
     createDexieHistoryBackend,
     loadStoredHistory,
+    mergeHistorySnapshots,
     migrateLegacyHistory,
+    readHistoryTombstones,
     recordHistoryClearedAt,
     recordHistoryDeletedIds,
     saveStoredHistory,
@@ -347,7 +349,8 @@ async function pruneOrphanedIndexedDbImages(
     history: Array<{ images?: Array<{ filename?: unknown }> }>,
     blobUrlCache: Map<string, string>,
     thumbnailUrlCache: Map<string, string> = new Map(),
-    canPrune: () => boolean = () => true
+    canPrune: () => boolean = () => true,
+    attempt = 1
 ): Promise<boolean> {
     const referenced = new Set<string>();
     for (const entry of history) {
@@ -360,13 +363,13 @@ async function pruneOrphanedIndexedDbImages(
     // 写标记失败（配额满/隐私模式）时，别的标签页读不到任何活动写入，
     // 按孤儿删会删掉还没落盘的付费图片。先探测还能不能写活动标记。
     if (!activityMarkersWritable()) {
-        scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune);
+        scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
         return false;
     }
     const otherTabPending = hasOtherTabUnpersistedHistory();
     if (otherTabPending === null || otherTabPending) {
         // 跳过也要排延迟重试：不然这些孤儿图片要等到下一次无关的历史写入才回收。
-        scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune);
+        scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
         return false;
     }
     try {
@@ -383,7 +386,7 @@ async function pruneOrphanedIndexedDbImages(
             return false;
         }
         if (hasRecentImageWrite()) {
-            scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune);
+            scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
             return false;
         }
         await db.images.bulkDelete(orphans);
@@ -414,6 +417,9 @@ function scheduleDeferredOrphanPrune(
     attempt = 1
 ): void {
     if (typeof window === 'undefined' || orphanPruneRetryTimer !== null) return;
+    // 超过上限就不再排队：否则别的标签页一直有未落盘条目时，这个定时器会永远
+    // 存在，变成一个持续跑的后台任务。
+    if (attempt > ORPHAN_PRUNE_MAX_RETRIES) return;
     orphanPruneRetryTimer = window.setTimeout(() => {
         orphanPruneRetryTimer = null;
         const retry = () => {
@@ -435,7 +441,13 @@ function scheduleDeferredOrphanPrune(
                 }
                 // 重试时按落盘的历史重算引用：这段时间里别的标签页可能又存了新条目。
                 const latest = await readStoredHistory();
-                const pruned = await pruneOrphanedIndexedDbImages(latest, blobUrlCache, thumbnailUrlCache, canPrune);
+                const pruned = await pruneOrphanedIndexedDbImages(
+                    latest,
+                    blobUrlCache,
+                    thumbnailUrlCache,
+                    canPrune,
+                    attempt
+                );
                 if (!pruned) retry();
             } catch (error) {
                 console.error('延迟清理 IndexedDB 孤儿图片失败：', error);
@@ -495,8 +507,10 @@ function imageWriteActivityKey(tabId: string): string {
 
 function activityMarkersWritable(): boolean {
     try {
-        const probeKey = `${IMAGE_WRITE_ACTIVITY_KEY}probe`;
-        localStorage.setItem(probeKey, '1');
+        // 探测值要和真实标记一样大（甚至略大）：配额快满时一个 1 字节的
+        // 写入可能成功，而真实的活动标记键更长、值带时间戳，写不进去。
+        const probeKey = `${IMAGE_WRITE_ACTIVITY_KEY}probe-${GENERATION_ACTIVITY_TAB_ID}`;
+        localStorage.setItem(probeKey, String(Date.now()));
         localStorage.removeItem(probeKey);
         return true;
     } catch {
@@ -522,6 +536,9 @@ const UNSAVED_HISTORY_REFRESH_MS = 60 * 1000;
 let unsavedHistoryActive = false;
 let pendingHistorySaves = 0;
 let latestSaveFailed = false;
+// 写盘代次与 pendingHistorySaves/latestSaveFailed 同生命周期（模块级），
+// 不能放组件 ref：组件重新挂载时 ref 归零而共享失败状态还在。
+let historySaveRevision = 0;
 let unsavedHistoryRefreshTimer: number | null = null;
 
 function unsavedHistoryKey(tabId: string): string {
@@ -1035,8 +1052,6 @@ export default function HomePage() {
     const historyKnownIdsRef = React.useRef<Set<string>>(new Set());
     // 历史没写进库里的时候要挡住孤儿回收，否则会删掉这次的图。
     const historyPersistFailedRef = React.useRef(false);
-    // 历史写盘的版本计数：并发写盘时只有最新一次能撤未落盘标记。
-    const historySaveRevisionRef = React.useRef(0);
     const hasProcessedQueuedResultFeedbackDeletesRef = React.useRef(false);
     const hasProcessedQueuedResultFeedbackSyncsRef = React.useRef(false);
     const scheduledResultFeedbackSyncKeysRef = React.useRef<Set<string>>(new Set());
@@ -1908,6 +1923,10 @@ export default function HomePage() {
             thumbnailCache.clear();
             // 卸载时停掉活动续期定时器并撤掉本标签页标记，避免页面关掉后定时器还在写 localStorage。
             markGenerationActivity(false);
+            if (orphanPruneRetryTimer !== null) {
+                window.clearTimeout(orphanPruneRetryTimer);
+                orphanPruneRetryTimer = null;
+            }
             if (pendingHistorySaves === 0) {
                 markHistoryUnpersisted(false);
             } else {
@@ -2349,8 +2368,19 @@ export default function HomePage() {
                     historyKnownIdsRef.current = new Set(
                         nextHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
                     );
+                    // 别的标签页删掉的条目按墓碑去掉；本标签页写盘失败、还只存在
+                    // 内存里的条目要留下：直接用库里的快照替换会把它们丢掉，
+                    // 用户刚付过费的图片就变成了没有历史引用的孤儿。
+                    const merged = mergeHistorySnapshots(
+                        historyRef.current,
+                        nextHistory,
+                        historyKnownIdsRef.current,
+                        readHistoryTombstones()
+                    );
+                    // 只记库快照的 payload：合并结果与它不同时，保存副作用会重新
+                    // 落盘，把内存里那些条目写进去。
                     historySyncRef.current = { payload: JSON.stringify(nextHistory), source: 'remote' };
-                    setHistory(nextHistory);
+                    setHistory(merged);
                 } catch (e) {
                     // 同步失败就保留当前内存里的历史，别用一次失败的读覆盖掉它。
                     console.error('同步其他标签页的历史记录失败：', e);
@@ -2369,7 +2399,7 @@ export default function HomePage() {
         let cancelled = false;
         // 这次历史还没落盘：先挂上跨标签页的「有未落盘条目」标记，其他标签页的
         // 孤儿回收会整轮跳过；落盘成功后再撤掉。
-        const revision = (historySaveRevisionRef.current += 1);
+        const revision = (historySaveRevision += 1);
         pendingHistorySaves += 1;
         markHistoryUnpersisted(true);
         void (async () => {
@@ -2378,7 +2408,7 @@ export default function HomePage() {
                 pendingHistorySaves = Math.max(0, pendingHistorySaves - 1);
                 // 只有最新一次写盘成功才算落盘成功：更早的那次写盘后到时，它写
                 // 的是旧快照，不能用来撤掉还在途的新版本的未落盘保护。
-                if (revision === historySaveRevisionRef.current) {
+                if (revision === historySaveRevision) {
                     latestSaveFailed = false;
                 }
                 syncUnpersistedMarker();
@@ -2419,7 +2449,7 @@ export default function HomePage() {
                 // 标记继续挂着：内存里那些条目用户还看得见，别的标签页不能按
                 // 落盘历史把对应的付费图片当孤儿删掉。只有最新一次写盘失败才算
                 // 失败；更早那次的失败不改变状态，它写的是旧快照。
-                if (revision === historySaveRevisionRef.current && !componentUnmountedRef.current) {
+                if (revision === historySaveRevision && !componentUnmountedRef.current) {
                     latestSaveFailed = true;
                     historyPersistFailedRef.current = true;
                 }

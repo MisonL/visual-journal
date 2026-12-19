@@ -604,7 +604,7 @@ describe('page state regressions', () => {
         assert.match(source, /function scheduleDeferredOrphanPrune\(/);
         assert.match(
             source,
-            /const latest = await readStoredHistory\(\);\s*const pruned = await pruneOrphanedIndexedDbImages\(latest,/
+            /const latest = await readStoredHistory\(\);\s*const pruned = await pruneOrphanedIndexedDbImages\(\s*latest,/
         );
         // 标记 key 过期清理：删除前要复查原值，否则会抹掉别的标签页刚刷新的信号。
         assert.match(source, /const current = localStorage\.getItem\(key\);\s*if \(current !== raw\) \{/);
@@ -631,12 +631,12 @@ describe('page state regressions', () => {
         const failBranch = source.slice(source.indexOf("console.error('保存历史记录到 IndexedDB 失败：', e);"));
         assert.match(failBranch, /latestSaveFailed = true;/);
         // 未落盘标记由状态机决定：在途保存计数不为零或最新一次写盘失败；早到的旧写盘结果不改变状态。
-        assert.match(source, /const revision = \(historySaveRevisionRef\.current \+= 1\);/);
+        assert.match(source, /const revision = \(historySaveRevision \+= 1\);/);
         assert.match(source, /pendingHistorySaves \+= 1;/);
         assert.match(source, /const shouldBeActive = pendingHistorySaves > 0 \|\| latestSaveFailed;/);
-        assert.match(saveEffect, /if \(revision === historySaveRevisionRef\.current\) \{\s*latestSaveFailed = false;/);
+        assert.match(saveEffect, /if \(revision === historySaveRevision\) \{\s*latestSaveFailed = false;/);
         assert.match(saveEffect, /syncUnpersistedMarker\(\);/);
-        assert.match(failBranch, /revision === historySaveRevisionRef\.current && !componentUnmountedRef\.current/);
+        assert.match(failBranch, /revision === historySaveRevision && !componentUnmountedRef\.current/);
         assert.match(failBranch, /latestSaveFailed = true;/);
         assert.match(failBranch, /syncUnpersistedMarker\(\);/);
         // 卸载时还有写盘在途：先停续期、保留标记，等在途保存收尾再撤。
@@ -653,8 +653,39 @@ describe('page state regressions', () => {
         );
         assert.match(unsavedCheckBody, /const currentAt = Number\(current\);/);
         assert.match(unsavedCheckBody, /pending = true;/);
-        // 写不动活动标记（配额满）时不能按孤儿删图。
+        // 写不动活动标记（配额满）时不能按孤儿删图；探测值要和真实标记一样大。
         assert.match(source, /if \(!activityMarkersWritable\(\)\) \{/);
+        assert.match(source, /localStorage\.setItem\(probeKey, String\(Date\.now\(\)\)\);/);
+        // 广播同步要合并内存里还没落盘的条目，不能直接用库快照替换。
+        const syncHandler = source.slice(
+            source.indexOf('channel.onmessage = () => {'),
+            source.indexOf('return () => channel.close();')
+        );
+        assert.match(syncHandler, /mergeHistorySnapshots\(/);
+        assert.match(syncHandler, /readHistoryTombstones\(\)/);
+        // 延迟回收排队要沿用并递增代次，并在上限后停止排队；卸载时清掉定时器。
+        const pruneFn = source.slice(
+            source.indexOf('async function pruneOrphanedIndexedDbImages('),
+            source.indexOf('let orphanPruneRetryTimer')
+        );
+        assert.match(pruneFn, /canPrune: \(\) => boolean = \(\) => true,\n    attempt = 1/);
+        assert.equal(
+            (
+                pruneFn.match(
+                    /scheduleDeferredOrphanPrune\(blobUrlCache, thumbnailUrlCache, canPrune, attempt \+ 1\);/g
+                ) || []
+            ).length,
+            3
+        );
+        const scheduler = source.slice(
+            source.indexOf('function scheduleDeferredOrphanPrune('),
+            source.indexOf('function isOtherTabGenerating(') >= 0
+                ? source.indexOf('function isOtherTabGenerating(')
+                : source.length
+        );
+        assert.match(scheduler, /if \(attempt > ORPHAN_PRUNE_MAX_RETRIES\) return;/);
+        assert.match(scheduler, /canPrune,\n                    attempt/);
+        assert.match(unmountBody, /window\.clearTimeout\(orphanPruneRetryTimer\);/);
         // 因别的标签页未落盘而跳过回收时，也要排延迟重试。
         const pendingSkipBody = source.slice(
             source.indexOf('if (!activityMarkersWritable()) {'),
