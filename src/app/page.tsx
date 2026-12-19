@@ -87,7 +87,6 @@ import {
     createDexieHistoryBackend,
     loadStoredHistory,
     migrateLegacyHistory,
-    readHistoryTombstones,
     recordHistoryClearedAt,
     recordHistoryDeletedIds,
     saveStoredHistory,
@@ -311,7 +310,10 @@ async function saveMergedHistory(
     }
     // 墓碑记录别的标签页删掉的条目（以及整库清空时间点）：不然本页的旧快照
     // 会把已删条目写回去，等于撤销了另一标签页的删除。
-    const merged = await backend.mergeWithKnown(entries, knownIds, readHistoryTombstones());
+    // 这里不能先在事务外读一份墓碑快照再传进去：读到进事务之间，别的标签页
+    // 可能刚好记下了删除，那份旧快照就会把已删条目写回去。留空让后端在事务
+    // 体内现读，IndexedDB 的读写事务会把并发写方排在后面。
+    const merged = await backend.mergeWithKnown(entries, knownIds);
     return { entries, merged };
 }
 
@@ -352,6 +354,12 @@ async function pruneOrphanedIndexedDbImages(
         for (const image of entry.images ?? []) {
             if (typeof image.filename === 'string') referenced.add(image.filename);
         }
+    }
+    // 别的标签页还没把条目写进历史库时，落盘历史里没有引用，图却是活的。
+    // 这时整轮跳过回收：宁可留着孤儿图片，也不能删掉用户还看得见的付费图。
+    const otherTabPending = hasOtherTabUnpersistedHistory();
+    if (otherTabPending === null || otherTabPending) {
+        return false;
     }
     try {
         const db = await loadImageDb();
@@ -400,26 +408,30 @@ function scheduleDeferredOrphanPrune(
     if (typeof window === 'undefined' || orphanPruneRetryTimer !== null) return;
     orphanPruneRetryTimer = window.setTimeout(() => {
         orphanPruneRetryTimer = null;
+        const retry = () => {
+            if (attempt < ORPHAN_PRUNE_MAX_RETRIES) {
+                scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
+            }
+        };
         void (async () => {
             try {
-                if (!canPrune()) return;
-                // 别的标签页还在生成时同样要再排一次：只试一次的话，孤儿图片
-                // 会一直占着 IndexedDB 配额，直到下一次无关的历史写入。
+                // 每条「这轮没删」的路径都要再排一次队：canPrune 之后可能恢复，
+                // 别的标签页生成完也会空出窗口，只试一次孤儿图片会一直堆着。
+                if (!canPrune()) {
+                    retry();
+                    return;
+                }
                 if (isOtherTabGenerating()) {
-                    scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt);
+                    retry();
                     return;
                 }
                 // 重试时按落盘的历史重算引用：这段时间里别的标签页可能又存了新条目。
                 const latest = await readStoredHistory();
                 const pruned = await pruneOrphanedIndexedDbImages(latest, blobUrlCache, thumbnailUrlCache, canPrune);
-                if (!pruned && attempt < ORPHAN_PRUNE_MAX_RETRIES) {
-                    scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
-                }
+                if (!pruned) retry();
             } catch (error) {
                 console.error('延迟清理 IndexedDB 孤儿图片失败：', error);
-                if (attempt < ORPHAN_PRUNE_MAX_RETRIES) {
-                    scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
-                }
+                retry();
             }
         })();
     }, IMAGE_WRITE_ACTIVITY_WINDOW_MS + 1000);
@@ -478,6 +490,85 @@ function markImageWriteActivity(): void {
         localStorage.setItem(imageWriteActivityKey(GENERATION_ACTIVITY_TAB_ID), String(Date.now()));
     } catch {
         // 存储不可用只影响这次回收判断，不影响写入本身。
+    }
+}
+
+// 内存里还有没写进历史库的条目时（写失败，或者写得太慢过了 60 秒窗口），
+// 本标签页登记一个「有未落盘条目」的共享标记。其他标签页看到标记就整轮跳过
+// 孤儿回收：落盘历史里没有这些条目的引用，按孤儿删会删掉用户此刻还看得见的
+// 已付费图片。这里不做逐条文件名比对：标记是布尔语义，代价小也不会漏保护。
+const UNSAVED_HISTORY_KEY = 'openaiImageUnsavedHistory.';
+const UNSAVED_HISTORY_STALE_MS = 5 * 60 * 1000;
+const UNSAVED_HISTORY_REFRESH_MS = 60 * 1000;
+let unsavedHistoryActive = false;
+let unsavedHistoryRefreshTimer: number | null = null;
+
+function unsavedHistoryKey(tabId: string): string {
+    return `${UNSAVED_HISTORY_KEY}${tabId}`;
+}
+
+function writeUnsavedHistoryMarker(): void {
+    try {
+        const key = unsavedHistoryKey(GENERATION_ACTIVITY_TAB_ID);
+        if (!unsavedHistoryActive) {
+            localStorage.removeItem(key);
+            return;
+        }
+        localStorage.setItem(key, String(Date.now()));
+    } catch {
+        // 共享标记写不进去（配额、隐私模式）只影响这次跨标签页保护。
+    }
+}
+
+function markHistoryUnpersisted(active: boolean): void {
+    unsavedHistoryActive = active;
+    writeUnsavedHistoryMarker();
+    try {
+        if (!active) {
+            if (unsavedHistoryRefreshTimer !== null) {
+                window.clearInterval(unsavedHistoryRefreshTimer);
+                unsavedHistoryRefreshTimer = null;
+            }
+            return;
+        }
+        if (unsavedHistoryRefreshTimer === null) {
+            // 标签页活着就一直续期；关掉标签页后最多 5 分钟就当作失效。
+            unsavedHistoryRefreshTimer = window.setInterval(
+                () => writeUnsavedHistoryMarker(),
+                UNSAVED_HISTORY_REFRESH_MS
+            );
+        }
+    } catch {
+        // 定时器设不上时标记仍然有效，只是不会续期。
+    }
+}
+
+/** null 表示读不到共享标记：这轮回收要整体跳过。 */
+function hasOtherTabUnpersistedHistory(now = Date.now()): boolean | null {
+    try {
+        const keys: string[] = [];
+        for (let index = 0; index < localStorage.length; index += 1) {
+            const key = localStorage.key(index);
+            if (key && key.startsWith(UNSAVED_HISTORY_KEY)) keys.push(key);
+        }
+        let pending = false;
+        const stale: Array<{ key: string; raw: string | null }> = [];
+        for (const key of keys) {
+            const raw = localStorage.getItem(key);
+            const markedAt = Number(raw);
+            if (raw && Number.isFinite(markedAt) && now - markedAt < UNSAVED_HISTORY_STALE_MS) {
+                if (key !== unsavedHistoryKey(GENERATION_ACTIVITY_TAB_ID)) pending = true;
+                continue;
+            }
+            stale.push({ key, raw });
+        }
+        for (const entry of stale) {
+            // 复查原值再删：别的标签页可能刚好续期过同一个 key。
+            if (localStorage.getItem(entry.key) === entry.raw) localStorage.removeItem(entry.key);
+        }
+        return pending;
+    } catch {
+        return null;
     }
 }
 
@@ -1763,6 +1854,7 @@ export default function HomePage() {
             thumbnailCache.clear();
             // 卸载时停掉活动续期定时器并撤掉本标签页标记，避免页面关掉后定时器还在写 localStorage。
             markGenerationActivity(false);
+            markHistoryUnpersisted(false);
         };
     }, []);
 
@@ -2215,9 +2307,13 @@ export default function HomePage() {
         if (historySyncRef.current?.payload === payload) return;
         historySyncRef.current = { payload, source: 'local' };
         let cancelled = false;
+        // 这次历史还没落盘：先挂上跨标签页的「有未落盘条目」标记，其他标签页的
+        // 孤儿回收会整轮跳过；落盘成功后再撤掉。
+        markHistoryUnpersisted(true);
         void (async () => {
             try {
                 const { merged } = await saveMergedHistory(history, historyKnownIdsRef.current);
+                markHistoryUnpersisted(false);
                 historyKnownIdsRef.current = new Set(
                     merged.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
                 );
@@ -2251,6 +2347,9 @@ export default function HomePage() {
                 // 写失败等于这次生成不会被记住：刷新后条目消失，图片随后按孤儿清掉。
                 // 必须让用户看见，否则就是静默丢作品。
                 console.error('保存历史记录到 IndexedDB 失败：', e);
+                // 标记继续挂着：内存里那些条目用户还看得见，别的标签页不能按
+                // 落盘历史把对应的付费图片当孤儿删掉。
+                markHistoryUnpersisted(true);
                 historyPersistFailedRef.current = true;
                 if (!cancelled) setError(createErrorNotice(t('error.historySaveFailed')));
             }

@@ -5,6 +5,7 @@ import {
     hydrateAgentReplayResponse,
     prepareAgentEdit,
     deleteAgentArtifactFiles,
+    deleteUncommittedAgentExecutionFiles,
     parseAgentGenerateRequest,
     readIdempotencyKey
 } from './agent-image-service';
@@ -15,7 +16,7 @@ import { AgentApiError } from './api-error-response';
 import { RequestValidationError } from './image-request-utils';
 import { resetServerChannelStateForTests } from './server-channel-router';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -360,6 +361,87 @@ function createReplayStore(artifacts: AgentArtifactRecord[]): AgentStateStore {
         }
     };
 }
+
+describe('deleteUncommittedAgentExecutionFiles', () => {
+    it('retries the cleanup later when both artifact lookups fail', async (t) => {
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'agent-uncommitted-retry-'));
+        const originalEnv = { ...process.env };
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+            // 用 chdir 后的 cwd 拼路径：macOS 上 /var 是 /private/var 的软链，
+            // resolveImageOutputDir 走的是真实路径。
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'uncommitted.png');
+            await writeFile(filepath, Buffer.from(PNG_BASE64, 'base64'));
+            let lookupAttempts = 0;
+            const store = {
+                ...createReplayStore([]),
+                async listArtifactsForRequest() {
+                    lookupAttempts += 1;
+                    if (lookupAttempts === 1) throw new Error('store down');
+                    return [];
+                },
+                async listArtifactFilepaths(): Promise<string[]> {
+                    if (lookupAttempts <= 2) throw new Error('store down');
+                    return [];
+                }
+            };
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+
+            await deleteUncommittedAgentExecutionFiles(store, {
+                response: {
+                    request_id: 'request-retry-cleanup',
+                    idempotency_key: 'idem-retry-cleanup',
+                    cached: false,
+                    images: [],
+                    created_at: '2026-05-12T00:00:00.000Z'
+                },
+                artifacts: [
+                    {
+                        id: 'artifact-retry-cleanup',
+                        requestId: 'request-retry-cleanup',
+                        filename: 'uncommitted.png',
+                        filepath,
+                        contentUrl: '/api/agent/artifacts/artifact-retry-cleanup/content',
+                        metadataUrl: '/api/agent/artifacts/artifact-retry-cleanup',
+                        outputFormat: 'png',
+                        mimeType: 'image/png',
+                        sizeBytes: 12,
+                        width: 1,
+                        height: 1,
+                        model: 'gpt-image-2',
+                        promptHash: 'hash',
+                        createdAt: '2026-05-12T00:00:00.000Z'
+                    }
+                ]
+            } as never);
+            // 两条查询都失败：第一轮不删文件，只排重试。
+            await access(filepath);
+
+            t.mock.timers.tick(5_000);
+            let removed = false;
+            for (let attempt = 0; attempt < 200 && !removed; attempt += 1) {
+                await new Promise((resolve) => setImmediate(resolve));
+                removed = await access(filepath).then(
+                    () => false,
+                    () => true
+                );
+            }
+            assert.equal(removed, true);
+        } finally {
+            t.mock.timers.reset();
+            for (const key of Object.keys(process.env)) {
+                if (!(key in originalEnv)) delete process.env[key];
+            }
+            Object.assign(process.env, originalEnv);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('failRequest', () => {
     it('does not let a late failure overwrite a succeeded result', async () => {

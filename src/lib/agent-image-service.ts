@@ -1478,33 +1478,74 @@ export async function deleteAgentExecutionFiles(execution: AgentRequestExecution
  * 元数据会被静默拒绝，磁盘上就留下没有任何记录引用的图。已经入库的产物不能删——
  * 回收可能已经把带产物的记录恢复成 succeeded，响应里还引用着这些文件。
  */
+/**
+ * 读已入库的产物路径集合：先按请求查；这个查询失败时退回全局文件清单
+ * （文件名带随机批次号，跨请求重名概率极低，全局清单是保守的超集）。
+ * 两条路都失败时返回 null，调用方必须放弃删除。
+ */
+async function readRecordedArtifactPaths(store: AgentStateStore, requestId: string): Promise<Set<string> | null> {
+    try {
+        const rows = await store.listArtifactsForRequest(requestId);
+        return new Set(rows.map((artifact) => artifact.filepath));
+    } catch (error) {
+        appLogger.warn('按请求查询 Agent 产物失败，改用全局产物文件清单。', error);
+    }
+    try {
+        return new Set(await store.listArtifactFilepaths());
+    } catch (error) {
+        appLogger.error('查询全局 Agent 产物文件清单失败。', error);
+        return null;
+    }
+}
+
+// 两条查询都失败时稍后再试：默认 WebUI 自动清理关闭，不重试这些无元数据
+// 的文件就永久留在磁盘上了。
+const UNCOMMITTED_ARTIFACT_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+
+function scheduleUncommittedArtifactCleanupRetry(
+    store: AgentStateStore,
+    execution: AgentRequestExecutionResult,
+    attempt: number
+): void {
+    const delay = UNCOMMITTED_ARTIFACT_CLEANUP_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return;
+    const timer = setTimeout(() => {
+        void deleteUncommittedAgentExecutionFiles(store, execution, attempt + 1).catch((error) => {
+            appLogger.error('重试清理未入库的 Agent 产物文件失败。', error);
+        });
+    }, delay);
+    (timer as { unref?: () => void }).unref?.();
+}
+
 export async function deleteUncommittedAgentExecutionFiles(
     store: AgentStateStore,
-    execution: AgentRequestExecutionResult
+    execution: AgentRequestExecutionResult,
+    attempt = 0
 ): Promise<void> {
     if (execution.artifacts.length === 0) return;
-    let recorded: AgentArtifactRecord[];
-    try {
-        recorded = await store.listArtifactsForRequest(execution.response.request_id);
-    } catch (error) {
-        appLogger.error('查询已入库的 Agent 产物失败，跳过清理未提交文件。', error);
+    const recordedPaths = await readRecordedArtifactPaths(store, execution.response.request_id);
+    if (recordedPaths === null) {
+        // 两次查询都失败：宁可留文件，也不能删掉可能被恢复结果引用的产物。
+        appLogger.error('查询已入库的 Agent 产物失败，跳过清理未提交文件。', {
+            requestId: execution.response.request_id,
+            artifactCount: execution.artifacts.length
+        });
+        scheduleUncommittedArtifactCleanupRetry(store, execution, attempt);
         return;
     }
     // 按路径比对而不是按 id：若另一执行写了同内容文件（同路径），也不能把它引用的删掉。
-    const recordedPaths = new Set(recorded.map((artifact) => artifact.filepath));
     const uncommitted = execution.artifacts.filter((artifact) => !recordedPaths.has(artifact.filepath));
     if (uncommitted.length === 0) return;
     // 删之前再查一次：上一次查询到删除之间，接管方可能刚好把产物写进库，
     // 那时按旧快照删就会把接管方正在用的文件删掉。
     // 文件名里带随机批次号（时间戳-批次号-序号），跨执行撞同一路径的概率极低，
     // 这里再查一次只是把窗口收得更窄。
-    let freshPaths: Set<string>;
-    try {
-        freshPaths = new Set(
-            (await store.listArtifactsForRequest(execution.response.request_id)).map((a) => a.filepath)
-        );
-    } catch (error) {
-        appLogger.error('复查已入库的 Agent 产物失败，跳过清理未提交文件。', error);
+    const freshPaths = await readRecordedArtifactPaths(store, execution.response.request_id);
+    if (freshPaths === null) {
+        appLogger.error('复查已入库的 Agent 产物失败，跳过清理未提交文件。', {
+            requestId: execution.response.request_id
+        });
+        scheduleUncommittedArtifactCleanupRetry(store, execution, attempt);
         return;
     }
     const toDelete = uncommitted.filter((artifact) => !freshPaths.has(artifact.filepath));

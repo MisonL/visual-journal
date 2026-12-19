@@ -44,6 +44,9 @@ export type HistoryTombstones = {
 export const HISTORY_TOMBSTONE_STORAGE_KEY = 'openaiImageHistoryTombstones';
 const HISTORY_TOMBSTONE_KEY_PREFIX = `${HISTORY_TOMBSTONE_STORAGE_KEY}.`;
 const HISTORY_TOMBSTONE_MAX_IDS = 500;
+// 旧版兼容镜像的字节预算：按 id 条数裁会让多标签页并集里的旧删除记录先被丢掉，
+// 所以这里按序列化大小裁，留足远高于单标签页上限的空间。
+const HISTORY_TOMBSTONE_MIRROR_MAX_BYTES = 256 * 1024;
 // 墓碑只需要覆盖「旧的标签页内存快照」还可能回写的窗口；超过这个年龄的删除
 // 记录不再合并，也顺手把对应的 tab key 清掉，避免 localStorage 越积越多。
 const HISTORY_TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -177,14 +180,28 @@ function writeOwnTombstones(tombstones: HistoryTombstones, storage: Pick<Storage
         // 始终在按标签页的 key 里，镜像丢更新不影响新版标签页的合并结果。
         const cutoff = Date.now() - HISTORY_TOMBSTONE_MAX_AGE_MS;
         const legacy = parseTombstoneJson(storage.getItem(HISTORY_TOMBSTONE_STORAGE_KEY));
-        const mirrored = mergeTombstones(legacy, next);
-        // 镜像同样要限量：固定 key 存的是所有标签页的并集，不裁剪会一直涨到
-        // localStorage 配额，写不进去时墓碑会被静默吞掉。
+        // 镜像基于未按 500 条裁剪的本次墓碑（仍按保留期过滤）：否则单标签页删
+        // 超过 500 条时，旧版标签页在固定 key 里只能看到最新的 500 条。
+        const fullNext: HistoryTombstones = {
+            ids: Object.fromEntries(entries),
+            ...(tombstones.clearedAt !== undefined ? { clearedAt: tombstones.clearedAt } : {})
+        };
+        const mirrored = mergeTombstones(legacy, fullNext);
+        // 镜像要限量：固定 key 存的是所有标签页的并集，不裁剪会一直涨到
+        // localStorage 配额，写不进去时墓碑会被静默吞掉。但也不能按本标签页
+        // 自己的 500 条上限裁：那样多标签页并集里较旧的删除记录会被丢掉，
+        // 旧版标签页下一次保存就会把已删条目写回来。这里按字节预算裁，
+        // 保留最新的删除记录，预算远大于单个标签页的上限。
         const mirroredEntries = Object.entries(mirrored.ids)
             .filter(([, at]) => at >= cutoff)
-            .sort((left, right) => right[1] - left[1])
-            .slice(0, HISTORY_TOMBSTONE_MAX_IDS);
-        const mirroredIds = Object.fromEntries(mirroredEntries);
+            .sort((left, right) => right[1] - left[1]);
+        const mirroredIds: Record<string, number> = {};
+        let mirroredBytes = 0;
+        for (const [id, at] of mirroredEntries) {
+            mirroredBytes += id.length + 24;
+            if (mirroredBytes > HISTORY_TOMBSTONE_MIRROR_MAX_BYTES) break;
+            mirroredIds[id] = at;
+        }
         storage.setItem(
             HISTORY_TOMBSTONE_STORAGE_KEY,
             JSON.stringify({

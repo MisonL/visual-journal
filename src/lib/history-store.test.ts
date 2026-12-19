@@ -135,6 +135,8 @@ describe('history store cross-tab tombstones', () => {
         };
 
         // 另一个标签页已经在固定 key 里留了 500 条；本标签页再写 600 条。
+        // 按字节预算裁而不是按 500 条裁：并集里较旧的删除记录不能先被丢掉，
+        // 否则旧版标签页下一次保存会把已删历史写回来。
         const otherIds = Object.fromEntries(
             Array.from({ length: 500 }, (_, index) => [`other-${index}`, Date.now() - 1000])
         );
@@ -145,7 +147,16 @@ describe('history store cross-tab tombstones', () => {
         const mirrored = JSON.parse(data.get(HISTORY_TOMBSTONE_STORAGE_KEY) as string) as {
             ids: Record<string, number>;
         };
-        assert.ok(Object.keys(mirrored.ids).length <= 500);
+        assert.equal(Object.keys(mirrored.ids).length, 1100);
+
+        // 超过字节预算后会裁剪：保留最新的一半左右，总量有上限。
+        const hugeIds = Array.from({ length: 20000 }, (_, index) => `huge-deleted-${String(index).padStart(6, '0')}`);
+        recordHistoryDeletedIds(hugeIds, Date.now(), storage);
+        const trimmed = JSON.parse(data.get(HISTORY_TOMBSTONE_STORAGE_KEY) as string) as {
+            ids: Record<string, number>;
+        };
+        assert.ok(Object.keys(trimmed.ids).length < 20000);
+        assert.ok(data.get(HISTORY_TOMBSTONE_STORAGE_KEY)!.length <= 300 * 1024);
     });
 
     it('does not prune a foreign tombstone key that was rewritten while inspecting', () => {
@@ -422,6 +433,33 @@ describe('history store', () => {
             merged.map((entry) => entry.id),
             ['kept', 'added-elsewhere']
         );
+    });
+
+    it('reads tombstones at merge time instead of a pre-read snapshot', async () => {
+        // page 侧不能先读墓碑再进事务：读到进事务之间别的标签页记下的删除会被旧快照盖回去。
+        const rows: HistoryMetadata[] = [createEntry('shared', 1000), createEntry('from-b', 2500)];
+        let rowsSnapshot: HistoryMetadata[] = [];
+        const table = {
+            toArray: async () => {
+                rowsSnapshot = rows.map((row) => ({ ...row }));
+                return rowsSnapshot;
+            },
+            clear: async () => {},
+            bulkPut: async () => {}
+        };
+        const backend = createDexieHistoryBackend(table, async (body) => body());
+        assert.ok(backend.mergeWithKnown);
+
+        const merged = await backend.mergeWithKnown(
+            [createEntry('shared', 1000), createEntry('from-a', 3000)],
+            new Set(['shared'])
+        );
+
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['from-a', 'from-b', 'shared']
+        );
+        assert.equal(rowsSnapshot.length, 2);
     });
 
     it('runs the merge inside one transaction and returns the persisted rows', async () => {

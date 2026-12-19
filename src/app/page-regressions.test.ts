@@ -610,9 +610,29 @@ describe('page state regressions', () => {
         assert.match(source, /const current = localStorage\.getItem\(key\);\s*if \(current !== raw\) \{/);
         // 历史写盘失败过就不能回收：那些条目还在内存里，用户看得见。
         assert.match(source, /\(\) => !historyPersistFailedRef\.current/);
-        // 延迟重试失败/别的标签页在生成时要再排一次，不能只试一次就放弃。
-        assert.match(source, /if \(isOtherTabGenerating\(\)\) \{\s*scheduleDeferredOrphanPrune\(/);
+        // 延迟重试失败/别的标签页在生成/回收门关闭时都要再排一次，不能只试一次就放弃。
+        assert.match(source, /if \(isOtherTabGenerating\(\)\) \{\s*retry\(\);/);
+        assert.match(source, /if \(!canPrune\(\)\) \{\s*retry\(\);/);
         assert.match(source, /const ORPHAN_PRUNE_MAX_RETRIES = 10;/);
+        // 别的标签页有未落盘历史时整轮跳过回收，并登记/撤销自己的未落盘标记。
+        assert.match(source, /const otherTabPending = hasOtherTabUnpersistedHistory\(\);/);
+        assert.match(source, /const UNSAVED_HISTORY_KEY = 'openaiImageUnsavedHistory\.';/);
+        // 标记的时序：写盘前挂上、成功后撤掉，失败时保持挂起。
+        const saveEffect = source.slice(
+            source.indexOf('const { merged } = await saveMergedHistory('),
+            source.indexOf("console.error('保存历史记录到 IndexedDB 失败：', e);")
+        );
+        assert.match(saveEffect, /markHistoryUnpersisted\(false\);/);
+        const markBeforeSave = source.slice(
+            source.indexOf('markHistoryUnpersisted(true);'),
+            source.indexOf('const { merged } = await saveMergedHistory(')
+        );
+        assert.ok(markBeforeSave.length < 400, '未落盘标记要在写盘之前挂上');
+        const failBranch = source.slice(source.indexOf("console.error('保存历史记录到 IndexedDB 失败：', e);"));
+        assert.match(failBranch, /markHistoryUnpersisted\(true\);/);
+        // 墓碑必须让后端在事务内现读，不能先在事务外读一份旧快照传进去。
+        assert.doesNotMatch(source, /mergeWithKnown\(entries, knownIds, readHistoryTombstones\(\)\)/);
+        assert.match(source, /const merged = await backend\.mergeWithKnown\(entries, knownIds\);/);
         // 卸载后不再创建 objectURL：清理回调已经跑完，这条 URL 不会有人撤销。
         const materializeBody = source.slice(
             source.indexOf('const materializeImages = React.useCallback('),
