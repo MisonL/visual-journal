@@ -1494,8 +1494,23 @@ export async function deleteUncommittedAgentExecutionFiles(
     const recordedPaths = new Set(recorded.map((artifact) => artifact.filepath));
     const uncommitted = execution.artifacts.filter((artifact) => !recordedPaths.has(artifact.filepath));
     if (uncommitted.length === 0) return;
+    // 删之前再查一次：上一次查询到删除之间，接管方可能刚好把产物写进库，
+    // 那时按旧快照删就会把接管方正在用的文件删掉。
+    // 文件名里带随机批次号（时间戳-批次号-序号），跨执行撞同一路径的概率极低，
+    // 这里再查一次只是把窗口收得更窄。
+    let freshPaths: Set<string>;
+    try {
+        freshPaths = new Set(
+            (await store.listArtifactsForRequest(execution.response.request_id)).map((a) => a.filepath)
+        );
+    } catch (error) {
+        appLogger.error('复查已入库的 Agent 产物失败，跳过清理未提交文件。', error);
+        return;
+    }
+    const toDelete = uncommitted.filter((artifact) => !freshPaths.has(artifact.filepath));
+    if (toDelete.length === 0) return;
     const results = await Promise.allSettled(
-        uncommitted.map((artifact) => deleteArtifactFileIfAllowed(artifact.filepath))
+        toDelete.map((artifact) => deleteArtifactFileIfAllowed(artifact.filepath))
     );
     const failed = results.find((result) => result.status === 'rejected');
     if (failed?.status === 'rejected') {

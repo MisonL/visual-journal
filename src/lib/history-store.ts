@@ -178,7 +178,13 @@ function writeOwnTombstones(tombstones: HistoryTombstones, storage: Pick<Storage
         const cutoff = Date.now() - HISTORY_TOMBSTONE_MAX_AGE_MS;
         const legacy = parseTombstoneJson(storage.getItem(HISTORY_TOMBSTONE_STORAGE_KEY));
         const mirrored = mergeTombstones(legacy, next);
-        const mirroredIds = Object.fromEntries(Object.entries(mirrored.ids).filter(([, at]) => at >= cutoff));
+        // 镜像同样要限量：固定 key 存的是所有标签页的并集，不裁剪会一直涨到
+        // localStorage 配额，写不进去时墓碑会被静默吞掉。
+        const mirroredEntries = Object.entries(mirrored.ids)
+            .filter(([, at]) => at >= cutoff)
+            .sort((left, right) => right[1] - left[1])
+            .slice(0, HISTORY_TOMBSTONE_MAX_IDS);
+        const mirroredIds = Object.fromEntries(mirroredEntries);
         storage.setItem(
             HISTORY_TOMBSTONE_STORAGE_KEY,
             JSON.stringify({

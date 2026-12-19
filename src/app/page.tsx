@@ -344,7 +344,8 @@ async function readStoredHistory(): Promise<HistoryMetadata[]> {
 async function pruneOrphanedIndexedDbImages(
     history: Array<{ images?: Array<{ filename?: unknown }> }>,
     blobUrlCache: Map<string, string>,
-    thumbnailUrlCache: Map<string, string> = new Map()
+    thumbnailUrlCache: Map<string, string> = new Map(),
+    canPrune: () => boolean = () => true
 ): Promise<boolean> {
     const referenced = new Set<string>();
     for (const entry of history) {
@@ -361,8 +362,12 @@ async function pruneOrphanedIndexedDbImages(
         // 否则就会删掉那次读取之后刚写入、还没进历史的付费图。
         // 这时不能删，但要排一次延迟重试：否则每次生成都会刷新标记，
         // 孤儿图片永远等不到回收，配额只涨不降。
+        if (!canPrune()) {
+            // 历史没落盘：内存里的条目引用的图不该按「落盘历史」判定成孤儿。
+            return false;
+        }
         if (hasRecentImageWrite()) {
-            scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache);
+            scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune);
             return false;
         }
         await db.images.bulkDelete(orphans);
@@ -384,19 +389,37 @@ async function pruneOrphanedIndexedDbImages(
 }
 
 let orphanPruneRetryTimer: number | null = null;
+const ORPHAN_PRUNE_MAX_RETRIES = 10;
 
-function scheduleDeferredOrphanPrune(blobUrlCache: Map<string, string>, thumbnailUrlCache: Map<string, string>): void {
+function scheduleDeferredOrphanPrune(
+    blobUrlCache: Map<string, string>,
+    thumbnailUrlCache: Map<string, string>,
+    canPrune: () => boolean = () => true,
+    attempt = 1
+): void {
     if (typeof window === 'undefined' || orphanPruneRetryTimer !== null) return;
     orphanPruneRetryTimer = window.setTimeout(() => {
         orphanPruneRetryTimer = null;
         void (async () => {
             try {
-                if (isOtherTabGenerating()) return;
+                if (!canPrune()) return;
+                // 别的标签页还在生成时同样要再排一次：只试一次的话，孤儿图片
+                // 会一直占着 IndexedDB 配额，直到下一次无关的历史写入。
+                if (isOtherTabGenerating()) {
+                    scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt);
+                    return;
+                }
                 // 重试时按落盘的历史重算引用：这段时间里别的标签页可能又存了新条目。
                 const latest = await readStoredHistory();
-                await pruneOrphanedIndexedDbImages(latest, blobUrlCache, thumbnailUrlCache);
+                const pruned = await pruneOrphanedIndexedDbImages(latest, blobUrlCache, thumbnailUrlCache, canPrune);
+                if (!pruned && attempt < ORPHAN_PRUNE_MAX_RETRIES) {
+                    scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
+                }
             } catch (error) {
                 console.error('延迟清理 IndexedDB 孤儿图片失败：', error);
+                if (attempt < ORPHAN_PRUNE_MAX_RETRIES) {
+                    scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
+                }
             }
         })();
     }, IMAGE_WRITE_ACTIVITY_WINDOW_MS + 1000);
@@ -469,16 +492,24 @@ function hasRecentImageWrite(now = Date.now()): boolean {
             if (key && key.startsWith(IMAGE_WRITE_ACTIVITY_KEY)) keys.push(key);
         }
         let recent = false;
-        const expired: string[] = [];
         for (const key of keys) {
-            const writtenAt = Number(localStorage.getItem(key));
+            const raw = localStorage.getItem(key);
+            const writtenAt = Number(raw);
             if (Number.isFinite(writtenAt) && writtenAt > cutoff) {
                 recent = true;
-            } else {
-                expired.push(key);
+                continue;
             }
+            // 删除前复查原值：读取与删除之间，别的标签页可能刚好刷新了同一个
+            // key（值变了说明它又写过图）。这时删掉就抹掉了它的「刚写过图」信号，
+            // 随后的回收会把那张还没进历史的付费图当成孤儿删掉。
+            const current = localStorage.getItem(key);
+            if (current !== raw) {
+                const currentAt = Number(current);
+                if (Number.isFinite(currentAt) && currentAt > cutoff) recent = true;
+                continue;
+            }
+            localStorage.removeItem(key);
         }
-        for (const key of expired) localStorage.removeItem(key);
         return recent;
     } catch {
         // 读不动 localStorage 时按「可能有刚写的图」处理：宁可少删。
@@ -2207,7 +2238,14 @@ export default function HomePage() {
                 // 写成功了才回收：写失败说明这次的记录没落盘，
                 // 依据它去删图片会连用户还没看到的作品一起删掉。
                 if (!cancelled && effectiveStorageModeClient === 'indexeddb' && !isLoading && !isOtherTabGenerating()) {
-                    void pruneOrphanedIndexedDbImages(merged, blobUrlCacheRef.current, thumbnailUrlCacheRef.current);
+                    // 历史写盘失败过就不能按落盘历史回收：那些条目还在内存里，
+                    // 用户看得见，按「落盘没有引用」删图等于当场丢作品。
+                    void pruneOrphanedIndexedDbImages(
+                        merged,
+                        blobUrlCacheRef.current,
+                        thumbnailUrlCacheRef.current,
+                        () => !historyPersistFailedRef.current
+                    );
                 }
             } catch (e) {
                 // 写失败等于这次生成不会被记住：刷新后条目消失，图片随后按孤儿清掉。
@@ -4249,7 +4287,8 @@ export default function HomePage() {
                         void pruneOrphanedIndexedDbImages(
                             remaining,
                             blobUrlCacheRef.current,
-                            thumbnailUrlCacheRef.current
+                            thumbnailUrlCacheRef.current,
+                            () => !historyPersistFailedRef.current
                         );
                     }
                 }

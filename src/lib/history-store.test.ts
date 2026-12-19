@@ -116,6 +116,38 @@ describe('history store cross-tab tombstones', () => {
         );
     });
 
+    it('caps the legacy mirror so the shared key cannot grow without bound', () => {
+        // 固定 key 存的是所有标签页删除记录的并集：不限量的话多个标签页各写满
+        // 500 条就会一直涨到 localStorage 配额，写不进去时墓碑被静默吞掉。
+        const data = new Map<string, string>();
+        const storage = {
+            getItem: (name: string) => data.get(name) ?? null,
+            setItem: (name: string, value: string) => {
+                data.set(name, value);
+            },
+            removeItem: (name: string) => {
+                data.delete(name);
+            },
+            key: (index: number) => [...data.keys()][index] ?? null,
+            get length() {
+                return data.size;
+            }
+        };
+
+        // 另一个标签页已经在固定 key 里留了 500 条；本标签页再写 600 条。
+        const otherIds = Object.fromEntries(
+            Array.from({ length: 500 }, (_, index) => [`other-${index}`, Date.now() - 1000])
+        );
+        storage.setItem(HISTORY_TOMBSTONE_STORAGE_KEY, JSON.stringify({ ids: otherIds }));
+        const ids = Array.from({ length: 600 }, (_, index) => `deleted-${index}`);
+        recordHistoryDeletedIds(ids, Date.now(), storage);
+
+        const mirrored = JSON.parse(data.get(HISTORY_TOMBSTONE_STORAGE_KEY) as string) as {
+            ids: Record<string, number>;
+        };
+        assert.ok(Object.keys(mirrored.ids).length <= 500);
+    });
+
     it('does not prune a foreign tombstone key that was rewritten while inspecting', () => {
         // 长期开着的标签页，它的墓碑 key 年龄已超保留期：A 读过判定过期、
         // 正要删除时，B 又往同一个 key 写了新墓碑。删除前必须复查原始值。

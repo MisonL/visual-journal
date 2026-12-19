@@ -576,7 +576,7 @@ describe('page state regressions', () => {
         // 别的标签页刚写的条目当孤儿删掉。
         assert.match(
             source,
-            /void pruneOrphanedIndexedDbImages\(\s*merged,\s*blobUrlCacheRef\.current,\s*thumbnailUrlCacheRef\.current\s*\);/
+            /void pruneOrphanedIndexedDbImages\(\s*merged,\s*blobUrlCacheRef\.current,\s*thumbnailUrlCacheRef\.current,[\s\S]{0,120}?\);/
         );
         // 生成过程中不能清理：刚写入的图还没进历史。
         assert.match(source, /\}, \[history, isLoading,/);
@@ -604,8 +604,15 @@ describe('page state regressions', () => {
         assert.match(source, /function scheduleDeferredOrphanPrune\(/);
         assert.match(
             source,
-            /const latest = await readStoredHistory\(\);\s*await pruneOrphanedIndexedDbImages\(latest,/
+            /const latest = await readStoredHistory\(\);\s*const pruned = await pruneOrphanedIndexedDbImages\(latest,/
         );
+        // 标记 key 过期清理：删除前要复查原值，否则会抹掉别的标签页刚刷新的信号。
+        assert.match(source, /const current = localStorage\.getItem\(key\);\s*if \(current !== raw\) \{/);
+        // 历史写盘失败过就不能回收：那些条目还在内存里，用户看得见。
+        assert.match(source, /\(\) => !historyPersistFailedRef\.current/);
+        // 延迟重试失败/别的标签页在生成时要再排一次，不能只试一次就放弃。
+        assert.match(source, /if \(isOtherTabGenerating\(\)\) \{\s*scheduleDeferredOrphanPrune\(/);
+        assert.match(source, /const ORPHAN_PRUNE_MAX_RETRIES = 10;/);
         // 卸载后不再创建 objectURL：清理回调已经跑完，这条 URL 不会有人撤销。
         const materializeBody = source.slice(
             source.indexOf('const materializeImages = React.useCallback('),
@@ -714,7 +721,7 @@ describe('page state regressions', () => {
         assert.doesNotMatch(source, /await db\.thumbnails\.clear\(\)/);
         assert.match(
             source,
-            /pruneOrphanedIndexedDbImages\(\s*remaining,\s*blobUrlCacheRef\.current,\s*thumbnailUrlCacheRef\.current\s*\)/
+            /pruneOrphanedIndexedDbImages\(\s*remaining,\s*blobUrlCacheRef\.current,\s*thumbnailUrlCacheRef\.current,[\s\S]{0,120}?\)/
         );
         assert.match(source, /db\.thumbnails[\s\S]{0,80}anyOf\(filenamesToDelete\)[\s\S]{0,40}delete\(\)/);
         // 生成缩略图要解码原图，必须限并发，否则长历史会同时解码一大批。

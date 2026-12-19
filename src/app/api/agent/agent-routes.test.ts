@@ -3826,6 +3826,83 @@ describe('Agent route integration', () => {
         }
     });
 
+    it('keeps artifact files when the recorded-artifact lookup fails during fenced cleanup', async () => {
+        const { generateImage } = await loadAgentRoutes();
+        const { setAgentStateStoreFactoryForTests } = await import('@/lib/agent-state-runtime');
+        const requestId = 'generate-completion-fenced-lookup-failed';
+        let savedFilepath = '';
+        const upstream = await startImageUpstream(() => ({ data: [{ b64_json: PNG_BASE64 }] }));
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        setAgentStateStoreFactoryForTests(() => ({
+            async init() {},
+            async recoverExpiredRequests() {
+                return 0;
+            },
+            async purgeExpiredRequests() {
+                return 0;
+            },
+            async beginRequest() {
+                return {
+                    type: 'acquired',
+                    record: {
+                        requestId,
+                        idempotencyKey: 'generate-completion-fenced-lookup-failed',
+                        requestHash: 'hash',
+                        mode: 'generate',
+                        status: 'running',
+                        requestJson: { fields: { prompt: 'lookup failed' } },
+                        createdAt: '2026-05-12T00:00:00.000Z',
+                        updatedAt: '2026-05-12T00:00:00.000Z',
+                        expiresAt: '2026-05-13T00:00:00.000Z'
+                    }
+                };
+            },
+            async refreshRequestLease() {
+                return false;
+            },
+            async saveArtifacts(artifacts: AgentArtifactRecord[]) {
+                savedFilepath = artifacts[0]?.filepath || '';
+            },
+            async completeRequest() {
+                return false;
+            },
+            async failRequest() {},
+            async releaseRequest() {},
+            async getRequest() {
+                return undefined;
+            },
+            async getRequestByIdempotencyKey() {
+                return undefined;
+            },
+            async getArtifact() {
+                return undefined;
+            },
+            async listArtifactsForRequest() {
+                // 查询失败时不能当成「没有记录」去删文件：那可能删掉恢复结果引用的产物。
+                throw new Error('artifact lookup failed');
+            },
+            async listArtifactFilepaths() {
+                return savedFilepath ? [savedFilepath] : [];
+            },
+            async deleteArtifact() {
+                return false;
+            }
+        }));
+
+        try {
+            const response = await generateImage(
+                agentJobJsonRequest('generate-completion-fenced-lookup-failed', { prompt: 'lookup failed' })
+            );
+
+            assert.equal(response.status, 409);
+            assert.ok(savedFilepath, '产物文件要先真的落盘');
+            assert.deepEqual(await listGeneratedImageFiles(), [path.basename(savedFilepath)]);
+        } finally {
+            await upstream.close();
+        }
+    });
+
     it('rejects an oversized edit body before parsing the multipart form', async () => {
         const { editImage } = await loadAgentRoutes();
         process.env.AGENT_API_TOKEN = 'size-token-0123456789';
