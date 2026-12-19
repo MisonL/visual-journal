@@ -333,7 +333,12 @@ describe('persistOpenAiImages', () => {
             await utimes(filepath, identity.mtimeMs / 1000, identity.mtimeMs / 1000);
             const replacementIdentity = await readFileIdentityForTest(filepath);
             assert.equal(replacementIdentity.size, identity.size);
-            assert.equal(replacementIdentity.mtimeMs, identity.mtimeMs);
+            // 修改时间只保证亚毫秒级一致：不同平台的时间戳精度不同，
+            // 这里不拿它当区分依据，内容摘要才是。
+            assert.ok(
+                Math.abs(replacementIdentity.mtimeMs - identity.mtimeMs) < 1,
+                `修改时间应当一致：${replacementIdentity.mtimeMs} vs ${identity.mtimeMs}`
+            );
             assert.notEqual(replacementIdentity.sha256, identity.sha256);
             const outcome = await deleteFileIfIdentityMatches(filepath, identity);
             assert.equal(outcome, 'changed');
