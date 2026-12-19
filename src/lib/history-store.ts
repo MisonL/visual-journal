@@ -332,10 +332,9 @@ export function mergeRemoteHistorySnapshot(
 }
 
 /**
- * 同一条目在两边的图片列表不一致时，取图片更少的那份：本地少的那几张是用户
- * 已经删掉的（删图后本地条目少一张，库里还没同步），用库里的旧列表会把删掉的
- * 图又显示回来。图片更多的那份不一定是新增：库里可能有别的标签页刚加的，
- * 但条目图片本身不在生成后追加，所以少的那份就是删除意图。
+ * 同一条目的图片列表按「两边都还有」取交集：一边少的那些是那个标签页删掉的
+ * （条目图片只在生成后被删除，不会再追加），两边各删各的时，删掉的图两边都要
+ * 消失。用任意一边的列表都会把对方删掉的图又显示出来，而那个文件已经不在了。
  */
 function preferRemovedImages(
     localEntry: HistoryMetadata,
@@ -343,10 +342,22 @@ function preferRemovedImages(
 ): HistoryMetadata['images'] | undefined {
     const localImages = localEntry.images ?? [];
     const storedImages = storedEntry.images ?? [];
-    if (localImages.length === storedImages.length) return undefined;
+    // 一边没有图片时不猜：本地可能只是还没拿到图片信息，这时以库为准。
+    if (localImages.length === 0 || storedImages.length === 0) return undefined;
     const storedFilenames = new Set(storedImages.map((image) => image.filename));
-    const localIsSubset = localImages.every((image) => storedFilenames.has(image.filename));
-    return localIsSubset && localImages.length < storedImages.length ? localImages : undefined;
+    const localFilenames = new Set(localImages.map((image) => image.filename));
+    if (localImages.every((image) => storedFilenames.has(image.filename))) {
+        // 本地的图片库里都有：本地删过的那几张还没同步，以本地为准。
+        return localImages;
+    }
+    const kept = localImages.filter((image) => storedFilenames.has(image.filename));
+    if (kept.length === 0) return undefined;
+    if (storedImages.every((image) => localFilenames.has(image.filename))) {
+        // 库里的图片本地都有：别的标签页删过的那几张，以库为准。
+        return undefined;
+    }
+    // 两边各删各的：两边都还剩着的那些才是真正还在的。
+    return kept;
 }
 
 /** 条目反馈的更新时间；没有反馈时按 0 处理。 */

@@ -556,6 +556,18 @@ describe('history store', () => {
         assert.deepEqual(merged[0].images, [{ filename: 'kept.png' }]);
     });
 
+    it('keeps only the images both sides still have when two tabs delete different ones', () => {
+        // 两个标签页各删了一张：库里还留着对方删掉的那张，本地留着本地删掉的
+        // 那张。取任意一边都会把已经删掉的文件又显示出来。
+        const localEntry = createEntry('same', 1000);
+        localEntry.images = [{ filename: 'b.png' }, { filename: 'c.png' }];
+        const storedEntry = createEntry('same', 1000);
+        storedEntry.images = [{ filename: 'a.png' }, { filename: 'c.png' }];
+        const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
+        assert.equal(merged.length, 1);
+        assert.deepEqual(merged[0].images, [{ filename: 'c.png' }]);
+    });
+
     it('takes the stored feedback when it is newer', () => {
         const localEntry = createEntry('same', 1000);
         localEntry.resultFeedback = { value: 'usable', updatedAt: 1000 };

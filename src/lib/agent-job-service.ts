@@ -281,7 +281,12 @@ async function cleanupFailedAgentJob(
     ownerId?: string
 ): Promise<void> {
     // 用「未入库产物」清理：只删没有入库记录引用的文件，删文件失败时自动排重试。
-    await deleteUncommittedAgentExecutionFiles(store, execution);
+    // 清理出错不能挡住后面的失败状态写入。
+    try {
+        await deleteUncommittedAgentExecutionFiles(store, execution);
+    } catch (cleanupError) {
+        appLogger.error('Agent job 产物元数据保存失败后清理文件失败。', cleanupError);
+    }
     // 必须带 ownerId：租约可能已被新执行接管，无条件 failRequest 会把别人的 running 改成 failed。
     await failAgentJob(store, requestId, createArtifactPersistenceError(), ownerId);
 }

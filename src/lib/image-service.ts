@@ -223,6 +223,60 @@ function readAcceptedImageTaskRetryDelayMs(value: unknown, fallbackMs: number): 
     return Math.min(retryAfterSeconds, MAX_ACCEPTED_IMAGE_TASK_RETRY_AFTER_SECONDS) * 1000;
 }
 
+// 批量落盘中途失败后的清理重试：一次 EACCES 或临时 I/O 失败会让没有元数据
+// 引用的文件永久留在磁盘上（默认 WebUI 自动清理关闭，没有别的清理路径）。
+const ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+const pendingOrphanFileCleanup = new Set<string>();
+
+/** 批量落图失败后清理这一批已经写盘的文件；删不掉的会排重试。 */
+export async function cleanupFailedBatchFiles(filepaths: string[]): Promise<void> {
+    await Promise.all(filepaths.map((filepath) => deleteOrphanFile(filepath)));
+    if (pendingOrphanFileCleanup.size > 0) {
+        scheduleOrphanFileCleanupRetry();
+    }
+}
+
+async function deleteOrphanFile(filepath: string): Promise<boolean> {
+    try {
+        await deleteFileIfExists(filepath);
+        pendingOrphanFileCleanup.delete(filepath);
+        return true;
+    } catch (cleanupError) {
+        console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
+        pendingOrphanFileCleanup.add(filepath);
+        return false;
+    }
+}
+
+function scheduleOrphanFileCleanupRetry(attempt = 0): void {
+    if (pendingOrphanFileCleanup.size === 0) return;
+    const delay = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) {
+        console.error('批量落盘失败后的产物文件清理重试已用尽。', {
+            files: [...pendingOrphanFileCleanup]
+        });
+        return;
+    }
+    const timer = setTimeout(() => {
+        void (async () => {
+            for (const filepath of [...pendingOrphanFileCleanup]) {
+                await deleteOrphanFile(filepath);
+            }
+            scheduleOrphanFileCleanupRetry(attempt + 1);
+        })();
+    }, delay);
+    (timer as { unref?: () => void }).unref?.();
+}
+
+async function fileExists(filepath: string): Promise<boolean> {
+    try {
+        await fs.access(filepath);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export async function persistOpenAiImages(options: {
     result: OpenAI.Images.ImagesResponse;
     outputFormat: ValidOutputFormat;
@@ -289,8 +343,11 @@ export async function persistOpenAiImages(options: {
             const filename = createImageFilename(batchId, index, detectedFormat.outputFormat);
             const filepath = path.join(outputDir, filename);
             if (options.storageMode === 'fs') {
+                // 记录写之前是否已存在：万一文件名撞上更早那批的文件，
+                // 失败清理不能把更早那批的文件删掉（历史里还引用着它）。
+                const existedBefore = await fileExists(filepath);
                 await writeFileAtomic(filepath, buffer);
-                writtenFilepaths.push(filepath);
+                if (!existedBefore) writtenFilepaths.push(filepath);
             }
             const dimensions = readImageDimensions(buffer);
             // 调用方不要内联数据时完全不编码：Agent 的 path 模式只用 responseJson，
@@ -318,15 +375,7 @@ export async function persistOpenAiImages(options: {
     } catch (error) {
         // 这一批中途失败：已经写盘的前几张没有任何元数据引用（结果没返回，
         // 产物记录也没写），留着就是磁盘上的孤儿文件。删掉再把原始错误抛出去。
-        await Promise.all(
-            writtenFilepaths.map(async (filepath) => {
-                try {
-                    await deleteFileIfExists(filepath);
-                } catch (cleanupError) {
-                    console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
-                }
-            })
-        );
+        await cleanupFailedBatchFiles(writtenFilepaths);
         throw error;
     }
 

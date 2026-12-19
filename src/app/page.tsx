@@ -383,6 +383,9 @@ async function pruneOrphanedIndexedDbImages(
         // 孤儿图片永远等不到回收，配额只涨不降。
         if (!canPrune()) {
             // 历史没落盘：内存里的条目引用的图不该按「落盘历史」判定成孤儿。
+            // 这里要排延迟重试：读库期间历史写盘可能刚好失败，调用方会丢掉
+            // 返回值，之后没有新的历史写入时这批孤儿就没人回收了。
+            scheduleDeferredOrphanPrune(blobUrlCache, thumbnailUrlCache, canPrune, attempt + 1);
             return false;
         }
         if (hasRecentImageWrite()) {
@@ -1057,9 +1060,11 @@ export default function HomePage() {
     // 记录最后一次落盘/接收到的历史，用来判断这次变化是不是别的标签页写的，
     // 否则两个标签页会互相广播、互相覆盖，来回打成死循环。
     const historySyncRef = React.useRef<{ payload: string; source: 'local' | 'remote' } | null>(null);
-    // 广播同步每次独立读库：旧消息的读库结果可能后到，用序列号只认最新一次，
-    // 否则旧快照会把已经应用的新快照覆盖回去。
+    // 广播同步每次独立读库：旧消息的读库结果可能后到，用序列号只认更新的结果，
+    // 否则旧快照会把已经应用的新快照覆盖回去。已经应用过的序号记在这里，
+    // 最新那次读库失败时，稍早那次读到的快照仍能补上（只是没最新那么新）。
     const historySyncSeqRef = React.useRef(0);
+    const historySyncAppliedSeqRef = React.useRef(0);
     // 本标签页上一轮见过的历史条目 id：合并写回时用来区分「别的标签页新增」
     // 和「本页删除」，否则跨标签页并发保存会互相覆盖作品。
     const historyKnownIdsRef = React.useRef<Set<string>>(new Set());
@@ -2388,8 +2393,8 @@ export default function HomePage() {
                     const knownSnapshot = new Set(historyKnownIdsRef.current);
                     const localBeforeRead = historyRef.current;
                     const nextHistory = await readStoredHistory();
-                    if (seq !== historySyncSeqRef.current) {
-                        // 已经有更新的读库在进行：这次结果是旧的，直接丢掉。
+                    if (seq <= historySyncAppliedSeqRef.current) {
+                        // 已经应用过更新的快照：这次结果是旧的，直接丢掉。
                         return;
                     }
                     const tombstones = readHistoryTombstones();
@@ -2420,6 +2425,7 @@ export default function HomePage() {
                         historyPersistFailedRef.current = false;
                         syncUnpersistedMarker();
                     }
+                    historySyncAppliedSeqRef.current = seq;
                     // knownIds 只记已落盘的 id：本页独有的新条目在下次广播时仍要保留。
                     historyKnownIdsRef.current = new Set(
                         nextHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')

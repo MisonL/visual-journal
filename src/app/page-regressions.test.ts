@@ -683,9 +683,16 @@ describe('page state regressions', () => {
         );
         assert.match(syncHandler, /latestSaveFailed = false;/);
         assert.match(syncHandler, /syncUnpersistedMarker\(\);/);
-        // 广播同步按序列号只认最新一次读库结果：旧消息的结果后到会覆盖新快照。
+        // 广播同步按序列号只认更新的读库结果：旧消息的结果后到不会覆盖新快照；
+        // 最新那次读库失败时，稍早读到的那次仍要能补上。
         assert.match(source, /const seq = \(historySyncSeqRef\.current \+= 1\);/);
-        assert.match(source, /if \(seq !== historySyncSeqRef\.current\) \{/);
+        assert.match(source, /if \(seq <= historySyncAppliedSeqRef\.current\) \{/);
+        assert.match(source, /historySyncAppliedSeqRef\.current = seq;/);
+        // 读库期间历史写盘失败时也要排延迟重试，否则这批孤儿没人回收。
+        assert.match(
+            source,
+            /if \(!canPrune\(\)\) \{[\s\S]{0,300}?scheduleDeferredOrphanPrune\(blobUrlCache, thumbnailUrlCache, canPrune, attempt \+ 1\);/
+        );
         // 缩略图先删再删主图：缩略图删除失败要能重试，不能吞掉。
         assert.match(source, /await db\.thumbnails\.bulkDelete\(orphans\);\s*await db\.images\.bulkDelete\(orphans\);/);
         assert.doesNotMatch(source, /db\.thumbnails\.bulkDelete\(orphans\)\.catch\(\(\) => \{\}\)/);
@@ -725,7 +732,7 @@ describe('page state regressions', () => {
                     /scheduleDeferredOrphanPrune\(blobUrlCache, thumbnailUrlCache, canPrune, attempt \+ 1\);/g
                 ) || []
             ).length,
-            4
+            5
         );
         const scheduler = source.slice(
             source.indexOf('function scheduleDeferredOrphanPrune('),

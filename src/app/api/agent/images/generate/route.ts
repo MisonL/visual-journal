@@ -95,8 +95,12 @@ export async function POST(request: NextRequest) {
             const persistenceError = createArtifactPersistenceError();
             // 用「未入库产物」清理：它只删没有入库记录引用的文件（删文件本身
             // 失败时会自动排重试），直接全删会把已经入库、可能被恢复结果引用的
-            // 文件一起删掉。
-            await deleteUncommittedAgentExecutionFiles(store, execution);
+            // 文件一起删掉。清理出错不能挡住后面的失败状态写入。
+            try {
+                await deleteUncommittedAgentExecutionFiles(store, execution);
+            } catch (cleanupError) {
+                appLogger.error('产物元数据保存失败后清理 Agent 产物文件失败。', cleanupError);
+            }
             await store.failRequest({
                 requestId,
                 error: errorToAgentErrorBody(persistenceError, requestId),
