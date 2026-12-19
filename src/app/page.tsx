@@ -86,7 +86,7 @@ import {
     clearStoredHistory,
     createDexieHistoryBackend,
     loadStoredHistory,
-    mergeHistorySnapshots,
+    mergeRemoteHistorySnapshot,
     migrateLegacyHistory,
     readHistoryTombstones,
     recordHistoryClearedAt,
@@ -2365,17 +2365,17 @@ export default function HomePage() {
             void (async () => {
                 try {
                     const nextHistory = await readStoredHistory();
-                    historyKnownIdsRef.current = new Set(
-                        nextHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
-                    );
-                    // 别的标签页删掉的条目按墓碑去掉；本标签页写盘失败、还只存在
-                    // 内存里的条目要留下：直接用库里的快照替换会把它们丢掉，
-                    // 用户刚付过费的图片就变成了没有历史引用的孤儿。
-                    const merged = mergeHistorySnapshots(
+                    const tombstones = readHistoryTombstones();
+                    // 同 id 以库为准，只保留本页独有的未落盘新条目。
+                    const merged = mergeRemoteHistorySnapshot(
                         historyRef.current,
                         nextHistory,
                         historyKnownIdsRef.current,
-                        readHistoryTombstones()
+                        tombstones
+                    );
+                    // knownIds 只记已落盘的 id：本页独有的新条目在下次广播时仍要保留。
+                    historyKnownIdsRef.current = new Set(
+                        nextHistory.map((entry) => entry.id).filter((id): id is string => typeof id === 'string')
                     );
                     // 只记库快照的 payload：合并结果与它不同时，保存副作用会重新
                     // 落盘，把内存里那些条目写进去。
@@ -4499,6 +4499,11 @@ export default function HomePage() {
                         .map((entry) => entry.id)
                         .filter((id): id is string => typeof id === 'string' && id.length > 0)
                 );
+                // 清空已经成功写库：之前写盘失败留下的未落盘状态要一起清掉，
+                // 否则标记会一直续期，别的标签页的孤儿回收被永久跳过。
+                latestSaveFailed = false;
+                historyPersistFailedRef.current = false;
+                syncUnpersistedMarker();
                 const remainingPayload = JSON.stringify(remaining);
                 historySyncRef.current = { payload: remainingPayload, source: 'local' };
                 // 别的标签页也要跟着清空，否则它下次保存会把刚清掉的历史写回来。

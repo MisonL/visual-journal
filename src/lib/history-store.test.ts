@@ -5,6 +5,7 @@ import {
     HISTORY_TOMBSTONE_STORAGE_KEY,
     loadStoredHistory,
     mergeHistorySnapshots,
+    mergeRemoteHistorySnapshot,
     migrateLegacyHistory,
     recordHistoryClearedAt,
     recordHistoryDeletedIds,
@@ -467,6 +468,81 @@ describe('history store', () => {
         assert.deepEqual(
             merged.map((entry) => entry.id),
             ['kept', 'added-elsewhere']
+        );
+    });
+
+    it('keeps another tab fresh entry when merging a remote snapshot', () => {
+        // 别的标签页刚写好的 F：不能因为本页的 knownIds 里出现了它就当成
+        // 「本页删的」而丢掉，那会让对方的作品从库里消失。
+        const merged = mergeRemoteHistorySnapshot(
+            [createEntry('local-only', 1000)],
+            [createEntry('from-other-tab', 2000)],
+            new Set()
+        );
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['from-other-tab', 'local-only']
+        );
+    });
+
+    it('keeps local entries that never reached the store', () => {
+        // 本页写盘失败，只有内存里有：必须保留，否则付费图片失去历史引用。
+        const merged = mergeRemoteHistorySnapshot(
+            [createEntry('never-persisted', 1000)],
+            [createEntry('stored', 2000)],
+            new Set()
+        );
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['stored', 'never-persisted']
+        );
+    });
+
+    it('does not resurrect entries this tab deleted', () => {
+        const merged = mergeRemoteHistorySnapshot(
+            [],
+            [createEntry('deleted-here', 1000), createEntry('other', 2000)],
+            new Set(['deleted-here'])
+        );
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['other']
+        );
+    });
+
+    it('drops a local entry that was known-persisted but is gone from the store', () => {
+        // 本页内存里还留着、库里已经没有了、本页又见过它落盘：是别的标签页删的，
+        // 不能再写回库里。
+        const merged = mergeRemoteHistorySnapshot(
+            [createEntry('deleted-by-other', 1000), createEntry('fresh-local', 1500)],
+            [],
+            new Set(['deleted-by-other'])
+        );
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['fresh-local']
+        );
+    });
+
+    it('prefers the stored version when both sides have the same entry', () => {
+        const localEntry = createEntry('same', 1000);
+        const storedEntry = createEntry('same', 1000);
+        storedEntry.images = [{ filename: 'newer.png' }];
+        const merged = mergeRemoteHistorySnapshot([localEntry], [storedEntry], new Set());
+        assert.equal(merged.length, 1);
+        assert.deepEqual(merged[0].images, [{ filename: 'newer.png' }]);
+    });
+
+    it('drops tombstoned entries from the remote snapshot', () => {
+        const merged = mergeRemoteHistorySnapshot(
+            [],
+            [createEntry('deleted-elsewhere', 1000), createEntry('kept', 2000)],
+            new Set(),
+            { ids: { 'deleted-elsewhere': Date.now() } }
+        );
+        assert.deepEqual(
+            merged.map((entry) => entry.id),
+            ['kept']
         );
     });
 

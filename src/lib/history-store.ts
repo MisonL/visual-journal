@@ -261,6 +261,48 @@ export function mergeHistorySnapshots(
     return sortNewestFirst(normalizeHistoryEntries([...liveLocal, ...foreignAdditions]));
 }
 
+/**
+ * 合并别的标签页广播过来的库快照。
+ *
+ * - 同 id 一律以库为准：别的标签页可能刚改了同一条目的反馈，本页的旧版本
+ *   写回去会让两个标签页来回覆盖、反复写库。
+ * - 本页独有的条目（库里没有、本页也没见过它落盘）要保留：写盘失败后它们
+ *   还只在内存里，丢掉就等于用户刚付过费的图片没了历史引用。
+ * - 本页见过但库里没有的条目按「本页删了」处理，不复活。
+ * - 墓碑里的条目一律去掉。
+ */
+export function mergeRemoteHistorySnapshot(
+    local: HistoryMetadata[],
+    stored: HistoryMetadata[],
+    knownIds: ReadonlySet<string>,
+    tombstones?: HistoryTombstones
+): HistoryMetadata[] {
+    const storedIds = new Set(
+        stored.map((entry) => entry.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+    );
+    const localIds = new Set(
+        local.map((entry) => entry.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+    );
+    const liveStored = stored.filter((entry) => {
+        const id = entry.id;
+        if (tombstones && isTombstoned(entry, tombstones)) return false;
+        if (typeof id !== 'string' || !id) return true;
+        // 本页见过它、现在本页内存里没有：这是本页删掉的，不复活。
+        if (knownIds.has(id) && !localIds.has(id)) return false;
+        return true;
+    });
+    const localOnly = local.filter((entry) => {
+        const id = entry.id;
+        if (typeof id !== 'string' || !id) return false;
+        if (storedIds.has(id)) return false;
+        // 本页见过它落盘、现在库里没有：这是本页删掉的，不复活。
+        if (knownIds.has(id)) return false;
+        return tombstones ? !isTombstoned(entry, tombstones) : true;
+    });
+    if (localOnly.length === 0) return sortNewestFirst(liveStored);
+    return sortNewestFirst(normalizeHistoryEntries([...liveStored, ...localOnly]));
+}
+
 /** 按时间倒序：最新的在最前面，界面和「最近生成」都依赖这个顺序。 */
 function sortNewestFirst(entries: HistoryMetadata[]): HistoryMetadata[] {
     return [...entries].sort((left, right) => right.timestamp - left.timestamp);

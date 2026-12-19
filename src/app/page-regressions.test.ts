@@ -656,13 +656,32 @@ describe('page state regressions', () => {
         // 写不动活动标记（配额满）时不能按孤儿删图；探测值要和真实标记一样大。
         assert.match(source, /if \(!activityMarkersWritable\(\)\) \{/);
         assert.match(source, /localStorage\.setItem\(probeKey, String\(Date\.now\(\)\)\);/);
-        // 广播同步要合并内存里还没落盘的条目，不能直接用库快照替换。
+        // 广播同步走 mergeRemoteHistorySnapshot：同 id 以库为准、保留本页独有未落盘条目、
+        // 本页删掉的不复活；knownIds 在合并之后才更新为库里已有 id。
         const syncHandler = source.slice(
             source.indexOf('channel.onmessage = () => {'),
             source.indexOf('return () => channel.close();')
         );
-        assert.match(syncHandler, /mergeHistorySnapshots\(/);
-        assert.match(syncHandler, /readHistoryTombstones\(\)/);
+        assert.match(syncHandler, /const merged = mergeRemoteHistorySnapshot\(/);
+        assert.match(
+            syncHandler,
+            /const merged = mergeRemoteHistorySnapshot\(\s*historyRef\.current,\s*nextHistory,\s*historyKnownIdsRef\.current,/
+        );
+        const mergeIndex = syncHandler.indexOf('const merged = mergeRemoteHistorySnapshot(');
+        const setKnownIndex = syncHandler.indexOf('historyKnownIdsRef.current = new Set(');
+        assert.ok(mergeIndex >= 0 && mergeIndex < setKnownIndex, 'knownIds 必须在合并之后更新');
+        // 清空成功要把之前的写盘失败状态一起清掉，否则未落盘标记会一直续期。
+        const clearStart = source.indexOf(
+            'historyKnownIdsRef.current = new Set(',
+            source.indexOf('清空期间新写入的图保留')
+        );
+        const clearBody = source.slice(
+            clearStart,
+            source.indexOf("historySyncRef.current = { payload: remainingPayload, source: 'local' };")
+        );
+        assert.match(clearBody, /latestSaveFailed = false;/);
+        assert.match(clearBody, /historyPersistFailedRef\.current = false;/);
+        assert.match(clearBody, /syncUnpersistedMarker\(\);/);
         // 延迟回收排队要沿用并递增代次，并在上限后停止排队；卸载时清掉定时器。
         const pruneFn = source.slice(
             source.indexOf('async function pruneOrphanedIndexedDbImages('),
