@@ -469,6 +469,17 @@ describe('history store', () => {
         assert.deepEqual(merged[0].images, [{ filename: 'c.png' }]);
     });
 
+    it('does not bring back a stored entry that reconciliation removed', () => {
+        // 两边各删各的图，本地那条被调和去掉了：库里那条不能当成「别的标签页
+        // 新增」又加回来，否则已删的文件又出现在历史里。
+        const localEntry = createEntry('shared', 1000);
+        localEntry.images = [{ filename: 'b.png' }];
+        const storedEntry = createEntry('shared', 1000);
+        storedEntry.images = [{ filename: 'a.png' }];
+        const merged = mergeHistorySnapshots([localEntry], [storedEntry], new Set());
+        assert.deepEqual(merged, []);
+    });
+
     it('still honours a local delete for entries the tab already knew', async () => {
         const merged = mergeHistorySnapshots(
             [createEntry('kept', 3000)],

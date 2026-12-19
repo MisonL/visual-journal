@@ -193,7 +193,8 @@ export async function recoverAgentStateOnStartup(
                 purgeOrphanFiles: cached.backend !== 'memory'
             });
             // 落盘后进程退出、产物行还没入库的文件：按状态库比对回收。
-            await cleanupPendingAgentArtifacts(cached.store).catch((error) => {
+            // 用同一个 env：产物目录和记录目录都跟着这个 env 解析。
+            await cleanupPendingAgentArtifacts(cached.store, env).catch((error) => {
                 appLogger.warn('启动恢复时清理未入库的 Agent 产物文件失败。', error);
             });
             cached.lastRecoveryAtMs = Date.now();
@@ -232,6 +233,10 @@ async function recoverAgentStateIfDue(
             // 同上：memory 后端不跑孤儿扫描。
             await purgeExpiredImageSharesForStore(cached.store, now, {
                 purgeOrphanFiles: cached.backend !== 'memory'
+            });
+            // 定期回收：进程中途退出留下的未入库产物文件不会永远等重启。
+            await cleanupPendingAgentArtifacts(cached.store, env, now.getTime()).catch((error) => {
+                appLogger.warn('定期恢复时清理未入库的 Agent 产物文件失败。', error);
             });
             cached.lastRecoveryAtMs = nowMs;
             return 0;

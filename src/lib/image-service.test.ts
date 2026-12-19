@@ -5,7 +5,10 @@ import {
     InvalidOpenAiImagesResponseError,
     MissingOpenAiImageDataError,
     cleanupFailedBatchFiles,
+    deleteFileIfIdentityMatches,
     pendingOrphanFileCleanupCount,
+    resetPendingOrphanFileCleanupForTests,
+    type FileIdentity,
     persistOpenAiImages,
     ImageDimensionMismatchError,
     normalizeImageBuffer,
@@ -15,7 +18,7 @@ import {
     resolveAcceptedImageTaskResponse
 } from './image-service';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -69,6 +72,38 @@ describe('assertOpenAiImagesResponse', () => {
         );
     });
 });
+
+async function readImageServiceSource(): Promise<string> {
+    return await readFile(new URL('./image-service.ts', import.meta.url), 'utf8');
+}
+
+async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 5_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (await condition()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    throw new Error('等待条件超时');
+}
+
+async function readFileIdentityForTest(filepath: string): Promise<FileIdentity> {
+    const stat = await statForTest(filepath);
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
+}
+
+async function statForTest(filepath: string) {
+    const { stat } = await import('node:fs/promises');
+    return stat(filepath);
+}
+
+async function fileExistsForTest(filepath: string): Promise<boolean> {
+    try {
+        await access(filepath);
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 describe('persistOpenAiImages', () => {
     it('skips the base64 encoding when the caller does not inline image data', async () => {
@@ -147,6 +182,49 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('keeps one retry chain running at a time', async () => {
+        // 这轮重试还在跑的时候又来一批失败：不能再起一条链，两条链会重复删
+        // 同一个文件，也让每个文件实际被删的次数超过上限。
+        const source = await readImageServiceSource();
+        assert.match(source, /if \(orphanCleanupTimer !== null \|\| orphanCleanupRunning\) return;/);
+        assert.match(source, /orphanCleanupRunning = true;/);
+        assert.match(source, /orphanCleanupRunning = false;/);
+    });
+
+    it('calls beforeWrite before the file appears on disk', async () => {
+        // 调用方要在文件出现之前登记路径：登记和写盘之间进程退出，恢复时
+        // 才能按登记的路径找到这个还没有元数据引用的文件。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-before-write-'));
+        const originalCwd = process.cwd();
+        const originalEnv = process.env.IMAGE_OUTPUT_DIR;
+        try {
+            process.chdir(directory);
+            process.env.IMAGE_OUTPUT_DIR = 'generated-images';
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            const seen: { filepath: string; existed: boolean }[] = [];
+            const persisted = await persistOpenAiImages({
+                result: {
+                    data: [{ b64_json: PNG_BASE64 }]
+                } as OpenAI.Images.ImagesResponse,
+                outputFormat: 'png',
+                storageMode: 'fs',
+                includeBase64: false,
+                beforeWrite: async (filepath) => {
+                    seen.push({ filepath, existed: await fileExistsForTest(filepath) });
+                }
+            });
+            assert.equal(seen.length, 1);
+            assert.equal(seen[0].existed, false);
+            assert.equal((await readdir(outputDir)).length, 1);
+            assert.equal(persisted.length, 1);
+        } finally {
+            process.chdir(originalCwd);
+            if (originalEnv === undefined) delete process.env.IMAGE_OUTPUT_DIR;
+            else process.env.IMAGE_OUTPUT_DIR = originalEnv;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('fails the batch instead of overwriting a file that already exists', async () => {
         // 文件名撞上已有文件时不能覆盖：那个文件可能正被历史条目引用，
         // 覆盖后用户看到的就不是当时那张图了。
@@ -185,6 +263,85 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('caps the number of files waiting for cleanup', async () => {
+        // 目录只读：每个文件都删不掉，全部进待清理集合。集合有上限，
+        // 否则每批失败都会无限攒路径，重试一轮比一轮更重。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-cap-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const paths: string[] = [];
+            for (let index = 0; index < 260; index += 1) {
+                const filepath = path.join(outputDir, `stuck-${index}.png`);
+                await writeFile(filepath, 'bytes');
+                paths.push(filepath);
+            }
+            await chmod(outputDir, 0o500);
+            await cleanupFailedBatchFiles(paths);
+            assert.ok(pendingOrphanFileCleanupCount() <= 200, `待清理集合超过上限：${pendingOrphanFileCleanupCount()}`);
+        } finally {
+            resetPendingOrphanFileCleanupForTests();
+            await chmod(path.join(process.cwd(), 'generated-images'), 0o700).catch(() => undefined);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('deletes the file on retry once the directory is writable again', async (t) => {
+        // 文件没被换过（还是登记时那一个）：重试必须真的把它删掉，
+        // 否则磁盘上留着没有元数据引用的付费图。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-retry-delete-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'orphan.png');
+            await writeFile(filepath, 'original-bytes');
+            await chmod(outputDir, 0o500);
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+            await cleanupFailedBatchFiles([filepath]);
+            assert.equal(pendingOrphanFileCleanupCount(), 1);
+            await chmod(outputDir, 0o700);
+            t.mock.timers.tick(5_000);
+            await waitFor(async () => (await readdir(outputDir).catch(() => [])).length === 0);
+            assert.equal(pendingOrphanFileCleanupCount(), 0);
+        } finally {
+            t.mock.timers.reset();
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps a file that was replaced after the identity was recorded', async () => {
+        // 登记之后那个路径上的文件被换掉了（另一批写上去的）：删掉就毁了
+        // 已经返回给用户的结果，所以只能放弃删除。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-identity-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            const identity = await readFileIdentityForTest(filepath);
+            // 换成一个新文件（inode 变了）。
+            await rm(filepath);
+            const replacement = Buffer.from(PNG_BASE64, 'base64');
+            await writeFile(filepath, replacement);
+            const outcome = await deleteFileIfIdentityMatches(filepath, identity);
+            assert.equal(outcome, 'changed');
+            // 换上去的文件还在。
+            assert.deepEqual(await readFile(filepath), replacement);
+        } finally {
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('retries the cleanup and keeps a file whose content changed meanwhile', async (t) => {
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-cleanup-retry-'));
         const originalCwd = process.cwd();
@@ -192,30 +349,29 @@ describe('persistOpenAiImages', () => {
             process.chdir(directory);
             const outputDir = path.join(process.cwd(), 'generated-images');
             await mkdir(outputDir, { recursive: true });
-            // 用一个同名目录当「文件」：unlink 目录会失败，走清理失败分支。
             const filepath = path.join(outputDir, 'stuck.png');
-            await mkdir(filepath);
+            await writeFile(filepath, 'original-bytes');
+            // 目录只读：改名和删除都失败（EACCES），文件留在原处。
+            await chmod(outputDir, 0o500);
             t.mock.timers.enable({ apis: ['setTimeout'] });
             await cleanupFailedBatchFiles([filepath]);
             assert.equal(pendingOrphanFileCleanupCount(), 1);
             // 第一次删除失败，重试后仍然失败：文件还在待清理集合里。
             t.mock.timers.tick(5_000);
-            for (let attempt = 0; attempt < 200; attempt += 1) {
-                await new Promise((resolve) => setImmediate(resolve));
-            }
+            await waitFor(async () => (await readdir(outputDir)).includes('stuck.png'));
             assert.equal(pendingOrphanFileCleanupCount(), 1);
-            // 那个路径上的内容换了（另一批写上去的）：不能删，删掉会毁掉结果。
-            await rmdir(filepath);
+            // 那个路径上的文件换成了另一个（另一批写上去的）：不能删，
+            // 删掉会毁掉已经返回给用户的结果。
+            await chmod(outputDir, 0o700);
+            await rm(filepath);
             const replacement = Buffer.from(PNG_BASE64, 'base64');
             await writeFile(filepath, replacement);
             t.mock.timers.tick(30_000);
-            for (let attempt = 0; attempt < 200; attempt += 1) {
-                await new Promise((resolve) => setImmediate(resolve));
-            }
+            await waitFor(() => pendingOrphanFileCleanupCount() === 0);
             assert.deepEqual(await readFile(filepath), replacement);
-            assert.equal(pendingOrphanFileCleanupCount(), 0);
         } finally {
             t.mock.timers.reset();
+            resetPendingOrphanFileCleanupForTests();
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
         }

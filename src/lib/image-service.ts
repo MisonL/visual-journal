@@ -16,6 +16,7 @@ import type { UpstreamRequestHeaders } from './image-upstream-profile';
 import { downloadSameOriginImageAsBase64 } from './image-url-result';
 import { createBatchId, createImageFilename, resolveImageOutputDir } from './server-runtime';
 import { validatePositiveIntegerImageSize } from './size-utils';
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import type OpenAI from 'openai';
 import path from 'path';
@@ -228,13 +229,20 @@ function readAcceptedImageTaskRetryDelayMs(value: unknown, fallbackMs: number): 
 const ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
 const ORPHAN_FILE_CLEANUP_MAX_PENDING = 200;
 const ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS.length;
-type PendingOrphanFile = { filepath: string; size: number; mtimeMs: number; attempts: number };
+export type FileIdentity = { size: number; mtimeMs: number; ino: number };
+type PendingOrphanFile = { filepath: string; identity: FileIdentity; attempts: number };
 const pendingOrphanFileCleanup = new Map<string, PendingOrphanFile>();
 let orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+let orphanCleanupRunning = false;
 
 /** 当前还等着重试删除的文件数量（测试用）。 */
 export function pendingOrphanFileCleanupCount(): number {
     return pendingOrphanFileCleanup.size;
+}
+
+/** 清空待清理集合（测试用）：不同用例之间互不影响。 */
+export function resetPendingOrphanFileCleanupForTests(): void {
+    pendingOrphanFileCleanup.clear();
 }
 
 /** 批量落图失败后清理这一批已经写盘的文件；删不掉的会排重试。 */
@@ -245,11 +253,16 @@ export async function cleanupFailedBatchFiles(filepaths: string[]): Promise<void
     }
 }
 
-async function deleteOrphanFile(filepath: string): Promise<boolean> {
+async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Promise<boolean> {
     try {
-        await deleteFileIfExists(filepath);
+        const outcome = await deleteFileIfIdentityMatches(filepath, expected);
+        if (outcome === 'deleted' || outcome === 'gone') {
+            pendingOrphanFileCleanup.delete(filepath);
+            return true;
+        }
+        // 那个路径上的文件已经不是我们登记的那一个：不再删，也不能重试。
         pendingOrphanFileCleanup.delete(filepath);
-        return true;
+        return false;
     } catch (cleanupError) {
         console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
         const previous = pendingOrphanFileCleanup.get(filepath);
@@ -261,24 +274,77 @@ async function deleteOrphanFile(filepath: string): Promise<boolean> {
             console.error('产物文件清理重试用尽，放弃删除。', { filepath, attempts });
             return false;
         }
+        const identity = await readFileIdentity(filepath);
         if (!previous && pendingOrphanFileCleanup.size >= ORPHAN_FILE_CLEANUP_MAX_PENDING) {
             // 待清理集合有上限：磁盘上没元数据引用的文件是少数，多了说明是
             // 目录权限之类的问题，继续攒路径只会让每轮重试越来越重。
             console.error('待清理的产物文件过多，放弃登记新的路径。', { filepath });
             return false;
         }
-        pendingOrphanFileCleanup.set(filepath, { filepath, ...(await readFileIdentity(filepath)), attempts });
+        pendingOrphanFileCleanup.set(filepath, { filepath, identity, attempts });
         return false;
     }
 }
 
-/** 记下文件的大小与修改时间：重试时文件已经换成别的内容就不能再删。 */
-async function readFileIdentity(filepath: string): Promise<{ size: number; mtimeMs: number }> {
+/** 记下文件的大小、修改时间和 inode：重试时文件已经换成别的内容就不能再删。 */
+async function readFileIdentity(filepath: string): Promise<FileIdentity> {
     try {
         const stat = await fs.stat(filepath);
-        return { size: stat.size, mtimeMs: stat.mtimeMs };
+        return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
     } catch {
-        return { size: -1, mtimeMs: -1 };
+        return { size: -1, mtimeMs: -1, ino: -1 };
+    }
+}
+
+/**
+ * 只删确认是登记过的那一个文件。
+ *
+ * 先按 inode 核对，再把文件改名到临时名，最后删临时名：改���是原子的，
+ * 中间没有「核对完又被别人换掉」的窗口。核对不上就把文件放回去（它不是
+ * 我们的文件，可能是另一批已经交付出去的结果）。
+ */
+export async function deleteFileIfIdentityMatches(
+    filepath: string,
+    expected?: FileIdentity
+): Promise<'deleted' | 'gone' | 'changed'> {
+    const before = await readFileIdentity(filepath);
+    if (before.size < 0) return 'gone';
+    const quarantine = path.join(path.dirname(filepath), `.orphan-delete-${crypto.randomBytes(8).toString('hex')}`);
+    try {
+        await fs.rename(filepath, quarantine);
+    } catch (renameError) {
+        if ((renameError as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
+        throw renameError;
+    }
+    const after = await readFileIdentity(quarantine);
+    if (expected && !isSameFileIdentity(after, expected)) {
+        // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，
+        // 不能删——那可能是另一批已经交付出去的结果。
+        await restoreQuarantinedFile(quarantine, filepath);
+        return 'changed';
+    }
+    try {
+        await deleteFileIfExists(quarantine);
+    } catch (deleteError) {
+        // 删不掉就放回原处：文件还在原路径上，后面的重试还能找到它。
+        await restoreQuarantinedFile(quarantine, filepath);
+        throw deleteError;
+    }
+    return 'deleted';
+}
+
+function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
+    if (right.ino >= 0 && left.ino >= 0) return left.ino === right.ino;
+    return left.size === right.size && left.mtimeMs === right.mtimeMs;
+}
+
+/** 把改到临时名的文件放回原处；原处已经有别的文件时不能覆盖。 */
+async function restoreQuarantinedFile(quarantine: string, filepath: string): Promise<void> {
+    try {
+        await fs.rename(quarantine, filepath);
+        return;
+    } catch (renameError) {
+        console.error('把改名的产物文件放回原处失败。', renameError);
     }
 }
 
@@ -287,7 +353,7 @@ async function readFileIdentity(filepath: string): Promise<{ size: number; mtime
  * 每个文件都试 N 次。新失败的文件直接并入同一个集合。
  */
 function scheduleOrphanFileCleanupRetry(): void {
-    if (orphanCleanupTimer !== null) return;
+    if (orphanCleanupTimer !== null || orphanCleanupRunning) return;
     if (pendingOrphanFileCleanup.size === 0) return;
     // 每个文件各自计数：新一轮失败的文件直接并进来，不会拖着重试已经放弃的旧文件。
     const nextAttempt = Math.min(...[...pendingOrphanFileCleanup.values()].map((entry) => entry.attempts - 1));
@@ -295,18 +361,18 @@ function scheduleOrphanFileCleanupRetry(): void {
     if (delay === undefined) return;
     orphanCleanupTimer = setTimeout(() => {
         orphanCleanupTimer = null;
+        orphanCleanupRunning = true;
         void (async () => {
-            for (const [filepath, identity] of [...pendingOrphanFileCleanup]) {
-                const current = await readFileIdentity(filepath);
-                if (current.size !== identity.size || current.mtimeMs !== identity.mtimeMs) {
-                    // 那个路径上的文件已经换成别的内容（另一批写上去的）：
-                    // 不能删，删掉会毁掉已经返回给用户的结果。
-                    pendingOrphanFileCleanup.delete(filepath);
-                    continue;
+            try {
+                for (const [filepath, entry] of [...pendingOrphanFileCleanup]) {
+                    await deleteOrphanFile(filepath, entry.identity);
                 }
-                await deleteOrphanFile(filepath);
+            } finally {
+                // 这轮跑完之前不能起下一轮：两轮同时跑会重复删除，也会让
+                // 每个文件实际被删的次数超过上限。
+                orphanCleanupRunning = false;
+                scheduleOrphanFileCleanupRetry();
             }
-            scheduleOrphanFileCleanupRetry();
         })();
     }, delay);
     (orphanCleanupTimer as { unref?: () => void }).unref?.();
@@ -330,6 +396,12 @@ export async function persistOpenAiImages(options: {
     upstreamProxyUrl?: string;
     upstreamHeaders?: UpstreamRequestHeaders;
     abortSignal?: AbortSignal;
+    /**
+     * 文件写盘前调用：调用方可以在文件出现在磁盘上之前登记这个路径
+     * （比如登记「还没入库、待回收」的记录）。写盘和登记之间进程退出时，
+     * 登记过的路径恢复时按「文件可能不存在」处理即可。
+     */
+    beforeWrite?: (filepath: string) => Promise<void>;
 }): Promise<PersistedOpenAiImage[]> {
     const result = options.result;
     assertOpenAiImagesResponse(result);
@@ -378,6 +450,7 @@ export async function persistOpenAiImages(options: {
             const filename = createImageFilename(batchId, index, detectedFormat.outputFormat);
             const filepath = path.join(outputDir, filename);
             if (options.storageMode === 'fs') {
+                if (options.beforeWrite) await options.beforeWrite(filepath);
                 // 排他写入：文件名撞上已有文件时直接失败，不覆盖那个文件
                 // （它可能正被历史条目引用），也不会把它算进这一批的清理范围。
                 await writeFileAtomicExclusive(filepath, buffer);

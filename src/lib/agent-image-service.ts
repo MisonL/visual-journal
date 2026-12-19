@@ -1825,7 +1825,12 @@ async function persistOpenAiImages(options: {
             apiKey: options.apiKey,
             upstreamProxyUrl: options.upstreamProxyUrl,
             upstreamHeaders: options.upstreamHeaders,
-            abortSignal: options.abortSignal
+            abortSignal: options.abortSignal,
+            // 文件出现在磁盘上之前先登记：这时进程退出，恢复时能按登记的
+            // 路径找到这个还没有元数据引用的文件。
+            beforeWrite: async (filepath) => {
+                await recordPendingAgentArtifact(filepath, options.requestId);
+            }
         });
     } catch (error) {
         if (error instanceof ImageDimensionMismatchError) {
@@ -1864,15 +1869,6 @@ async function persistOpenAiImages(options: {
         });
     }
 
-    // 产物先落盘、产物行后入库：两步之间进程退出的话文件没有任何元数据引用。
-    // 先把路径记到磁盘日志，进程重启后按状态库比对回收（入库成功后从日志清掉）。
-    try {
-        await Promise.all(
-            persistedImages.map((image) => recordPendingAgentArtifact(image.filepath, options.requestId))
-        );
-    } catch (journalError) {
-        appLogger.error('记录 Agent 产物待清理日志失败。', journalError);
-    }
     const completedAtMs = Date.now();
     const createdAt = isoDate(new Date(completedAtMs));
     const execution = buildAgentImageExecution(options.execution, options.apiBaseUrl, options.upstreamHeaders);

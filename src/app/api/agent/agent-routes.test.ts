@@ -5288,6 +5288,18 @@ async function waitForJobResult(
     throw new Error('等待 job result 超时');
 }
 
+describe('agent artifact pending journal wiring', () => {
+    it('registers the artifact path before the file is written', async () => {
+        // 产物文件先落盘、产物行后入库：登记必须发生在写盘之前，否则这两步
+        // 之间进程退出时，文件既没有元数据引用，也没有待清理记录。
+        const serviceSource = await readFile(new URL('../../../lib/agent-image-service.ts', import.meta.url), 'utf8');
+        assert.match(
+            serviceSource,
+            /beforeWrite: async \(filepath\) => \{\s*await recordPendingAgentArtifact\(filepath, options\.requestId\);/
+        );
+    });
+});
+
 describe('agent route cleanup on metadata persistence failure', () => {
     it('deletes uncommitted files through the retrying cleanup helper', async () => {
         // 元数据保存失败后的清理失败时路由只记日志；要交给会排重试的

@@ -2,6 +2,7 @@ import { deleteFileIfExists } from './agent-file-utils';
 import type { AgentStateStore } from './agent-state-store';
 import { appLogger } from './app-logger';
 import { resolveImageOutputDir, resolveWorkbenchRoot } from './server-runtime';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -12,9 +13,11 @@ import path from 'node:path';
  * 执行，文件就成了没有任何元数据引用的孤儿（默认 WebUI 自动清理是关着的，
  * 也没有别的路径会回收它）。这里把「已写盘但还没确认入库」的文件路径记到
  * 磁盘上：进程重启后按状态库里的产物记录比对，没入库的那些删掉。
+ *
+ * 每个待清理文件一个记录文件（不是一个共享的清单文件）：多个进程共享输出
+ * 目录时（滚动重启），共享清单的读改写会互相覆盖，单文件记录不会。
  */
-const JOURNAL_DIR_NAME = path.join('generated-images', '.agent-artifacts');
-const JOURNAL_FILE_NAME = 'pending.json';
+const JOURNAL_DIR_NAME = path.join('generated-images', '.agent-artifacts', 'pending');
 
 type PendingAgentArtifact = {
     filepath: string;
@@ -22,50 +25,36 @@ type PendingAgentArtifact = {
     recordedAt: number;
 };
 
-let journalWriteChain: Promise<void> = Promise.resolve();
+/**
+ * 刚记录的产物不马上删：另一个进程可能正在落盘、还没入库产物行，
+ * 启动恢复把它当成孤儿删掉，那次请求就变成「元数据有、文件没了」。
+ * 超过这个时间还没入库的，才当作真正的孤儿回收。
+ */
+const PENDING_AGENT_ARTIFACT_GRACE_MS = 15 * 60 * 1000;
 
-/** 只删图片目录里的文件：日志文件被改坏时不能拿它去删任意路径。 */
-function isPathInsideOutputDir(filepath: string, env: Record<string, string | undefined>): boolean {
-    const resolvedFilepath = path.resolve(filepath);
-    const resolvedOutputDir = resolveImageOutputDir(env);
-    return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
+export function resolveAgentArtifactJournalDir(env: Record<string, string | undefined> = process.env): string {
+    return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(env), JOURNAL_DIR_NAME);
 }
 
-export function resolveAgentArtifactJournalPath(env: Record<string, string | undefined> = process.env): string {
-    return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(env), JOURNAL_DIR_NAME, JOURNAL_FILE_NAME);
+function resolveJournalFilePath(filepath: string, env: Record<string, string | undefined>): string {
+    const digest = crypto.createHash('sha256').update(filepath).digest('hex');
+    return path.join(resolveAgentArtifactJournalDir(env), `${digest}.json`);
 }
 
-async function readJournalFile(journalPath: string): Promise<PendingAgentArtifact[]> {
+async function readPendingAgentArtifact(journalPath: string): Promise<PendingAgentArtifact | undefined> {
     try {
         const raw = await fs.readFile(journalPath, 'utf8');
-        const parsed = JSON.parse(raw) as unknown;
-        if (!Array.isArray(parsed)) return [];
-        return parsed.filter((item): item is PendingAgentArtifact => {
-            if (typeof item !== 'object' || item === null) return false;
-            const candidate = item as Partial<PendingAgentArtifact>;
-            return typeof candidate.filepath === 'string' && candidate.filepath.length > 0;
-        });
+        const parsed = JSON.parse(raw) as Partial<PendingAgentArtifact>;
+        if (typeof parsed.filepath !== 'string' || parsed.filepath.length === 0) return undefined;
+        return {
+            filepath: parsed.filepath,
+            requestId: typeof parsed.requestId === 'string' ? parsed.requestId : '',
+            recordedAt: typeof parsed.recordedAt === 'number' ? parsed.recordedAt : 0
+        };
     } catch {
-        // 日志文件不存在或损坏：按空队列处理，下一次写入会重建它。
-        return [];
+        // 记录文件不存在或损坏：按没有登记处理。
+        return undefined;
     }
-}
-
-async function writeJournalFile(journalPath: string, entries: PendingAgentArtifact[]): Promise<void> {
-    await fs.mkdir(path.dirname(journalPath), { recursive: true });
-    const tmpPath = `${journalPath}.tmp-${process.pid}`;
-    await fs.writeFile(tmpPath, JSON.stringify(entries, null, 2), 'utf8');
-    await fs.rename(tmpPath, journalPath);
-}
-
-/** 串行化日志写入：多个请求同时落盘时不会互相覆盖。 */
-function withJournalLock<T>(action: () => Promise<T>): Promise<T> {
-    const next = journalWriteChain.then(action, action);
-    journalWriteChain = next.then(
-        () => undefined,
-        () => undefined
-    );
-    return next;
 }
 
 /** 记下一个已写盘、还没确认入库的产物文件。 */
@@ -74,13 +63,12 @@ export async function recordPendingAgentArtifact(
     requestId: string,
     env: Record<string, string | undefined> = process.env
 ): Promise<void> {
-    const journalPath = resolveAgentArtifactJournalPath(env);
-    await withJournalLock(async () => {
-        const entries = await readJournalFile(journalPath);
-        if (entries.some((entry) => entry.filepath === filepath)) return;
-        entries.push({ filepath, requestId, recordedAt: Date.now() });
-        await writeJournalFile(journalPath, entries);
-    });
+    const journalPath = resolveJournalFilePath(filepath, env);
+    await fs.mkdir(path.dirname(journalPath), { recursive: true });
+    const payload: PendingAgentArtifact = { filepath, requestId, recordedAt: Date.now() };
+    const tmpPath = `${journalPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    await fs.writeFile(tmpPath, JSON.stringify(payload), 'utf8');
+    await fs.rename(tmpPath, journalPath);
 }
 
 /** 产物行入库成功后把对应的待清理记录去掉。 */
@@ -89,63 +77,81 @@ export async function clearPendingAgentArtifacts(
     env: Record<string, string | undefined> = process.env
 ): Promise<void> {
     if (filepaths.length === 0) return;
-    const journalPath = resolveAgentArtifactJournalPath(env);
-    await withJournalLock(async () => {
-        const entries = await readJournalFile(journalPath);
-        const remaining = entries.filter((entry) => !filepaths.includes(entry.filepath));
-        if (remaining.length === entries.length) return;
-        await writeJournalFile(journalPath, remaining);
-    });
+    await Promise.all(
+        filepaths.map(async (filepath) => {
+            await deleteFileIfExists(resolveJournalFilePath(filepath, env)).catch(() => false);
+        })
+    );
+}
+
+/** 只删图片目录里的文件：记录文件被改坏时不能拿它去删任意路径。 */
+function isPathInsideOutputDir(filepath: string, env: Record<string, string | undefined>): boolean {
+    const resolvedFilepath = path.resolve(filepath);
+    const resolvedOutputDir = resolveImageOutputDir(env);
+    return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
 }
 
 /**
- * 启动恢复：把日志里那些状态库里查不到产物记录的文件删掉。
- * 已经入库的（状态库里有记录）只是日志没来得及清掉，文件要留着。
+ * 启动恢复：把记录里那些状态库里查不到产物记录的文件删掉。
+ * 已经入库的（状态库里有记录）只是记录没来得及清掉，文件要留着。
  */
 export async function cleanupPendingAgentArtifacts(
     store: AgentStateStore,
-    env: Record<string, string | undefined> = process.env
-): Promise<{ deletedCount: number; keptCount: number }> {
-    const journalPath = resolveAgentArtifactJournalPath(env);
-    const entries = await readJournalFile(journalPath);
-    if (entries.length === 0) return { deletedCount: 0, keptCount: 0 };
+    env: Record<string, string | undefined> = process.env,
+    now: number = Date.now()
+): Promise<{ deletedCount: number; keptCount: number; skippedCount: number }> {
+    const journalDir = resolveAgentArtifactJournalDir(env);
+    let entries: string[];
+    try {
+        entries = await fs.readdir(journalDir);
+    } catch {
+        return { deletedCount: 0, keptCount: 0, skippedCount: 0 };
+    }
+    if (entries.length === 0) return { deletedCount: 0, keptCount: 0, skippedCount: 0 };
     let recordedFilepaths: Set<string>;
     try {
         recordedFilepaths = new Set(await store.listArtifactFilepaths());
     } catch (error) {
-        appLogger.warn('读取 Agent 产物文件清单失败，待清理日志保持原样。', error);
-        return { deletedCount: 0, keptCount: entries.length };
+        appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', error);
+        return { deletedCount: 0, keptCount: 0, skippedCount: entries.length };
     }
     let deletedCount = 0;
     let keptCount = 0;
-    const remaining: PendingAgentArtifact[] = [];
+    let skippedCount = 0;
     for (const entry of entries) {
-        if (recordedFilepaths.has(entry.filepath)) {
-            // 已经入库：文件是正式产物，只是日志没清掉。
-            keptCount += 1;
+        if (!entry.endsWith('.json')) continue;
+        const journalPath = path.join(journalDir, entry);
+        const pending = await readPendingAgentArtifact(journalPath);
+        if (!pending) {
+            await deleteFileIfExists(journalPath).catch(() => false);
             continue;
         }
-        if (!isPathInsideOutputDir(entry.filepath, env)) {
+        if (recordedFilepaths.has(pending.filepath)) {
+            // 已经入库：文件是正式产物，只是记录没清掉。
+            keptCount += 1;
+            await deleteFileIfExists(journalPath).catch(() => false);
+            continue;
+        }
+        if (now - pending.recordedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) {
+            // 刚记录不久：另一个进程可能正在处理这次请求，先留着。
+            skippedCount += 1;
+            continue;
+        }
+        if (!isPathInsideOutputDir(pending.filepath, env)) {
             appLogger.error('待清理的 Agent 产物文件位于图片目录之外，放弃删除。', {
-                filepath: entry.filepath
+                filepath: pending.filepath
             });
-            remaining.push(entry);
             continue;
         }
         try {
-            await deleteFileIfExists(entry.filepath);
-            deletedCount += 1;
+            // 文件可能压根没写出来（登记在写盘前，进程在写盘前退出）：
+            // 这种记录直接清掉，不用报错。
+            const removed = await deleteFileIfExists(pending.filepath);
+            if (removed) deletedCount += 1;
+            await deleteFileIfExists(journalPath).catch(() => false);
         } catch (error) {
             appLogger.error('启动恢复时删除未入库的 Agent 产物文件失败。', error);
-            remaining.push(entry);
         }
     }
-    await withJournalLock(async () => {
-        const current = await readJournalFile(journalPath);
-        const currentPaths = new Set(current.map((entry) => entry.filepath));
-        const kept = current.filter((entry) => remaining.some((item) => item.filepath === entry.filepath));
-        const merged = kept.filter((entry) => currentPaths.has(entry.filepath));
-        await writeJournalFile(journalPath, merged);
-    });
-    return { deletedCount, keptCount };
+    return { deletedCount, keptCount, skippedCount };
 }

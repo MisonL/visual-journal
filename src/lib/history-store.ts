@@ -265,7 +265,9 @@ export function mergeHistorySnapshots(
             reconcileSameIdEntry(entry, typeof entry.id === 'string' ? storedById.get(entry.id) : undefined, 'local')
         )
         .filter((entry): entry is HistoryMetadata => entry !== null);
-    const localIds = new Set(liveLocal.map((entry) => entry.id).filter((id): id is string => typeof id === 'string'));
+    // 本页认识哪些 id 用调和前的列表算：调和时整个条目被去掉的（两边各删各的，
+    // 图片一张不剩），它不是「本页没见过」，不能当成别的标签页新增又加回来。
+    const localIds = new Set(rawLocal.map((entry) => entry.id).filter((id): id is string => typeof id === 'string'));
     const foreignAdditions = liveStored.filter((entry) => {
         const id = entry.id;
         if (typeof id !== 'string' || !id) return false;

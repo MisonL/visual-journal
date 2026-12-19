@@ -1,11 +1,11 @@
 import {
     cleanupPendingAgentArtifacts,
     recordPendingAgentArtifact,
-    resolveAgentArtifactJournalPath
+    resolveAgentArtifactJournalDir
 } from './agent-artifact-journal';
 import type { AgentStateStore } from './agent-state-store';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -44,9 +44,34 @@ describe('agent artifact pending journal', () => {
         await (await import('node:fs/promises')).mkdir(outputDir, { recursive: true });
         await writeFile(filepath, 'image-bytes');
         await recordPendingAgentArtifact(filepath, 'request-1', env);
-        const summary = await cleanupPendingAgentArtifacts(createStore([]), env);
+        // 超过宽限期才算孤儿：刚记录的可能是另一个进程正在处理的那次请求。
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 1);
         await assert.rejects(() => readFile(filepath));
+    });
+
+    it('tolerates a journal entry whose file was never created', async () => {
+        // 登记发生在写盘之前：进程在写盘前退出时，路径上有文件但记录里没有。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'never-written.png');
+        await recordPendingAgentArtifact(filepath, 'request-missing', env);
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        const entries = await readdir(resolveAgentArtifactJournalDir(env));
+        assert.deepEqual(entries, []);
+    });
+
+    it('keeps recently recorded files so another process can still commit them', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'in-flight.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-inflight', env);
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.skippedCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
     });
 
     it('keeps files that are recorded as artifacts', async () => {
@@ -80,8 +105,8 @@ describe('agent artifact pending journal', () => {
             response: { request_id: 'request-4' }
         } as never);
         assert.deepEqual(saved, [filepath]);
-        const journal = JSON.parse(await readFile(resolveAgentArtifactJournalPath(env), 'utf8')) as unknown[];
-        assert.deepEqual(journal, []);
+        const entries = await readdir(resolveAgentArtifactJournalDir(env));
+        assert.deepEqual(entries, []);
     });
 
     it('drops the journal entry once the artifact is committed', async () => {
@@ -92,7 +117,7 @@ describe('agent artifact pending journal', () => {
         await recordPendingAgentArtifact(filepath, 'request-3', env);
         const { clearPendingAgentArtifacts } = await import('./agent-artifact-journal');
         await clearPendingAgentArtifacts([filepath], env);
-        const journal = JSON.parse(await readFile(resolveAgentArtifactJournalPath(env), 'utf8')) as unknown[];
-        assert.deepEqual(journal, []);
+        const entries = await readdir(resolveAgentArtifactJournalDir(env));
+        assert.deepEqual(entries, []);
     });
 });
