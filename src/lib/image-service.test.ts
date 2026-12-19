@@ -8,7 +8,9 @@ import {
     deleteFileIfIdentityMatches,
     readFileIdentity,
     pendingOrphanFileCleanupCount,
+    pendingOrphanFileCleanupEntriesForTests,
     resetPendingOrphanFileCleanupForTests,
+    setOrphanFileQuarantineUnlinkFailureHookForTests,
     runPendingOrphanFileCleanupOnce,
     setOrphanFileDeleteFailureHookForTests,
     setOrphanFileIdentityReadFailureHookForTests,
@@ -315,6 +317,71 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('keeps the quarantine path when the identity read fails after renaming', async () => {
+        // 改名之后读身份失败、而原路径又被别的批次占用：这时不能去读原
+        // 路径的身份（那是别人的新文件），只能继续盯着临时路径。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-quarantine-read-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
+                // 只在改完名之后（临时名）失败，并在原路径上放一个新文件。
+                if (!path.basename(target).startsWith('.orphan-delete-')) return;
+                void writeFileSync(filepath, 'other-batch');
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            const entries = pendingOrphanFileCleanupEntriesForTests();
+            assert.equal(entries.length, 1);
+            assert.ok(path.basename(entries[0].filepath).startsWith('.orphan-delete-'));
+            // 原路径上是别的批次的新文件：不能按原路径重试（会删错）。
+            assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the temporary link when it cannot be removed', async () => {
+        // 硬链接建好了但临时名下的链接删不掉：两个名字指向同一个文件，
+        // 只报成功的话临时名下的链接就没人管了。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-quarantine-unlink-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            let failNext = true;
+            setOrphanFileDeleteFailureHookForTests(() => {
+                if (!failNext) return;
+                failNext = false;
+                throw new Error('EACCES');
+            });
+            setOrphanFileQuarantineUnlinkFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            const entries = pendingOrphanFileCleanupEntriesForTests();
+            assert.equal(entries.length, 1);
+            // 临时名下的那个链接还在：登记的应该是它，不是原路径。
+            assert.ok(path.basename(entries[0].filepath).startsWith('.orphan-delete-'));
+        } finally {
+            setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps a replacement file with the same size and mtime', async () => {
         // 同大小、同修改时间（时间戳精度有限）的替换文件：光比大小和时间
         // 看不出来，得靠 inode。
@@ -370,6 +437,10 @@ describe('persistOpenAiImages', () => {
             });
             await cleanupFailedBatchFiles([filepath]);
             assert.equal(pendingOrphanFileCleanupCount(), 1);
+            // 重试次数要接着往上加：重置成 0 的话调度器算出的延迟下标是
+            // -1，整个待清理集合的重试就都停了。
+            const entries = pendingOrphanFileCleanupEntriesForTests();
+            assert.equal(entries[0].attempts, 1);
             assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
             // 重试删掉临时名下的那个旧文件，原路径上的新文件不能动。
             await runPendingOrphanFileCleanupOnce();
