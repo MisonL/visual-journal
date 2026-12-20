@@ -6,6 +6,7 @@ import {
     MissingOpenAiImageDataError,
     cleanupFailedBatchFiles,
     deleteFileIfIdentityMatches,
+    isSameFileIdentity,
     readFileIdentity,
     orphanFileDigestComputationCountForTests,
     pendingOrphanFileCleanupCount,
@@ -415,9 +416,11 @@ describe('persistOpenAiImages', () => {
             });
             await cleanupFailedBatchFiles([filepath]);
             const entries = pendingOrphanFileCleanupEntriesForTests();
-            assert.equal(entries.length, 1);
-            // 临时名下的那个链接还在：登记的应该是它，不是原路径。
-            assert.ok(path.basename(entries[0].filepath).startsWith('.orphan-delete-'));
+            // 两个名字指向同一个文件：原路径和临时名都得登记着，不能只留一个。
+            assert.equal(entries.length, 2);
+            const basenames = entries.map((entry) => path.basename(entry.filepath));
+            assert.ok(basenames.includes('image.png'));
+            assert.ok(basenames.some((name) => name.startsWith('.orphan-delete-')));
         } finally {
             setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
             setOrphanFileDeleteFailureHookForTests(undefined);
@@ -457,6 +460,15 @@ describe('persistOpenAiImages', () => {
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
         }
+    });
+
+    it('refuses to treat two files as the same when neither digest nor inode can be checked', async () => {
+        // 既没有摘要也拿不到 inode：没有任何依据说这是同一个文件，不能删。
+        const base = { size: 10, mtimeMs: 1700000000000, sha256: '' };
+        assert.equal(isSameFileIdentity({ ...base, ino: 0 }, { ...base, ino: 0 }), false);
+        assert.equal(isSameFileIdentity({ ...base, ino: 5 }, { ...base, ino: 5 }), true);
+        assert.equal(isSameFileIdentity({ ...base, ino: 5 }, { ...base, ino: 6 }), false);
+        assert.equal(isSameFileIdentity({ ...base, ino: 5, sha256: 'a' }, { ...base, ino: 6, sha256: 'a' }), true);
     });
 
     it('does not compute the content digest on the first attempt', async () => {

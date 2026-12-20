@@ -129,11 +129,39 @@ export async function clearPendingAgentArtifacts(
     );
 }
 
-/** 只删图片目录里的文件：记录文件被改坏时不能拿它去删任意路径。 */
-function isPathInsideOutputDir(filepath: string, env: Record<string, string | undefined>): boolean {
+/**
+ * 只删图片目录里的文件：记录文件被改坏时不能拿它去删任意路径。
+ *
+ * 字面前缀比较不够：输出目录可能是符号链接写法，目录里也可能有指向外面的
+ * 符号链接子目录。两边都取 realpath 再比。
+ */
+async function isPathInsideOutputDir(filepath: string, env: Record<string, string | undefined>): Promise<boolean> {
     const resolvedFilepath = path.resolve(filepath);
-    const resolvedOutputDir = resolveImageOutputDir(env);
-    return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
+    const resolvedOutputDir = path.resolve(resolveImageOutputDir(env));
+    const realOutputDir = await fs.realpath(resolvedOutputDir).catch(() => resolvedOutputDir);
+    const realParentDir = await fs.realpath(path.dirname(resolvedFilepath)).catch(() => undefined);
+    if (realParentDir === undefined) {
+        // 父目录不存在（文件也没写出来）：退回字面路径比较。
+        return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
+    }
+    return realParentDir === realOutputDir || realParentDir.startsWith(`${realOutputDir}${path.sep}`);
+}
+
+/**
+ * 这个文件现在入库了吗。
+ *
+ * 状态库优先用单文件查询；没有这个能力的实现退回全量清单比对。
+ * 查询失败返回 undefined（调用方按「先留着」处理）。
+ */
+async function isFilepathRecordedNow(store: AgentStateStore, filepath: string): Promise<boolean | undefined> {
+    try {
+        if (store.hasArtifactFilepath) return await store.hasArtifactFilepath(filepath);
+        const filepaths = await store.listArtifactFilepaths();
+        return filepaths.includes(filepath);
+    } catch (error) {
+        appLogger.warn('读取 Agent 产物文件清单失败。', error);
+        return undefined;
+    }
 }
 
 /**
@@ -217,9 +245,10 @@ export async function cleanupPendingAgentArtifacts(
             continue;
         }
         const pending = read.record;
-        if (!(pending.recordedAt > 0)) {
-            // 记录里没有可用时间（手写坏或旧格式）：拿记录文件的修改时间
-            // 顶上。否则时间当成 0，两道宽限期全部失效，请求还在跑也会删。
+        if (!(pending.recordedAt > 0) || !Number.isFinite(pending.recordedAt) || pending.recordedAt > now) {
+            // 记录里没有可用时间（手写坏、旧格式或未来时间）：拿记录文件的
+            // 修改时间顶上。当成 0 会让两道宽限期全部失效（请求还在跑也会
+            // 删）；未来时间会让 now - recordedAt 永远是负数，记录永远被跳过。
             const stat = await fs.stat(journalPath).catch(() => undefined);
             pending.recordedAt = stat?.mtimeMs ?? now;
         }
@@ -247,7 +276,7 @@ export async function cleanupPendingAgentArtifacts(
             skippedCount += 1;
             continue;
         }
-        if (!isPathInsideOutputDir(pending.filepath, env)) {
+        if (!(await isPathInsideOutputDir(pending.filepath, env))) {
             // 指向图片目录外的记录不能删文件（记录被改坏时不能拿它删任意路径），
             // 但它也不会变成可删的：删掉记录本身，不要每轮恢复都重试一遍。
             appLogger.error('待清理的 Agent 产物文件位于图片目录之外，放弃删除。', {
@@ -258,15 +287,17 @@ export async function cleanupPendingAgentArtifacts(
         }
         // 删除前再查一次产物清单：快照之后、删除之前的这段时间里，这次请求
         // 可能已经把产物行写进库里了（正在交付的文件不能删）。
-        let latestFilepaths: Set<string>;
-        try {
-            latestFilepaths = new Set(await store.listArtifactFilepaths());
-        } catch (error) {
-            appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', error);
+        // 删除前再查一次这个文件有没有入库：快照之后、删除之前的这段时间
+        // 里，这次请求可能已经把产物行写进库里了（正在交付的文件不能删）。
+        // 优先用单文件查询：待清理记录多的时候，整张清单每轮重读会变成
+        // 记录数 x 清单大小。
+        const recordedNow = await isFilepathRecordedNow(store, pending.filepath);
+        if (recordedNow === undefined) {
+            appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', { filepath: pending.filepath });
             skippedCount += 1;
             continue;
         }
-        if (latestFilepaths.has(pending.filepath)) {
+        if (recordedNow) {
             keptCount += 1;
             await deleteFileIfExists(journalPath).catch(() => false);
             continue;

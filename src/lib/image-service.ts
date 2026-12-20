@@ -482,7 +482,12 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         // 占用）时，保留临时路径和改名前的身份：外层不能去读原路径的身份
         // （那已经是别的批次的新文件了），只能继续盯着临时路径。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
-        if (!restored) {
+        if (restored === 'leftover') {
+            // 原路径恢复好了，临时名还留着：两边都登记。
+            registerQuarantineLeftover(quarantine, before);
+            throw identityError;
+        }
+        if (restored === 'blocked') {
             // 身份没读到（读身份这一步就失败了）：用改名前记下的那份，
             // 它至少是同一个文件的大小和修改时间。
             return { kind: 'failed', quarantinePath: quarantine, identity: before };
@@ -494,7 +499,12 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，
         // 不能删——那可能是另一批已经交付出去的结果。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
-        if (!restored) {
+        if (restored === 'leftover') {
+            // 原路径恢复好了（那是别人的文件，不能删）；临时名还留着，
+            // 登记它去删这个多出来的名字。
+            registerQuarantineLeftover(quarantine, after);
+        }
+        if (restored === 'blocked') {
             // 放不回去：这不是我们的文件（身份不匹配），不能登记进待清理
             // 集合去删它，只能记下来让人知道有这么个残留。
             console.error('产物文件被替换后无法放回原处，文件暂留在临时名下。', { quarantine });
@@ -507,7 +517,11 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     } catch (deleteError) {
         // 删不掉就放回原处：文件还在原路径上，后面的重试还能找到它。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
-        if (!restored) {
+        if (restored === 'leftover') {
+            // 原路径恢复好了，临时名还留着：两边都登记。
+            registerQuarantineLeftover(quarantine, after);
+        }
+        if (restored === 'blocked') {
             // 原处已经被别的文件占了：文件留在临时名下，登记这个临时路径，
             // 后面的重试直接删它，不会变成没人管的孤儿。登记的身份要带
             // 摘要：首次尝试没算过，后面的重试才有得比对。
@@ -525,45 +539,58 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     return { kind: 'deleted' };
 }
 
-function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
+export function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
     if (left.size !== right.size || left.mtimeMs !== right.mtimeMs) return false;
     // 双方都有摘要时以摘要为准；只有一方没有摘要（摘要读失败的回退）时，
     // 至少再比一下 inode。inode 会被系统复用，所以它只在没有摘要的
-    // 这条回退路径上当补充证据，不单独作为判断依据。
+    // 这条回退路径上当补充证据；连 inode 都拿不到就不删（宁可留着）。
     if (left.sha256 && right.sha256) return left.sha256 === right.sha256;
     if (left.ino > 0 && right.ino > 0) return left.ino === right.ino;
-    return true;
+    return false;
 }
 
 /**
  * 把改到临时名的文件放回原处。
  *
  * 用硬链接而不是改名：改名会覆盖原处已经存在的文件（那可能是别的批次
- * 刚写上去、已经交付给用户的结果）。原处已经被占用时放不回去，返回
- * false，调用方负责接着处理临时名下的这个文件。
+ * 刚写上去、已经交付给用户的结果）。
+ *
+ * 返回三种结果：
+ * - restored：原路径恢复好了，临时名也删干净了。
+ * - leftover：原路径恢复好了，但临时名删不掉（两个名字指向同一个文件）。
+ *   调用方必须把临时名也登记进待清理集合，不能当没这回事。
+ * - blocked：原路径被别的文件占了（或链接建不起来），文件只留在临时名下。
  */
-async function restoreQuarantinedFile(quarantine: string, filepath: string): Promise<boolean> {
+type RestoreOutcome = 'restored' | 'leftover' | 'blocked';
+
+async function restoreQuarantinedFile(quarantine: string, filepath: string): Promise<RestoreOutcome> {
     try {
         await fs.link(quarantine, filepath);
     } catch (linkError) {
         const code = (linkError as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') {
             // 原处已经有别的文件了：不能覆盖，那个文件不是我们的。
-            return false;
+            return 'blocked';
         }
         console.error('把改名的产物文件放回原处失败。', linkError);
-        return false;
+        return 'blocked';
     }
-    // 硬链接建好了，但临时名下的那个链接删不掉：两个名字指向同一个文件，
-    // 只报成功的话临时名下的链接就没人管了。删不掉就还回去（等重试）。
     try {
         if (orphanFileQuarantineUnlinkFailureHook) orphanFileQuarantineUnlinkFailureHook(quarantine);
         await deleteFileIfExists(quarantine);
     } catch (unlinkError) {
         console.error('删除临时名下的产物文件失败。', unlinkError);
-        return false;
+        return 'leftover';
     }
-    return true;
+    return 'restored';
+}
+
+/** 原路径恢复成功但临时名没删掉：把临时名也登记进待清理集合。 */
+function registerQuarantineLeftover(quarantine: string, identity: FileIdentity | undefined): void {
+    const registered = registerPendingOrphanFile(quarantine, identity, 1);
+    if (!registered) {
+        console.error('临时名下的产物文件无法登记进待清理集合。', { quarantine });
+    }
 }
 
 /**

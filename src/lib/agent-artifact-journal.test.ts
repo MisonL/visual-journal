@@ -6,7 +6,7 @@ import {
 import type { AgentStateStore } from './agent-state-store';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -167,6 +167,32 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outside, 'utf8'), 'image-bytes');
     });
 
+    it('asks the store about one file instead of reloading the whole manifest', async () => {
+        // 待清理记录多的时候，每删一个文件都重读整张清单会变成 记录数 x
+        // 清单大小；用单文件查询就只是一次索引查找。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'single-query.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        let listCalls = 0;
+        let hasCalls = 0;
+        const store = createStore([]);
+        store.listArtifactFilepaths = async () => {
+            listCalls += 1;
+            return [];
+        };
+        store.hasArtifactFilepath = async (target: string) => {
+            hasCalls += 1;
+            return target === filepath;
+        };
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(listCalls, 1);
+        assert.equal(hasCalls, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
     it('keeps a file whose artifact row was saved after the snapshot was read', async () => {
         // 删除前再查一次产物清单：快照之后、删除之前产物行可能已经入库，
         // 那时删掉文件会让刚交付的响应指向不存在的文件。
@@ -186,6 +212,43 @@ describe('agent artifact pending journal', () => {
         assert.equal(summary.deletedCount, 0);
         assert.equal(summary.keptCount, 1);
         assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('does not delete through a symlink that escapes the output directory', async () => {
+        // 输出目录里放一个指向外面的符号链接子目录：字面前缀看着在目录里，
+        // realpath 却在外面。这种记录不能删。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const outsideDir = path.join(root, 'outside');
+        await mkdir(outsideDir, { recursive: true });
+        const outsideFile = path.join(outsideDir, 'victim.png');
+        await writeFile(outsideFile, 'victim-bytes');
+        await symlink(outsideDir, path.join(outputDir, 'link'));
+        const throughLink = path.join(outputDir, 'link', 'victim.png');
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        await mkdir(journalDir, { recursive: true });
+        const journalPath = path.join(
+            journalDir,
+            `${crypto.createHash('sha256').update(throughLink).digest('hex')}.json`
+        );
+        await writeFile(journalPath, JSON.stringify({ filepath: throughLink, requestId: '', recordedAt: 1 }));
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(await readFile(outsideFile, 'utf8'), 'victim-bytes');
+    });
+
+    it('clamps a future recordedAt instead of skipping the record forever', async () => {
+        // recordedAt 写成很远的未来：以前 now - recordedAt 永远是负数，
+        // 记录每轮都按「刚记录不久」跳过，永远回收不掉。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'future.png');
+        await writeFile(filepath, 'image-bytes');
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        await mkdir(journalDir, { recursive: true });
+        const journalPath = path.join(journalDir, `${crypto.createHash('sha256').update(filepath).digest('hex')}.json`);
+        await writeFile(journalPath, JSON.stringify({ filepath, requestId: '', recordedAt: 1e308 }));
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        await assert.rejects(() => readFile(filepath));
     });
 
     it('eventually reclaims the file when the request record stays unreadable', async () => {
