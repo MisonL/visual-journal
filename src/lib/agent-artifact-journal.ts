@@ -1,6 +1,12 @@
 import { deleteFileIfExists } from './agent-file-utils';
 import type { AgentStateStore } from './agent-state-store';
 import { appLogger } from './app-logger';
+import {
+    isOrphanMarkerName,
+    isOrphanMarkerTmpName,
+    ORPHAN_MARKER_TMP_MARK,
+    parseOrphanDeleteRenamedAt
+} from './orphan-file-naming';
 import { resolveImageOutputDir, resolveWorkbenchRoot } from './server-runtime';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -566,12 +572,8 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 名字里带改名时间戳（.orphan-delete-<毫秒>-<hex>）：不能用文件
             // 修改时间，那是内容修改时间，老文件刚改名过来会被当成陈旧文件。
             // .orphan-keep-* 是身份不匹配、明确不能删的残留，不归这里管。
-            const match = /^\.orphan-delete-(\d{13,})-[0-9a-f]+$/.exec(entry);
-            if (match) {
-                // 前提：写隔离名的进程和跑清扫的进程在同一台机器（时钟一致）。
-                // 输出目录跨主机共享且时钟偏差超过宽限期时，可能提前回收
-                // 别的进程刚改名的临时名。
-                const renamedAt = Number(match[1]);
+            const renamedAt = parseOrphanDeleteRenamedAt(entry);
+            if (renamedAt !== undefined) {
                 if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
                 const marker = `${entry}.verified`;
                 // 标记在改名之前就写好了：读它，核验磁盘上的临时名确实就是
@@ -617,7 +619,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             }
             // 写标记时留下的临时文件（.verified.tmp-<pid>-<hex>）：进程崩溃
             // 会把它留在磁盘上，没有任何别的地方认领它。过宽限期清掉。
-            if (entry.includes('.verified.tmp-')) {
+            if (isOrphanMarkerTmpName(entry)) {
                 const tmpMarkerPath = path.join(outputDir, entry);
                 const tmpStat = await fs.lstat(tmpMarkerPath).catch(() => undefined);
                 if (tmpStat?.isFile() && now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS) {
@@ -630,7 +632,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             }
             // 目标文件已经没了的孤儿标记：过了宽限期再清，避免删掉另一个
             // 进程「刚写好标记、还没改名」的活标记。
-            if (entry.endsWith('.verified')) {
+            if (isOrphanMarkerName(entry)) {
                 const target = entry.slice(0, -'.verified'.length);
                 if (!entrySet.has(target)) {
                     const markerPath = path.join(outputDir, entry);
@@ -639,6 +641,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                     if (now - markerStat.mtimeMs < QUARANTINE_ORPHAN_MARKER_GRACE_MS) continue;
                     await deleteFileIfExists(markerPath).catch(() => false);
                 }
+            }
+            // 认不出来的 .orphan-* 名字（旧版本遗留的无标记临时名、命名
+            // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
+            if (entry.startsWith('.orphan-')) {
+                appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', { entry });
             }
         } catch (error) {
             // 单条目录项读坏了（权限、内容异常）不能拖死整轮清扫。

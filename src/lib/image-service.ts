@@ -15,6 +15,13 @@ import {
 } from './image-request-utils';
 import type { UpstreamRequestHeaders } from './image-upstream-profile';
 import { downloadSameOriginImageAsBase64 } from './image-url-result';
+import {
+    createOrphanDeleteName,
+    createOrphanKeepName,
+    ORPHAN_DELETE_PREFIX,
+    ORPHAN_MARKER_SUFFIX,
+    ORPHAN_MARKER_TMP_MARK
+} from './orphan-file-naming';
 import { createBatchId, createImageFilename, resolveImageOutputDir } from './server-runtime';
 import { validatePositiveIntegerImageSize } from './size-utils';
 import crypto from 'crypto';
@@ -477,7 +484,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     if (expected && !isSameFileIdentity(before, expected)) return { kind: 'changed' };
     // 已经是临时名了：直接删，不要再改成新的随机名。每次重试都改名的话，
     // 删不掉的文件每轮都会多留一个名字。
-    if (path.basename(filepath).startsWith('.orphan-delete-')) {
+    if (path.basename(filepath).startsWith(ORPHAN_DELETE_PREFIX)) {
         // 重试时身份已经核对过（上面的 expected 比对）：补打标记，进程再
         // 崩一次清扫也认得这是我们的文件。标记只是给清扫的保险，写不进去
         // 也要继续删（删掉就没有残留了）。
@@ -489,10 +496,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     }
     // 名字里带改名时间戳：崩溃遗留的临时文件按这个时间算「有多旧」，
     // 不能拿文件修改时间（老文件刚改名会被当成陈旧文件）。
-    const quarantine = path.join(
-        path.dirname(filepath),
-        `.orphan-delete-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`
-    );
+    const quarantine = path.join(path.dirname(filepath), createOrphanDeleteName());
     // 先写标记再改名：改名成功就一定带着「这是哪个文件」的身份信息，
     // 进程在改名后、核对前崩溃也能被清扫安全回收（身份不符就不删）。
     try {
@@ -557,10 +561,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
             // 集合去删它。把名字改成 .orphan-keep-*，免得被崩溃清扫按
             // .orphan-delete-* 清掉。先改名、后清标记：改名失败时标记还在
             // （内容和文件对不上，清扫不会删），不会留下无标记的临时名。
-            const keepPath = path.join(
-                path.dirname(quarantine),
-                `.orphan-keep-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`
-            );
+            const keepPath = path.join(path.dirname(quarantine), createOrphanKeepName());
             let moved = false;
             try {
                 if (orphanFileKeepRenameFailureHook) orphanFileKeepRenameFailureHook(quarantine);
@@ -673,7 +674,7 @@ async function restoreQuarantinedFile(quarantine: string, filepath: string): Pro
  * 核验磁盘上这个临时名的身份确实就是标记里那份，才敢删。
  */
 function quarantineMarkerPath(quarantine: string): string {
-    return `${quarantine}.verified`;
+    return `${quarantine}${ORPHAN_MARKER_SUFFIX}`;
 }
 
 let orphanFileMarkerWriteFailureHook: ((quarantine: string) => void) | undefined;
@@ -701,7 +702,7 @@ async function markQuarantineVerified(quarantine: string, identity: FileIdentity
     // 写不进去就让调用方停手：没有标记的临时名崩溃后没人认领。
     // 先写临时文件再改名：写到一半失败不会把之前有效的标记截成半截。
     const markerPath = quarantineMarkerPath(quarantine);
-    const tmpMarkerPath = `${markerPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    const tmpMarkerPath = `${markerPath}${ORPHAN_MARKER_TMP_MARK}${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
         await fs.writeFile(tmpMarkerPath, payload, 'utf8');
         await fs.rename(tmpMarkerPath, markerPath);
