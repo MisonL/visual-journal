@@ -539,6 +539,36 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('writes the identity marker before renaming so a crash leaves a safe record', async () => {
+        // 改名之后、读身份之前崩溃：标记已经在改名之前写好了，带着原文件
+        // 的身份，清扫能核验后安全回收。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-marker-before-rename-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
+                if (!path.basename(target).startsWith('.orphan-delete-')) return;
+                // 改名之后读身份失败，并且原路径被别的文件占住（恢复不了）。
+                writeFileSync(filepath, 'squatter-bytes');
+                throw new Error('EIO');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            const names = await readdir(outputDir);
+            const quarantine = names.find((name) => name.startsWith('.orphan-delete-') && !name.endsWith('.verified'));
+            assert.ok(quarantine, '应当留下临时名');
+            assert.equal(names.includes(`${quarantine}.verified`), true, '临时名旁边应当有身份标记');
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('marks an already-quarantined file when retrying its deletion', async () => {
         // 重试已是临时名的文件：身份核对通过后要补标记，进程再崩一次清扫
         // 才认得它。

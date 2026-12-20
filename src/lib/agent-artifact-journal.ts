@@ -544,13 +544,23 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             const renamedAt = Number(match[1]);
             if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
             const marker = `${entry}.verified`;
-            // 必须有身份核对通过时写的标记：改名之后、核对之前崩溃的
-            // 临时名可能是别的批次的文件，不能凭名字就删。
+            // 标记在改名之前就写好了：读它，核验磁盘上的临时名确实就是
+            // 标记里那份文件。没标记或身份对不上（可能是别人的文件）都不删。
             if (!entrySet.has(marker)) continue;
+            const markerRaw = await fs.readFile(path.join(outputDir, marker), 'utf8').catch(() => undefined);
+            if (!markerRaw) continue;
+            let markerIdentity: { size?: number; mtimeMs?: number; ino?: number };
+            try {
+                markerIdentity = JSON.parse(markerRaw) as { size?: number; mtimeMs?: number; ino?: number };
+            } catch {
+                continue;
+            }
             const tmpPath = path.join(outputDir, entry);
             const stat = await fs.lstat(tmpPath).catch(() => undefined);
             // 普通文件和符号链接都可以：unlink 删的是目录项本身。目录不碰。
             if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) continue;
+            if (stat.size !== markerIdentity.size || stat.mtimeMs !== markerIdentity.mtimeMs) continue;
+            if (markerIdentity.ino && stat.ino !== markerIdentity.ino) continue;
             const removed = await deleteFileIfExists(tmpPath).catch((error) => {
                 appLogger.warn('清理崩溃遗留的隔离文件失败。', error);
                 return false;

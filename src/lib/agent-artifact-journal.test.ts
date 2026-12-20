@@ -7,7 +7,19 @@ import {
 import type { AgentStateStore } from './agent-state-store';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+    chmod,
+    mkdir,
+    mkdtemp,
+    readFile,
+    readdir,
+    realpath,
+    rm,
+    stat,
+    symlink,
+    utimes,
+    writeFile
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -256,6 +268,24 @@ describe('agent artifact pending journal', () => {
         const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 0);
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
+    });
+
+    it('does not sweep a quarantine file whose identity does not match its marker', async () => {
+        // 标记里记的是原来那个文件的身份；临时名下的文件被换过（身份对
+        // 不上）就不能删，那可能是别的批次的结果。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const name = `.orphan-delete-${now - 60 * 60 * 1000}-ffffffffffffffff`;
+        const tmpPath = path.join(outputDir, name);
+        await writeFile(tmpPath, 'swapped-bytes');
+        const fileStat = await stat(tmpPath);
+        await writeFile(
+            `${tmpPath}.verified`,
+            JSON.stringify({ size: fileStat.size, mtimeMs: fileStat.mtimeMs + 1000, ino: fileStat.ino })
+        );
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(name), true);
     });
 
     it('reloads the manifest once for the whole batch instead of per file', async () => {
@@ -539,17 +569,25 @@ describe('agent artifact pending journal', () => {
         const freshName = `.orphan-delete-${now}-bbbbbbbbbbbbbbbb`;
         const stale = path.join(outputDir, staleName);
         const fresh = path.join(outputDir, freshName);
+        const writeMarker = async (target: string) => {
+            const fileStat = await stat(target);
+            await writeFile(
+                `${target}.verified`,
+                JSON.stringify({ size: fileStat.size, mtimeMs: fileStat.mtimeMs, ino: fileStat.ino })
+            );
+        };
         await writeFile(stale, 'stale-bytes');
-        await writeFile(`${stale}.verified`, '1');
         await writeFile(fresh, 'fresh-bytes');
-        await writeFile(`${fresh}.verified`, '1');
         // 老文件刚改名过来（修改时间很旧，但改名时间就是现在）：名字里
         // 的时间戳才是改名时间，这种文件不能当成陈旧残留清掉。
         const old = new Date(now - 60 * 60 * 1000);
         await utimes(stale, old, old);
+        // 标记写在 utimes 之后：它记录的是最终的身份。
+        await writeMarker(stale);
+        await writeMarker(fresh);
         const freshRenamedNow = `.orphan-delete-${now}-cccccccccccccccc`;
         await writeFile(path.join(outputDir, freshRenamedNow), 'old-content-new-name');
-        await writeFile(path.join(outputDir, `${freshRenamedNow}.verified`), '1');
+        await writeMarker(path.join(outputDir, freshRenamedNow));
         await utimes(path.join(outputDir, freshRenamedNow), old, old);
         // 没有身份核对标记的临时名（改名后、核对前崩溃）：可能是别的
         // 批次的文件，清扫不能碰。

@@ -479,7 +479,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     if (path.basename(filepath).startsWith('.orphan-delete-')) {
         // 重试时身份已经核对过（上面的 expected 比对）：补打标记，进程再
         // 崩一次清扫也认得这是我们的文件。
-        await markQuarantineVerified(filepath);
+        await markQuarantineVerified(filepath, before);
         if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(filepath);
         await clearQuarantineMarker(filepath);
@@ -491,9 +491,13 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         path.dirname(filepath),
         `.orphan-delete-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`
     );
+    // 先写标记再改名：改名成功就一定带着「这是哪个文件」的身份信息，
+    // 进程在改名后、核对前崩溃也能被清扫安全回收（身份不符就不删）。
+    await markQuarantineVerified(quarantine, before);
     try {
         await fs.rename(filepath, quarantine);
     } catch (renameError) {
+        await clearQuarantineMarker(quarantine);
         if ((renameError as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'gone' };
         throw renameError;
     }
@@ -520,14 +524,16 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     }
     if (!after) return { kind: 'gone' };
     if (!expected || isSameFileIdentity(after, expected)) {
-        // 身份核对通过（这个临时名下的文件确实是该删的那个）：打标记，
-        // 进程崩溃后清扫才敢删它。身份不匹配的不打标记，清扫不会碰。
-        await markQuarantineVerified(quarantine);
+        // 身份核对通过（这个临时名下的文件确实是该删的那个）：把标记更新
+        // 成核对后的身份。身份不匹配的走下面分支清掉标记，清扫不会碰。
+        await markQuarantineVerified(quarantine, after);
     }
     if (expected && !isSameFileIdentity(after, expected)) {
         // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，
         // 不能删——那可能是另一批已经交付出去的结果。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
+        // 身份不匹配：标记内容不属于这个文件，清掉，免得清扫按标记删错。
+        await clearQuarantineMarker(quarantine);
         if (restored === 'leftover') {
             // 原路径恢复好了（那是别人的文件，不能删）；临时名还留着，
             // 登记它去删这个多出来的名字。
@@ -624,13 +630,21 @@ async function restoreQuarantinedFile(quarantine: string, filepath: string): Pro
     return 'restored';
 }
 
-/** 身份核对通过后写在临时名旁边的标记：崩溃清扫只清带这个标记的临时文件。 */
+/**
+ * 临时名旁边的标记：名字、身份（大小/修改时间/inode）。
+ *
+ * 标记在改名之前就写好，所以「改名成功」必然带着标记；崩溃清扫读标记、
+ * 核验磁盘上这个临时名的身份确实就是标记里那份，才敢删。
+ */
 function quarantineMarkerPath(quarantine: string): string {
     return `${quarantine}.verified`;
 }
 
-async function markQuarantineVerified(quarantine: string): Promise<void> {
-    await fs.writeFile(quarantineMarkerPath(quarantine), '1', 'utf8').catch(() => undefined);
+async function markQuarantineVerified(quarantine: string, identity: FileIdentity): Promise<void> {
+    const payload = JSON.stringify({ size: identity.size, mtimeMs: identity.mtimeMs, ino: identity.ino });
+    await fs.writeFile(quarantineMarkerPath(quarantine), payload, 'utf8').catch((error) => {
+        console.error('写隔离文件标记失败。', error);
+    });
 }
 
 async function clearQuarantineMarker(quarantine: string): Promise<void> {
