@@ -558,16 +558,27 @@ export function resetQuarantineSweepForTests(): void {
  * 隔离名还在、但没有可信标记（或身份对不上）时，没有任何自动路径能回收它。
  * 一条告警说明要人工确认，避免磁盘悄悄只增不减。
  */
+// 只增不减会让长跑进程慢慢攒名字：给个上限，超了丢最早的一条（会再报
+// 一次，换来内存有界）。
+const WARNED_UNRECOVERABLE_ORPHANS_LIMIT = 1024;
 const warnedUnrecoverableOrphans = new Set<string>();
 
+/** 测试用：清空「已告警」记录。 */
 export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedUnrecoverableOrphans.clear();
+}
+
+function rememberWarnedOrphan(entry: string): void {
+    warnedUnrecoverableOrphans.add(entry);
+    if (warnedUnrecoverableOrphans.size <= WARNED_UNRECOVERABLE_ORPHANS_LIMIT) return;
+    const oldest = warnedUnrecoverableOrphans.values().next().value;
+    if (oldest !== undefined) warnedUnrecoverableOrphans.delete(oldest);
 }
 
 function warnUnrecoverableOrphan(entry: string, reason: string): void {
     // 同一个残留每轮都报会刷屏：每个进程只报一次（重启后再报一次，够了）。
     if (warnedUnrecoverableOrphans.has(entry)) return;
-    warnedUnrecoverableOrphans.add(entry);
+    rememberWarnedOrphan(entry);
     appLogger.warn('隔离文件无法自动回收，需要人工确认。', { entry, reason });
 }
 
@@ -695,7 +706,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
             if (entry.startsWith('.orphan-') && !isOrphanKeepName(entry)) {
                 if (!warnedUnrecoverableOrphans.has(entry)) {
-                    warnedUnrecoverableOrphans.add(entry);
+                    rememberWarnedOrphan(entry);
                     appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', {
                         entry,
                         legacy: isLegacyOrphanDeleteName(entry)
