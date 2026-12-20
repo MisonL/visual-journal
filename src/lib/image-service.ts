@@ -511,8 +511,14 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
             // 原处已经被别的文件占了：文件留在临时名下，登记这个临时路径，
             // 后面的重试直接删它，不会变成没人管的孤儿。登记的身份要带
             // 摘要：首次尝试没算过，后面的重试才有得比对。
-            const identity = after.sha256 ? after : await readFileIdentity(quarantine, { withDigest: true });
-            return { kind: 'failed', quarantinePath: quarantine, identity: identity ?? after };
+            // 补算摘要失败也不能把这条路径丢给外层：外层会转去读原路径
+            // 的身份（原路径上可能是别的批次的新文件），登记进去就会误删。
+            // 这里直接用改名前记下的那份身份返回，临时路径继续被跟踪。
+            let identity = after;
+            if (!identity.sha256) {
+                identity = (await readFileIdentity(quarantine, { withDigest: true }).catch(() => undefined)) ?? before;
+            }
+            return { kind: 'failed', quarantinePath: quarantine, identity };
         }
         throw deleteError;
     }

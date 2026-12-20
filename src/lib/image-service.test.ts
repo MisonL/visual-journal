@@ -319,6 +319,49 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('keeps the quarantine path when the digest read fails', async () => {
+        // 补算摘要失败也不能把临时路径丢给外层：外层会转去读原路径的身份
+        // （原路径上可能是别的批次的新文件），登记进去就会误删它。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-digest-fail-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            let failNext = true;
+            setOrphanFileDeleteFailureHookForTests(() => {
+                if (!failNext) return;
+                failNext = false;
+                // 原路径被别的批次占了：放回原处会拿到 EEXIST。
+                void writeFileSync(filepath, 'other-batch');
+                throw new Error('EACCES');
+            });
+            let quarantineReads = 0;
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
+                // 第一次读临时名（看是不是原来那个文件）成功；补算摘要那
+                // 一步（第二次读临时名）才失败。
+                if (!path.basename(target).startsWith('.orphan-delete-')) return;
+                quarantineReads += 1;
+                if (quarantineReads < 2) return;
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            const entries = pendingOrphanFileCleanupEntriesForTests();
+            assert.equal(entries.length, 1);
+            assert.ok(path.basename(entries[0].filepath).startsWith('.orphan-delete-'));
+            // 原路径上是别的批次的新文件：不能按原路径重试（会删错）。
+            assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps the quarantine path when the identity read fails after renaming', async () => {
         // 改名之后读身份失败、而原路径又被别的批次占用：这时不能去读原
         // 路径的身份（那是别人的新文件），只能继续盯着临时路径。

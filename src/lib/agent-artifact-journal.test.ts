@@ -97,6 +97,31 @@ describe('agent artifact pending journal', () => {
         assert.deepEqual(await readdir(journalDir), []);
     });
 
+    it('waits longer than the request TTL when the request record stays unreadable', async () => {
+        // 请求还在跑的时候产物行还没入库；TTL 配得越长，这个等待就要越长，
+        // 否则会在请求还活着的时候删掉它的文件。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'long-lived.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-long-lived', env);
+        const brokenStore = {
+            listArtifactFilepaths: async () => [],
+            getRequest: async () => {
+                throw new Error('request_json 损坏');
+            }
+        } as unknown as AgentStateStore;
+        const longTtlEnv = { ...env, AGENT_REQUEST_TTL_SECONDS: '172800' };
+        // 24 小时后、但 TTL 是 48 小时：请求可能还活着，不能删。
+        const withinTtl = await cleanupPendingAgentArtifacts(brokenStore, longTtlEnv, Date.now() + 30 * 60 * 60 * 1000);
+        assert.equal(withinTtl.deletedCount, 0);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        // 超过 TTL 的两倍：按孤儿回收。
+        const afterTtl = await cleanupPendingAgentArtifacts(brokenStore, longTtlEnv, Date.now() + 200 * 60 * 60 * 1000);
+        assert.equal(afterTtl.deletedCount, 1);
+        await assert.rejects(() => readFile(filepath));
+    });
+
     it('eventually reclaims the file when the request record stays unreadable', async () => {
         // 状态库读不到这条请求（记录损坏）：不能永远跳过，否则它的产物
         // 文件永远回收不掉。超过额外的宽限期后按孤儿回收。

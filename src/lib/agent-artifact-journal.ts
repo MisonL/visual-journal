@@ -34,8 +34,25 @@ const PENDING_AGENT_ARTIFACT_GRACE_MS = 15 * 60 * 1000;
 /**
  * 状态库读不到这条请求时的额外宽限期：正常请求的状态随时能读到，
  * 读不到说明记录本身有问题，超过这个时间还没恢复就按孤儿回收。
+ *
+ * 这个时间要盖过请求自己的存活上限（TTL，可配置）：请求还在跑的时候
+ * 产物行还没入库，那段时间里不能删它的文件。TTL 配得越长，这里就越长。
  */
-const PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_GRACE_MS = 24 * 60 * 60 * 1000;
+const PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_MIN_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/** 请求的存活上限（秒）：产物入库前请求可能一直活着，宽限期要盖过它。 */
+function readRequestTtlSeconds(env: Record<string, string | undefined>): number {
+    const raw = env.AGENT_REQUEST_TTL_SECONDS?.trim();
+    if (!raw) return 24 * 60 * 60;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 24 * 60 * 60;
+    return parsed;
+}
+
+function unknownRequestGraceMs(env: Record<string, string | undefined>): number {
+    const ttlMs = readRequestTtlSeconds(env) * 1000;
+    return Math.max(PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_MIN_GRACE_MS, ttlMs * 2);
+}
 
 export function resolveAgentArtifactJournalDir(env: Record<string, string | undefined> = process.env): string {
     return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(env), JOURNAL_DIR_NAME);
@@ -201,7 +218,7 @@ export async function cleanupPendingAgentArtifacts(
             skippedCount += 1;
             continue;
         }
-        if (requestState === 'unknown' && now - pending.recordedAt < PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_GRACE_MS) {
+        if (requestState === 'unknown' && now - pending.recordedAt < unknownRequestGraceMs(env)) {
             // 状态库读不到这条请求：先按「还在跑」留着，但只留这么久。
             // 记录坏掉的请求如果永远跳过，它的产物文件就永远回收不掉。
             skippedCount += 1;
