@@ -270,6 +270,61 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('does not sweep a file whose digest no longer matches the marker', async () => {
+        // 同大小、同修改时间、同 inode，但内容被原地改过：摘要对不上不删。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const name = `.orphan-delete-${now - 60 * 60 * 1000}-3333333333333333`;
+        const tmpPath = path.join(outputDir, name);
+        await writeFile(tmpPath, 'original-content');
+        const fileStat = await stat(tmpPath);
+        await writeFile(
+            `${tmpPath}.verified`,
+            JSON.stringify({
+                size: fileStat.size,
+                mtimeMs: fileStat.mtimeMs,
+                ino: fileStat.ino,
+                sha256: '0'.repeat(64)
+            })
+        );
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(name), true);
+    });
+
+    it('keeps a fresh marker whose target file does not exist yet', async () => {
+        // 标记在改名之前写好：rename 还没执行时，目标临时名当然不存在，
+        // 这时不能把标记当孤儿清掉。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const markerName = `.orphan-delete-${now}-4444444444444444.verified`;
+        await writeFile(path.join(outputDir, markerName), JSON.stringify({ size: 1, mtimeMs: 1, ino: 1 }));
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(markerName), true);
+    });
+
+    it('keeps sweeping after a marker whose content is not an object', async () => {
+        // 恶意的/损坏的标记内容是 null：读它不能抛异常拖死整轮清扫。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const staleName = `.orphan-delete-${now - 60 * 60 * 1000}-1111111111111111`;
+        const brokenName = `.orphan-delete-${now - 60 * 60 * 1000}-2222222222222222`;
+        await writeFile(path.join(outputDir, staleName), 'stale-bytes');
+        const staleStat = await stat(path.join(outputDir, staleName));
+        await writeFile(
+            path.join(outputDir, `${staleName}.verified`),
+            JSON.stringify({ size: staleStat.size, mtimeMs: staleStat.mtimeMs, ino: staleStat.ino })
+        );
+        await writeFile(path.join(outputDir, brokenName), 'broken-bytes');
+        await writeFile(path.join(outputDir, `${brokenName}.verified`), 'null');
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const remaining = await readdir(outputDir);
+        assert.equal(remaining.includes(staleName), false);
+        assert.equal(remaining.includes(brokenName), true);
+    });
+
     it('does not sweep a quarantine file whose identity does not match its marker', async () => {
         // 标记里记的是原来那个文件的身份；临时名下的文件被换过（身份对
         // 不上）就不能删，那可能是别的批次的结果。
@@ -587,8 +642,8 @@ describe('agent artifact pending journal', () => {
         await writeMarker(fresh);
         const freshRenamedNow = `.orphan-delete-${now}-cccccccccccccccc`;
         await writeFile(path.join(outputDir, freshRenamedNow), 'old-content-new-name');
-        await writeMarker(path.join(outputDir, freshRenamedNow));
         await utimes(path.join(outputDir, freshRenamedNow), old, old);
+        await writeMarker(path.join(outputDir, freshRenamedNow));
         // 没有身份核对标记的临时名（改名后、核对前崩溃）：可能是别的
         // 批次的文件，清扫不能碰。
         const unverified = `.orphan-delete-${now - 60 * 60 * 1000}-eeeeeeeeeeeeeeee`;

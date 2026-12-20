@@ -14,6 +14,7 @@ import {
     pendingOrphanFileCleanupEntriesForTests,
     resetOrphanFileDigestComputationCountForTests,
     resetPendingOrphanFileCleanupForTests,
+    setOrphanFileMarkerWriteFailureHookForTests,
     setOrphanFileQuarantineUnlinkFailureHookForTests,
     runPendingOrphanFileCleanupOnce,
     setOrphanFileDeleteFailureHookForTests,
@@ -29,7 +30,7 @@ import {
 } from './image-service';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -561,9 +562,40 @@ describe('persistOpenAiImages', () => {
             const quarantine = names.find((name) => name.startsWith('.orphan-delete-') && !name.endsWith('.verified'));
             assert.ok(quarantine, '应当留下临时名');
             assert.equal(names.includes(`${quarantine}.verified`), true, '临时名旁边应当有身份标记');
+            const marker = JSON.parse(await readFile(path.join(outputDir, `${quarantine}.verified`), 'utf8')) as {
+                size: number;
+                ino: number;
+            };
+            const quarantineStat = await stat(path.join(outputDir, quarantine));
+            assert.equal(marker.size, quarantineStat.size);
+            assert.equal(marker.ino, quarantineStat.ino);
         } finally {
             setOrphanFileIdentityReadFailureHookForTests(undefined);
             resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the file in place when the identity marker cannot be written', async () => {
+        // 标记写不进去就不能改名：否则改名成功后崩溃会留下没人认领的
+        // 临时名（永久残留）。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-marker-failure-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'image-bytes');
+            setOrphanFileMarkerWriteFailureHookForTests(() => {
+                throw new Error('ENOSPC');
+            });
+            await assert.rejects(() => deleteFileIfIdentityMatches(filepath));
+            assert.deepEqual(await readdir(outputDir), ['image.png']);
+            assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        } finally {
+            setOrphanFileMarkerWriteFailureHookForTests(undefined);
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
         }
@@ -587,6 +619,42 @@ describe('persistOpenAiImages', () => {
             assert.equal((await readdir(outputDir)).includes(`${path.basename(quarantinePath)}.verified`), true);
         } finally {
             setOrphanFileDeleteFailureHookForTests(undefined);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the marker on a changed-file leftover name so cleanup can verify it', async () => {
+        // 身份不匹配但原路径恢复成功、临时名删不掉：这个多出来的名字要
+        // 被登记删除，标记必须更新成核对后的身份，不能提前清掉。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-changed-leftover-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            const expected = await readFileIdentityForTest(filepath);
+            let swapped = false;
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
+                if (swapped || !path.basename(target).startsWith('.orphan-delete-')) return;
+                swapped = true;
+                writeFileSync(target, 'swapped-bytes');
+            });
+            setOrphanFileQuarantineUnlinkFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            const outcome = await deleteFileIfIdentityMatches(filepath, expected);
+            assert.equal(outcome.kind, 'changed');
+            const names = await readdir(outputDir);
+            const quarantine = names.find((name) => name.startsWith('.orphan-delete-') && !name.endsWith('.verified'));
+            assert.ok(quarantine, '应当留下临时名');
+            assert.equal(names.includes(`${quarantine}.verified`), true, '临时名旁边应当保留身份标记');
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
         }

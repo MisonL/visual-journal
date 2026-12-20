@@ -513,6 +513,23 @@ async function deleteCandidateFiles(
  * 进程在改成临时名之后、删掉之前退出时，临时名没有任何持久记录：
  * 这里扫输出目录，把超过宽限期还在的临时名删掉。
  */
+/** 清扫时核验内容摘要用（和产物写盘同一种 sha256）。 */
+async function hashFileForSweep(filepath: string): Promise<string> {
+    const hash = crypto.createHash('sha256');
+    const handle = await fs.open(filepath, 'r');
+    try {
+        const buffer = Buffer.alloc(64 * 1024);
+        for (;;) {
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            hash.update(buffer.subarray(0, bytesRead));
+        }
+    } finally {
+        await handle.close().catch(() => undefined);
+    }
+    return hash.digest('hex');
+}
+
 const QUARANTINE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 let lastQuarantineSweepAt = 0;
 
@@ -536,50 +553,71 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
     const entrySet = new Set(entries);
     let deletedCount = 0;
     for (const entry of entries) {
-        // 名字里带改名时间戳（.orphan-delete-<毫秒>-<hex>）：不能用文件
-        // 修改时间，那是内容修改时间，老文件刚改名过来会被当成陈旧文件。
-        // .orphan-keep-* 是身份不匹配、明确不能删的残留，不归这里管。
-        const match = /^\.orphan-delete-(\d{13,})-[0-9a-f]+$/.exec(entry);
-        if (match) {
-            const renamedAt = Number(match[1]);
-            if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
-            const marker = `${entry}.verified`;
-            // 标记在改名之前就写好了：读它，核验磁盘上的临时名确实就是
-            // 标记里那份文件。没标记或身份对不上（可能是别人的文件）都不删。
-            if (!entrySet.has(marker)) continue;
-            const markerRaw = await fs.readFile(path.join(outputDir, marker), 'utf8').catch(() => undefined);
-            if (!markerRaw) continue;
-            let markerIdentity: { size?: number; mtimeMs?: number; ino?: number };
-            try {
-                markerIdentity = JSON.parse(markerRaw) as { size?: number; mtimeMs?: number; ino?: number };
-            } catch {
+        try {
+            // 名字里带改名时间戳（.orphan-delete-<毫秒>-<hex>）：不能用文件
+            // 修改时间，那是内容修改时间，老文件刚改名过来会被当成陈旧文件。
+            // .orphan-keep-* 是身份不匹配、明确不能删的残留，不归这里管。
+            const match = /^\.orphan-delete-(\d{13,})-[0-9a-f]+$/.exec(entry);
+            if (match) {
+                const renamedAt = Number(match[1]);
+                if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
+                const marker = `${entry}.verified`;
+                // 标记在改名之前就写好了：读它，核验磁盘上的临时名确实就是
+                // 标记里那份文件。没标记或身份对不上（可能是别人的文件）都不删。
+                if (!entrySet.has(marker)) continue;
+                const markerRaw = await fs.readFile(path.join(outputDir, marker), 'utf8').catch(() => undefined);
+                if (!markerRaw) continue;
+                let parsedMarker: unknown;
+                try {
+                    parsedMarker = JSON.parse(markerRaw);
+                } catch {
+                    continue;
+                }
+                // null/数字/字符串（旧格式内容只是 '1'）都没有身份信息：没法核验，不删。
+                if (typeof parsedMarker !== 'object' || parsedMarker === null) continue;
+                const markerIdentity = parsedMarker as {
+                    size?: number;
+                    mtimeMs?: number;
+                    ino?: number;
+                    sha256?: string;
+                };
+                if (typeof markerIdentity.size !== 'number' || typeof markerIdentity.mtimeMs !== 'number') continue;
+                const tmpPath = path.join(outputDir, entry);
+                const stat = await fs.lstat(tmpPath).catch(() => undefined);
+                // 普通文件和符号链接都可以：unlink 删的是目录项本身。目录不碰。
+                if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) continue;
+                if (stat.size !== markerIdentity.size || stat.mtimeMs !== markerIdentity.mtimeMs) continue;
+                if (markerIdentity.ino && stat.ino !== markerIdentity.ino) continue;
+                // 标记里带了内容摘要就以摘要为准（inode 会被复用，只当补充证据）。
+                if (typeof markerIdentity.sha256 === 'string' && markerIdentity.sha256.length > 0) {
+                    const digest = await hashFileForSweep(tmpPath).catch(() => undefined);
+                    if (digest !== markerIdentity.sha256) continue;
+                }
+                const removed = await deleteFileIfExists(tmpPath).catch((error) => {
+                    appLogger.warn('清理崩溃遗留的隔离文件失败。', error);
+                    return false;
+                });
+                if (removed) {
+                    deletedCount += 1;
+                    await deleteFileIfExists(path.join(outputDir, marker)).catch(() => false);
+                }
                 continue;
             }
-            const tmpPath = path.join(outputDir, entry);
-            const stat = await fs.lstat(tmpPath).catch(() => undefined);
-            // 普通文件和符号链接都可以：unlink 删的是目录项本身。目录不碰。
-            if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) continue;
-            if (stat.size !== markerIdentity.size || stat.mtimeMs !== markerIdentity.mtimeMs) continue;
-            if (markerIdentity.ino && stat.ino !== markerIdentity.ino) continue;
-            const removed = await deleteFileIfExists(tmpPath).catch((error) => {
-                appLogger.warn('清理崩溃遗留的隔离文件失败。', error);
-                return false;
-            });
-            if (removed) {
-                deletedCount += 1;
-                await deleteFileIfExists(path.join(outputDir, marker)).catch(() => false);
-            }
-            continue;
-        }
-        // 目标文件已经没了的孤儿标记：顺手清掉。
-        if (entry.endsWith('.verified')) {
-            const target = entry.slice(0, -'.verified'.length);
-            if (!entrySet.has(target)) {
-                const markerStat = await fs.lstat(path.join(outputDir, entry)).catch(() => undefined);
-                if (markerStat?.isFile()) {
-                    await deleteFileIfExists(path.join(outputDir, entry)).catch(() => false);
+            // 目标文件已经没了的孤儿标记：过了宽限期再清，避免删掉另一个
+            // 进程「刚写好标记、还没改名」的活标记。
+            if (entry.endsWith('.verified')) {
+                const target = entry.slice(0, -'.verified'.length);
+                if (!entrySet.has(target)) {
+                    const markerPath = path.join(outputDir, entry);
+                    const markerStat = await fs.lstat(markerPath).catch(() => undefined);
+                    if (!markerStat?.isFile()) continue;
+                    if (now - markerStat.mtimeMs < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
+                    await deleteFileIfExists(markerPath).catch(() => false);
                 }
             }
+        } catch (error) {
+            // 单条目录项读坏了（权限、内容异常）不能拖死整轮清扫。
+            appLogger.warn('清扫隔离文件时跳过一条异常目录项。', { entry, error });
         }
     }
     return deletedCount;

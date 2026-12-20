@@ -493,7 +493,12 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     );
     // 先写标记再改名：改名成功就一定带着「这是哪个文件」的身份信息，
     // 进程在改名后、核对前崩溃也能被清扫安全回收（身份不符就不删）。
-    await markQuarantineVerified(quarantine, before);
+    try {
+        await markQuarantineVerified(quarantine, before);
+    } catch (markerError) {
+        await clearQuarantineMarker(quarantine);
+        throw markerError;
+    }
     try {
         await fs.rename(filepath, quarantine);
     } catch (renameError) {
@@ -532,8 +537,15 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，
         // 不能删——那可能是另一批已经交付出去的结果。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
-        // 身份不匹配：标记内容不属于这个文件，清掉，免得清扫按标记删错。
-        await clearQuarantineMarker(quarantine);
+        if (restored === 'leftover') {
+            // 临时名是那个被换过的文件的重复名字，本来就要删：把标记更新成
+            // 核对后的身份，登记失败或崩溃时清扫也能核验后回收。
+            await markQuarantineVerified(quarantine, after).catch(() => undefined);
+        } else {
+            // 身份不匹配且放不回去：这不是我们的文件，清掉标记，免得清扫
+            // 按旧标记删错（后面会改名成 .orphan-keep-*）。
+            await clearQuarantineMarker(quarantine);
+        }
         if (restored === 'leftover') {
             // 原路径恢复好了（那是别人的文件，不能删）；临时名还留着，
             // 登记它去删这个多出来的名字。
@@ -640,11 +652,23 @@ function quarantineMarkerPath(quarantine: string): string {
     return `${quarantine}.verified`;
 }
 
+let orphanFileMarkerWriteFailureHook: ((quarantine: string) => void) | undefined;
+
+/** 测试用：注入「写标记失败」。 */
+export function setOrphanFileMarkerWriteFailureHookForTests(hook: ((quarantine: string) => void) | undefined): void {
+    orphanFileMarkerWriteFailureHook = hook;
+}
+
 async function markQuarantineVerified(quarantine: string, identity: FileIdentity): Promise<void> {
-    const payload = JSON.stringify({ size: identity.size, mtimeMs: identity.mtimeMs, ino: identity.ino });
-    await fs.writeFile(quarantineMarkerPath(quarantine), payload, 'utf8').catch((error) => {
-        console.error('写隔离文件标记失败。', error);
+    if (orphanFileMarkerWriteFailureHook) orphanFileMarkerWriteFailureHook(quarantine);
+    const payload = JSON.stringify({
+        size: identity.size,
+        mtimeMs: identity.mtimeMs,
+        ino: identity.ino,
+        sha256: identity.sha256
     });
+    // 写不进去就让调用方停手：没有标记的临时名崩溃后没人认领。
+    await fs.writeFile(quarantineMarkerPath(quarantine), payload, 'utf8');
 }
 
 async function clearQuarantineMarker(quarantine: string): Promise<void> {
