@@ -477,6 +477,9 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     // 已经是临时名了：直接删，不要再改成新的随机名。每次重试都改名的话，
     // 删不掉的文件每轮都会多留一个名字。
     if (path.basename(filepath).startsWith('.orphan-delete-')) {
+        // 重试时身份已经核对过（上面的 expected 比对）：补打标记，进程再
+        // 崩一次清扫也认得这是我们的文件。
+        await markQuarantineVerified(filepath);
         if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(filepath);
         await clearQuarantineMarker(filepath);

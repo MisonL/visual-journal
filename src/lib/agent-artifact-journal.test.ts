@@ -388,7 +388,27 @@ describe('agent artifact pending journal', () => {
         const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 0);
         assert.equal(summary.keptCount, 1);
+        assert.equal(summary.skippedCount, 0);
         assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('refreshes the manifest at most once per cleanup even with several aliases', async () => {
+        // 多条别名候选：额外刷新只做一次，不能按候选数重读清单。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        await symlink(root, path.join(root, 'current'));
+        for (const name of ['one.png', 'two.png']) {
+            await writeFile(path.join(outputDir, name), 'image-bytes');
+            await recordPendingAgentArtifact(path.join(root, 'current', 'generated-images', name), 'request-1', env);
+        }
+        let calls = 0;
+        const store = createStore([]);
+        store.listArtifactFilepaths = async () => {
+            calls += 1;
+            return [];
+        };
+        await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(calls, 3);
     });
 
     it('refreshes the manifest for an aliased path before deleting', async () => {

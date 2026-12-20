@@ -381,8 +381,11 @@ async function deleteCandidateFiles(
         onCounts({ deletedCount: 0, keptCount: 0, skippedCount: candidates.length });
         return;
     }
+    let aliasRefreshDone = false;
     const lexicalOutputDir = path.resolve(resolveImageOutputDir(env));
     const realOutputDir = await fs.realpath(lexicalOutputDir).catch(() => lexicalOutputDir);
+    // 输出目录本身用了符号链接写法：库里可能用另一种写法存，需要刷新一次。
+    const outputAliased = realOutputDir !== lexicalOutputDir;
     // 同名文件在清单里用的是符号链接写法吗（父目录字面路径和 realpath
     // 不一样）：只有在确实存在别名时，才为了并发写入的那几行重读清单。
     const hasAliasEvidence = async (snapshot: Set<string>, basename: string): Promise<boolean> => {
@@ -436,7 +439,13 @@ async function deleteCandidateFiles(
             // 清单，把「快照之后以别名写法入库」的那几行也纳入比较。
             const resolvedParent = path.resolve(path.dirname(candidate.filepath));
             const realParent = await fs.realpath(resolvedParent).catch(() => resolvedParent);
-            if (realParent !== resolvedParent || (await hasAliasEvidence(fresh, path.basename(candidate.filepath)))) {
+            const needsAliasRefresh =
+                !aliasRefreshDone &&
+                (outputAliased ||
+                    realParent !== resolvedParent ||
+                    (await hasAliasEvidence(fresh, path.basename(candidate.filepath))));
+            if (needsAliasRefresh) {
+                aliasRefreshDone = true;
                 const latest = await loadManifest();
                 if (!latest) {
                     onCounts({ deletedCount: 0, keptCount: 0, skippedCount: 1 });
@@ -478,8 +487,12 @@ async function deleteCandidateFiles(
                 } catch {
                     recordedAtTheEnd = 'indeterminate';
                 }
-                if (recordedAtTheEnd !== false) {
-                    onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 1 });
+                if (recordedAtTheEnd === 'indeterminate') {
+                    onCounts({ deletedCount: 0, keptCount: 0, skippedCount: 1 });
+                    continue;
+                }
+                if (recordedAtTheEnd) {
+                    onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
                     continue;
                 }
             }

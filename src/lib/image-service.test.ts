@@ -539,6 +539,29 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('marks an already-quarantined file when retrying its deletion', async () => {
+        // 重试已是临时名的文件：身份核对通过后要补标记，进程再崩一次清扫
+        // 才认得它。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-quarantine-remark-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const quarantinePath = path.join(outputDir, `.orphan-delete-${Date.now()}-0123456789abcdef`);
+            await writeFile(quarantinePath, 'orphan-bytes');
+            setOrphanFileDeleteFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await assert.rejects(() => deleteFileIfIdentityMatches(quarantinePath));
+            assert.equal((await readdir(outputDir)).includes(`${path.basename(quarantinePath)}.verified`), true);
+        } finally {
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('renames a blocked changed-file residue to .orphan-keep', async () => {
         // 改名后发现文件被换过、原路径又被别的文件占了：这不是我们的文件，
         // 不能留在 .orphan-delete-* 名下被崩溃清扫删掉。
@@ -601,8 +624,11 @@ describe('persistOpenAiImages', () => {
                 throw new Error('EACCES');
             });
             await assert.rejects(() => deleteFileIfIdentityMatches(quarantinePath));
-            // 还是原来那个临时名，没有多出新的随机名。
-            assert.deepEqual(await readdir(outputDir), ['.orphan-delete-0123456789abcdef']);
+            // 还是原来那个临时名（外加身份核对标记），没有多出新的随机名。
+            assert.deepEqual((await readdir(outputDir)).sort(), [
+                '.orphan-delete-0123456789abcdef',
+                '.orphan-delete-0123456789abcdef.verified'
+            ]);
         } finally {
             setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
             setOrphanFileDeleteFailureHookForTests(undefined);
