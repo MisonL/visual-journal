@@ -173,8 +173,11 @@ async function isPathInsideOutputDir(
         // 失败下不了结论，不能把记录删掉（恢复权限后孤儿就没人管了）。
         if (parentErrorCode !== 'ENOENT' && parentErrorCode !== 'ENOTDIR') return 'indeterminate';
         const lexical = path.resolve(filepath);
-        if (lexical.startsWith(`${resolvedOutputDir}${path.sep}`)) return 'missing';
-        return 'indeterminate';
+        if (!lexical.startsWith(`${resolvedOutputDir}${path.sep}`)) return 'indeterminate';
+        // 字面上就在输出目录内、父目录又解析不出来：这个路径上不会有文件，
+        // 记录删掉。输出目录本身不可用时更早就会拿到 indeterminate（挂载
+        // 点/盘不在的情况在上一层已经兜住）。
+        return 'missing';
     }
     return realParentDir === realOutputDir || realParentDir.startsWith(`${realOutputDir}${path.sep}`)
         ? 'inside'
@@ -380,7 +383,17 @@ async function deleteCandidateFiles(
     }
     const lexicalOutputDir = path.resolve(resolveImageOutputDir(env));
     const realOutputDir = await fs.realpath(lexicalOutputDir).catch(() => lexicalOutputDir);
-    const outputAliased = realOutputDir !== lexicalOutputDir;
+    // 同名文件在清单里用的是符号链接写法吗（父目录字面路径和 realpath
+    // 不一样）：只有在确实存在别名时，才为了并发写入的那几行重读清单。
+    const hasAliasEvidence = async (snapshot: Set<string>, basename: string): Promise<boolean> => {
+        for (const candidate of snapshot) {
+            if (path.basename(candidate) !== basename) continue;
+            const lexicalParent = path.resolve(path.dirname(candidate));
+            const realParent = await fs.realpath(lexicalParent).catch(() => lexicalParent);
+            if (realParent !== lexicalParent) return true;
+        }
+        return false;
+    };
     for (const candidate of candidates) {
         try {
             // 删除前再看一眼日志记录还在不在：产物入库后 clearPending 会删
@@ -414,21 +427,22 @@ async function deleteCandidateFiles(
                 await deleteFileIfExists(candidate.journalPath).catch(() => false);
                 continue;
             }
-            // 符号链接写法不同：路径里有别名时重读一次清单再按 realpath 比。
+            if (fresh.has(candidate.filepath)) {
+                onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
+                await deleteFileIfExists(candidate.journalPath).catch(() => false);
+                continue;
+            }
+            // 只有确实存在别名写法（或本路径本身带别名）时，才重读一次
+            // 清单，把「快照之后以别名写法入库」的那几行也纳入比较。
             const resolvedParent = path.resolve(path.dirname(candidate.filepath));
             const realParent = await fs.realpath(resolvedParent).catch(() => resolvedParent);
-            if (outputAliased || realParent !== resolvedParent) {
+            if (realParent !== resolvedParent || (await hasAliasEvidence(fresh, path.basename(candidate.filepath)))) {
                 const latest = await loadManifest();
                 if (!latest) {
                     onCounts({ deletedCount: 0, keptCount: 0, skippedCount: 1 });
                     continue;
                 }
                 fresh = latest;
-            }
-            if (fresh.has(candidate.filepath)) {
-                onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
-                await deleteFileIfExists(candidate.journalPath).catch(() => false);
-                continue;
             }
             const canonical = await matchesByCanonicalPath(fresh, candidate.filepath);
             if (canonical === 'indeterminate') {
@@ -446,6 +460,28 @@ async function deleteCandidateFiles(
             if (verdict !== 'inside') {
                 onCounts({ deletedCount: 0, keptCount: 0, skippedCount: 1 });
                 continue;
+            }
+            // 最后一次未入库确认，紧贴 unlink：上面这些 await 期间并发请求
+            // 可能刚把产物行写进库并清掉了日志记录。
+            const journalStillThere = await fs
+                .access(candidate.journalPath)
+                .then(() => true)
+                .catch(() => false);
+            if (!journalStillThere) {
+                onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
+                continue;
+            }
+            if (store.hasArtifactFilepath) {
+                let recordedAtTheEnd: boolean | 'indeterminate';
+                try {
+                    recordedAtTheEnd = await store.hasArtifactFilepath(candidate.filepath);
+                } catch {
+                    recordedAtTheEnd = 'indeterminate';
+                }
+                if (recordedAtTheEnd !== false) {
+                    onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 1 });
+                    continue;
+                }
             }
             // 文件可能压根没写出来（登记在写盘前，进程在写盘前退出）：
             // 这种记录直接清掉，不用报错。
@@ -475,29 +511,53 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
     // 崩溃遗留的隔离文件只需要偶尔扫一次：每 30 秒全量列一遍产物目录
     // 在产物多的时候代价太大。进程内的隔离文件本来就有重试链管着。
     if (lastQuarantineSweepAt !== 0 && now - lastQuarantineSweepAt < QUARANTINE_SWEEP_INTERVAL_MS) return 0;
-    lastQuarantineSweepAt = now;
     const outputDir = resolveImageOutputDir(env);
     let entries: string[];
     try {
         entries = await fs.readdir(outputDir);
     } catch {
+        // 目录暂时不可用：不置位，下一次恢复再试。
         return 0;
     }
+    lastQuarantineSweepAt = now;
+    const entrySet = new Set(entries);
     let deletedCount = 0;
     for (const entry of entries) {
         // 名字里带改名时间戳（.orphan-delete-<毫秒>-<hex>）：不能用文件
         // 修改时间，那是内容修改时间，老文件刚改名过来会被当成陈旧文件。
         // .orphan-keep-* 是身份不匹配、明确不能删的残留，不归这里管。
         const match = /^\.orphan-delete-(\d{13,})-[0-9a-f]+$/.exec(entry);
-        if (!match) continue;
-        const renamedAt = Number(match[1]);
-        if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
-        const tmpPath = path.join(outputDir, entry);
-        const stat = await fs.lstat(tmpPath).catch(() => undefined);
-        // 只删普通文件：目录、符号链接都不碰。
-        if (!stat || !stat.isFile()) continue;
-        const removed = await deleteFileIfExists(tmpPath).catch(() => false);
-        if (removed) deletedCount += 1;
+        if (match) {
+            const renamedAt = Number(match[1]);
+            if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
+            const marker = `${entry}.verified`;
+            // 必须有身份核对通过时写的标记：改名之后、核对之前崩溃的
+            // 临时名可能是别的批次的文件，不能凭名字就删。
+            if (!entrySet.has(marker)) continue;
+            const tmpPath = path.join(outputDir, entry);
+            const stat = await fs.lstat(tmpPath).catch(() => undefined);
+            // 普通文件和符号链接都可以：unlink 删的是目录项本身。目录不碰。
+            if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) continue;
+            const removed = await deleteFileIfExists(tmpPath).catch((error) => {
+                appLogger.warn('清理崩溃遗留的隔离文件失败。', error);
+                return false;
+            });
+            if (removed) {
+                deletedCount += 1;
+                await deleteFileIfExists(path.join(outputDir, marker)).catch(() => false);
+            }
+            continue;
+        }
+        // 目标文件已经没了的孤儿标记：顺手清掉。
+        if (entry.endsWith('.verified')) {
+            const target = entry.slice(0, -'.verified'.length);
+            if (!entrySet.has(target)) {
+                const markerStat = await fs.lstat(path.join(outputDir, entry)).catch(() => undefined);
+                if (markerStat?.isFile()) {
+                    await deleteFileIfExists(path.join(outputDir, entry)).catch(() => false);
+                }
+            }
+        }
     }
     return deletedCount;
 }

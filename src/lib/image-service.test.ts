@@ -507,6 +507,38 @@ describe('persistOpenAiImages', () => {
         assert.equal(isSameFileIdentity({ ...base, ino: 5, sha256: 'a' }, { ...base, ino: 6, sha256: 'a' }), true);
     });
 
+    it('marks a verified quarantine name so crash cleanup may delete it', async () => {
+        // 身份核对通过后要留下 .verified 标记：崩溃清扫只清理带标记的
+        // 临时名，没核对过的临时名可能是别人的文件。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-verified-marker-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            setOrphanFileDeleteFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            // 放回原处时临时名也删不掉：临时名才会留在磁盘上被检查。
+            setOrphanFileQuarantineUnlinkFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            const names = await readdir(outputDir);
+            const quarantine = names.find((name) => name.startsWith('.orphan-delete-') && !name.endsWith('.verified'));
+            assert.ok(quarantine, '应当留下临时名');
+            assert.ok(names.includes(`${quarantine}.verified`), '应当留下身份核对标记');
+        } finally {
+            setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('renames a blocked changed-file residue to .orphan-keep', async () => {
         // 改名后发现文件被换过、原路径又被别的文件占了：这不是我们的文件，
         // 不能留在 .orphan-delete-* 名下被崩溃清扫删掉。
@@ -520,13 +552,15 @@ describe('persistOpenAiImages', () => {
             await writeFile(filepath, 'original-bytes');
             const expected = await readFileIdentityForTest(filepath);
             let replaced = false;
-            setOrphanFileIdentityReadFailureHookForTests(async (target) => {
+            // 钩子是同步调用、不 await：这里必须用同步写，否则写入和读身份
+            // 之间没有顺序保证。
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
                 if (replaced) return;
                 if (!path.basename(target).startsWith('.orphan-delete-')) return;
                 replaced = true;
                 // 改名之后、读身份之前：内容被换、原路径被另一个文件占住。
-                await writeFile(target, 'replaced-bytes');
-                await writeFile(filepath, 'squatter-bytes');
+                writeFileSync(target, 'replaced-bytes');
+                writeFileSync(filepath, 'squatter-bytes');
             });
             const outcome = await deleteFileIfIdentityMatches(filepath, expected);
             assert.equal(outcome.kind, 'changed');

@@ -479,6 +479,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     if (path.basename(filepath).startsWith('.orphan-delete-')) {
         if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(filepath);
+        await clearQuarantineMarker(filepath);
         return { kind: 'deleted' };
     }
     // 名字里带改名时间戳：崩溃遗留的临时文件按这个时间算「有多旧」，
@@ -515,6 +516,11 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         throw identityError;
     }
     if (!after) return { kind: 'gone' };
+    if (!expected || isSameFileIdentity(after, expected)) {
+        // 身份核对通过（这个临时名下的文件确实是该删的那个）：打标记，
+        // 进程崩溃后清扫才敢删它。身份不匹配的不打标记，清扫不会碰。
+        await markQuarantineVerified(quarantine);
+    }
     if (expected && !isSameFileIdentity(after, expected)) {
         // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，
         // 不能删——那可能是另一批已经交付出去的结果。
@@ -542,6 +548,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     try {
         if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(quarantine);
+        await clearQuarantineMarker(quarantine);
     } catch (deleteError) {
         // 删不掉就放回原处：文件还在原路径上，后面的重试还能找到它。
         const restored = await restoreQuarantinedFile(quarantine, filepath);
@@ -606,11 +613,25 @@ async function restoreQuarantinedFile(quarantine: string, filepath: string): Pro
     try {
         if (orphanFileQuarantineUnlinkFailureHook) orphanFileQuarantineUnlinkFailureHook(quarantine);
         await deleteFileIfExists(quarantine);
+        await clearQuarantineMarker(quarantine);
     } catch (unlinkError) {
         console.error('删除临时名下的产物文件失败。', unlinkError);
         return 'leftover';
     }
     return 'restored';
+}
+
+/** 身份核对通过后写在临时名旁边的标记：崩溃清扫只清带这个标记的临时文件。 */
+function quarantineMarkerPath(quarantine: string): string {
+    return `${quarantine}.verified`;
+}
+
+async function markQuarantineVerified(quarantine: string): Promise<void> {
+    await fs.writeFile(quarantineMarkerPath(quarantine), '1', 'utf8').catch(() => undefined);
+}
+
+async function clearQuarantineMarker(quarantine: string): Promise<void> {
+    await deleteFileIfExists(quarantineMarkerPath(quarantine)).catch(() => false);
 }
 
 /** 原路径恢复成功但临时名没删掉：把临时名也登记进待清理集合。 */

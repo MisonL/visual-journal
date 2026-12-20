@@ -371,6 +371,50 @@ describe('agent artifact pending journal', () => {
         assert.equal((await readdir(resolveAgentArtifactJournalDir(env))).length, 0);
     });
 
+    it('rechecks the artifact state right before unlinking', async () => {
+        // 中间那几次 await 期间并发请求可能刚入库：unlink 前要再确认一次。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'late.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        const store = createStore([]);
+        let calls = 0;
+        store.hasArtifactFilepath = async () => {
+            calls += 1;
+            // 第一次（删除前主检查）还没入库，最后一次（unlink 前）入库了。
+            return calls >= 2;
+        };
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('refreshes the manifest for an aliased path before deleting', async () => {
+        // 记录用的是符号链接写法，库在快照之后用规范写法把它入库了：
+        // 删除前要重读一次清单，按 realpath 认出来，不能删。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'a.png');
+        await writeFile(filepath, 'image-bytes');
+        await symlink(root, path.join(root, 'current'));
+        const aliasedRecord = path.join(root, 'current', 'generated-images', 'a.png');
+        await recordPendingAgentArtifact(aliasedRecord, 'request-1', env);
+        let calls = 0;
+        const store = createStore([]);
+        store.listArtifactFilepaths = async () => {
+            calls += 1;
+            // 开头快照和删除前的第一次刷新都还没有；别名重读（第三次）
+            // 才看到并发写进来的行。
+            return calls >= 3 ? [filepath] : [];
+        };
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
     it('keeps the journal when the parent directory cannot be resolved temporarily', async () => {
         // 父目录解析失败但文件其实还在（EACCES 之类）：不能当成目录不存在
         // 把记录删掉，否则权限恢复后孤儿没人管。
@@ -476,17 +520,27 @@ describe('agent artifact pending journal', () => {
         const stale = path.join(outputDir, staleName);
         const fresh = path.join(outputDir, freshName);
         await writeFile(stale, 'stale-bytes');
+        await writeFile(`${stale}.verified`, '1');
         await writeFile(fresh, 'fresh-bytes');
+        await writeFile(`${fresh}.verified`, '1');
         // 老文件刚改名过来（修改时间很旧，但改名时间就是现在）：名字里
         // 的时间戳才是改名时间，这种文件不能当成陈旧残留清掉。
         const old = new Date(now - 60 * 60 * 1000);
         await utimes(stale, old, old);
         const freshRenamedNow = `.orphan-delete-${now}-cccccccccccccccc`;
         await writeFile(path.join(outputDir, freshRenamedNow), 'old-content-new-name');
+        await writeFile(path.join(outputDir, `${freshRenamedNow}.verified`), '1');
         await utimes(path.join(outputDir, freshRenamedNow), old, old);
+        // 没有身份核对标记的临时名（改名后、核对前崩溃）：可能是别的
+        // 批次的文件，清扫不能碰。
+        const unverified = `.orphan-delete-${now - 60 * 60 * 1000}-eeeeeeeeeeeeeeee`;
+        await writeFile(path.join(outputDir, unverified), 'unverified-bytes');
         await cleanupPendingAgentArtifacts(createStore([]), env, now);
         const remaining = (await readdir(outputDir)).sort();
-        assert.deepEqual(remaining, [freshName, freshRenamedNow].sort());
+        assert.deepEqual(
+            remaining,
+            [`${freshName}.verified`, `${freshRenamedNow}.verified`, freshName, freshRenamedNow, unverified].sort()
+        );
     });
 
     it('clamps a future recordedAt instead of skipping the record forever', async () => {
