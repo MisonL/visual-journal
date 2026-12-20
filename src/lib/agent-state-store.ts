@@ -150,7 +150,7 @@ export type AgentStateStore = {
     listArtifactFilepaths(): Promise<string[]>;
     /**
      * 单个文件路径是否已经入库（删除未入库产物前的实时检查）。
-     * 不提供时调用方退回清单比对。
+     * 不提供时调用方退回重读整张清单（每次删除前一次，代价更高）。
      */
     hasArtifactFilepath?(filepath: string): Promise<boolean>;
     deleteArtifact(id: string): Promise<boolean>;

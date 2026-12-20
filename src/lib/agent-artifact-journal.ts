@@ -497,22 +497,30 @@ async function deleteCandidateFiles(
                 onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
                 continue;
             }
+            // 终局实时复查：状态库支持单文件查询就用它；没有这个能力的
+            // 实现退回「重读整张清单」，不能因为接口可选就跳过这道。
+            let recordedAtTheEnd: boolean | 'indeterminate';
             if (store.hasArtifactFilepath) {
-                let recordedAtTheEnd: boolean | 'indeterminate';
                 try {
                     recordedAtTheEnd = await store.hasArtifactFilepath(candidate.filepath);
                 } catch {
                     recordedAtTheEnd = 'indeterminate';
                 }
-                if (recordedAtTheEnd === 'indeterminate') {
-                    onCounts({ deletedCount: 0, keptCount: 0, skippedCount: 1 });
-                    continue;
-                }
-                if (recordedAtTheEnd) {
-                    onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
-                    continue;
-                }
+            } else {
+                const latest = await loadManifest();
+                recordedAtTheEnd = latest ? latest.has(candidate.filepath) : 'indeterminate';
             }
+            if (recordedAtTheEnd === 'indeterminate') {
+                onCounts({ deletedCount: 0, keptCount: 0, skippedCount: 1 });
+                continue;
+            }
+            if (recordedAtTheEnd) {
+                onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
+                continue;
+            }
+            // 这里到 unlink 之间仍有最后一次 await 的窗口（并发入库 + 清日志
+            // 恰好落在其中）。不引入数据库侧锁就只能把它缩到一个系统调用，
+            // 入库方的租约/终态围栏是另一道保护。
             // 文件可能压根没写出来（登记在写盘前，进程在写盘前退出）：
             // 这种记录直接清掉，不用报错。
             const removed = await deleteFileIfExists(candidate.filepath);

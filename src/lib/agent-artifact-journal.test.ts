@@ -569,6 +569,26 @@ describe('agent artifact pending journal', () => {
         assert.equal((await readdir(outputDir)).includes(name), true);
     });
 
+    it('falls back to a final manifest read when the store has no single-file query', async () => {
+        // 存储实现没有 hasArtifactFilepath：终局复查要退回重读清单，不能跳过。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'late.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        let calls = 0;
+        const store = createStore([]);
+        store.listArtifactFilepaths = async () => {
+            calls += 1;
+            // 开头快照、删除前刷新都没有；终局复查那一次才有。
+            return calls >= 3 ? [filepath] : [];
+        };
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
     it('reloads the manifest once for the whole batch instead of per file', async () => {
         // 多个待清理记录：整轮清理读两次清单（开头快照 + 删除前刷新），
         // 不会每个文件都重读整张清单。
@@ -585,6 +605,7 @@ describe('agent artifact pending journal', () => {
             listCalls += 1;
             return [];
         };
+        store.hasArtifactFilepath = async () => false;
         const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 3);
         assert.equal(listCalls, 2);
@@ -718,6 +739,7 @@ describe('agent artifact pending journal', () => {
             calls += 1;
             return [];
         };
+        store.hasArtifactFilepath = async () => false;
         await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
         assert.equal(calls, 3);
     });
