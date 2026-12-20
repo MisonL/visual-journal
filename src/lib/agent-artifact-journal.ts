@@ -754,15 +754,16 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             if (isOrphanMarkerTmpName(entry)) {
                 const tmpMarkerPath = path.join(outputDir, entry);
                 const tmpStat = await fs.lstat(tmpMarkerPath).catch(() => undefined);
-                if (
-                    tmpStat?.isFile() &&
-                    now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS &&
-                    (await readsAsMarkerFile(tmpMarkerPath))
-                ) {
-                    await deleteFileIfExists(tmpMarkerPath).catch((error) => {
-                        appLogger.warn('清理隔离文件标记的临时文件失败。', error);
-                        return false;
-                    });
+                if (tmpStat?.isFile() && now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS) {
+                    if (await readsAsMarkerFile(tmpMarkerPath)) {
+                        await deleteFileIfExists(tmpMarkerPath).catch((error) => {
+                            appLogger.warn('清理隔离文件标记的临时文件失败。', error);
+                            return false;
+                        });
+                    } else {
+                        // 认不出内容：不删，但要说出来，别静默留着。
+                        warnJournalEntryOnce(entry, '标记临时文件内容不认领');
+                    }
                 }
                 continue;
             }

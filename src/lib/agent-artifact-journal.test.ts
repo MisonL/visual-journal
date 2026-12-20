@@ -268,6 +268,24 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('warns about a stale marker temp file whose content is not ours', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const name = `.orphan-delete-${now - 30 * 60 * 60 * 1000}-cdcdcdcdcdcdcdcd.verified.tmp-1234-abcd`;
+        const tmpPath = path.join(outputDir, name);
+        await writeFile(tmpPath, 'not-a-marker');
+        const old = new Date(now - 30 * 60 * 60 * 1000);
+        await utimes(tmpPath, old, old);
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(name), true);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+        );
+        assert.equal(warnings.length, 1);
+    });
+
     it('keeps an orphan marker whose content is not one of ours', async () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
