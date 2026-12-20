@@ -284,8 +284,9 @@ export async function cleanupPendingAgentArtifacts(
                 if (stat && now - stat.mtimeMs > PENDING_AGENT_ARTIFACT_GRACE_MS) {
                     await deleteFileIfExists(tmpPath).catch(() => false);
                 }
-            } else {
-                // 认不出来的杂项（.DS_Store、手写文件等）：不删，但要说出来。
+            } else if (!JOURNAL_JUNK_NAMES.has(entry)) {
+                // 认不出来的杂项（手写文件等）：不删，但要说出来。系统随手
+                // 生成的 .DS_Store 之类不报，免得盖住真问题。
                 warnJournalEntryOnce(entry, '不是待清理记录也不是临时文件');
             }
             continue;
@@ -584,12 +585,26 @@ function warnIndeterminatePathOnce(filepath: string): void {
     appLogger.warn('待清理产物的路径暂时无法判定，记录继续保留。', { filepath });
 }
 
-const warnedJournalEntries = new Set<string>();
+const warnedJournalEntries = new Map<string, number>();
+const JOURNAL_ENTRY_REWARN_MS = 24 * 60 * 60 * 1000;
+// 系统随手生成的杂项，不是待清理记录，也不是产物，报它们只会制造噪声。
+const JOURNAL_JUNK_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
-/** 待清理目录里的异常条目：每个进程每条只报一次。 */
+/**
+ * 待清理目录里的异常条目：同一「条目 + 原因」每天最多报一次。
+ *
+ * 常驻进程跑几周也不会彻底没信号，同时不会每轮刷屏。key 带原因：同一个
+ * 文件先被当成杂项报过，之后读不到时仍然会再报。
+ */
 function warnJournalEntryOnce(entry: string, reason: string): void {
-    if (warnedJournalEntries.has(entry)) return;
-    rememberBounded(warnedJournalEntries, entry, WARNED_INDETERMINATE_LIMIT);
+    const key = `${entry}\u0000${reason}`;
+    const lastWarnedAt = warnedJournalEntries.get(key);
+    if (lastWarnedAt !== undefined && Date.now() - lastWarnedAt < JOURNAL_ENTRY_REWARN_MS) return;
+    warnedJournalEntries.set(key, Date.now());
+    if (warnedJournalEntries.size > WARNED_INDETERMINATE_LIMIT) {
+        const oldest = warnedJournalEntries.keys().next().value;
+        if (oldest !== undefined) warnedJournalEntries.delete(oldest);
+    }
     appLogger.warn('待清理目录里有无法处理的条目，需要人工确认。', { entry, reason });
 }
 

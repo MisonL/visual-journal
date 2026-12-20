@@ -325,6 +325,7 @@ describe('agent artifact pending journal', () => {
             (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
         );
         const reasons = warnings.map((entry) => JSON.stringify(entry.context));
+        assert.equal(warnings.length, 2, '两条异常条目各报一条');
         assert.equal(
             reasons.some((reason) => reason.includes('记录暂时读不到')),
             true
@@ -333,6 +334,18 @@ describe('agent artifact pending journal', () => {
             reasons.some((reason) => reason.includes('不是待清理记录')),
             true
         );
+    });
+
+    it('does not warn about OS junk in the journal directory', async () => {
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        await mkdir(journalDir, { recursive: true });
+        await writeFile(path.join(journalDir, '.DS_Store'), 'junk');
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+        );
+        assert.equal(warnings.length, 0);
     });
 
     it('warns when a cleanup path cannot be resolved', async () => {
