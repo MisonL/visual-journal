@@ -427,6 +427,38 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('still checks the inode when one side has no digest', async () => {
+        // 摘要读失败时回退到只比大小和修改时间会放行同大小的替换文件；
+        // 退一步至少拿 inode 当补充证据。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-ino-fallback-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const original = path.join(outputDir, 'original.png');
+            const replacement = path.join(outputDir, 'replacement.png');
+            await writeFile(original, 'original-bytes');
+            await writeFile(replacement, 'replaced-bytes');
+            // 整秒时间戳，两边修改时间严格相等，只有 inode 不同。
+            await utimes(original, 1700000000, 1700000000);
+            await utimes(replacement, 1700000000, 1700000000);
+            const identity = await readFileIdentityForTest(original);
+            // 两个文件同时存在，inode 不会撞（删掉再建时才可能被系统复用）。
+            const replacementIdentity = await readFileIdentityForTest(replacement);
+            assert.equal(replacementIdentity.mtimeMs, identity.mtimeMs);
+            assert.equal(replacementIdentity.size, identity.size);
+            assert.notEqual(replacementIdentity.ino, identity.ino);
+            // 去掉摘要（模拟登记时摘要没算出来）后仍应认出不是同一个文件。
+            const outcome = await deleteFileIfIdentityMatches(replacement, { ...identity, sha256: '' });
+            assert.equal(outcome.kind, 'changed');
+            assert.equal(await readFile(replacement, 'utf8'), 'replaced-bytes');
+        } finally {
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('does not compute the content digest on the first attempt', async () => {
         // 首次尝试没有可比对的身份：读一遍几 MB 的图算摘要是白花的 IO。
         const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-digest-cost-'));

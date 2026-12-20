@@ -258,7 +258,7 @@ export function pendingOrphanFileCleanupEntriesForTests(): { filepath: string; a
         attempts: entry.attempts
     }));
 }
-export type FileIdentity = { size: number; mtimeMs: number; sha256: string };
+export type FileIdentity = { size: number; mtimeMs: number; ino: number; sha256: string };
 type PendingOrphanFile = { filepath: string; identity: FileIdentity | undefined; attempts: number };
 const pendingOrphanFileCleanup = new Map<string, PendingOrphanFile>();
 let orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -401,7 +401,7 @@ export async function readFileIdentity(
         // 没有要跟别的身份比对时不用算摘要：读一遍几 MB 的图只为拿个
         // 「是不是同一个文件」的结论，是白花的 IO。
         const sha256 = options?.withDigest === false ? '' : await hashFileContents(filepath);
-        return { size: stat.size, mtimeMs: stat.mtimeMs, sha256 };
+        return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino, sha256 };
     } catch (error) {
         // 只有「文件不在了」才当作没有；权限、IO 错误这类读不到状态的
         // 情况当成「读不到」，不能当成文件已经没了（那样就再也不会删）。
@@ -527,9 +527,12 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
 
 function isSameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
     if (left.size !== right.size || left.mtimeMs !== right.mtimeMs) return false;
-    // 没算摘要的一方不比摘要（摘要只在需要比对时才算）。
-    if (!left.sha256 || !right.sha256) return true;
-    return left.sha256 === right.sha256;
+    // 双方都有摘要时以摘要为准；只有一方没有摘要（摘要读失败的回退）时，
+    // 至少再比一下 inode。inode 会被系统复用，所以它只在没有摘要的
+    // 这条回退路径上当补充证据，不单独作为判断依据。
+    if (left.sha256 && right.sha256) return left.sha256 === right.sha256;
+    if (left.ino > 0 && right.ino > 0) return left.ino === right.ino;
+    return true;
 }
 
 /**

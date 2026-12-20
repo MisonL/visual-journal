@@ -106,8 +106,14 @@ export async function recordPendingAgentArtifact(
     await fs.mkdir(path.dirname(journalPath), { recursive: true });
     const payload: PendingAgentArtifact = { filepath, requestId, recordedAt: Date.now() };
     const tmpPath = `${journalPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-    await fs.writeFile(tmpPath, JSON.stringify(payload), 'utf8');
-    await fs.rename(tmpPath, journalPath);
+    try {
+        await fs.writeFile(tmpPath, JSON.stringify(payload), 'utf8');
+        await fs.rename(tmpPath, journalPath);
+    } catch (error) {
+        // 写临时文件或改名失败：把临时文件清掉，不留半截记录在目录里。
+        await deleteFileIfExists(tmpPath).catch(() => false);
+        throw error;
+    }
 }
 
 /** 产物行入库成功后把对应的待清理记录去掉。 */
@@ -183,7 +189,18 @@ export async function cleanupPendingAgentArtifacts(
     let keptCount = 0;
     let skippedCount = 0;
     for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
+        if (!entry.endsWith('.json')) {
+            // 写一半留下的临时文件（*.json.tmp-*）：进程在中途退出时不会
+            // 有人来收尾。等过宽限期还在的话按残留删掉。
+            if (entry.includes('.json.tmp-')) {
+                const tmpPath = path.join(journalDir, entry);
+                const stat = await fs.stat(tmpPath).catch(() => undefined);
+                if (stat && now - stat.mtimeMs > PENDING_AGENT_ARTIFACT_GRACE_MS) {
+                    await deleteFileIfExists(tmpPath).catch(() => false);
+                }
+            }
+            continue;
+        }
         const journalPath = path.join(journalDir, entry);
         const read = await readPendingAgentArtifact(journalPath);
         if (read.kind === 'missing') continue;
@@ -200,6 +217,12 @@ export async function cleanupPendingAgentArtifacts(
             continue;
         }
         const pending = read.record;
+        if (!(pending.recordedAt > 0)) {
+            // 记录里没有可用时间（手写坏或旧格式）：拿记录文件的修改时间
+            // 顶上。否则时间当成 0，两道宽限期全部失效，请求还在跑也会删。
+            const stat = await fs.stat(journalPath).catch(() => undefined);
+            pending.recordedAt = stat?.mtimeMs ?? now;
+        }
         if (recordedFilepaths.has(pending.filepath)) {
             // 已经入库：文件是正式产物，只是记录没清掉。
             keptCount += 1;
@@ -225,9 +248,27 @@ export async function cleanupPendingAgentArtifacts(
             continue;
         }
         if (!isPathInsideOutputDir(pending.filepath, env)) {
+            // 指向图片目录外的记录不能删文件（记录被改坏时不能拿它删任意路径），
+            // 但它也不会变成可删的：删掉记录本身，不要每轮恢复都重试一遍。
             appLogger.error('待清理的 Agent 产物文件位于图片目录之外，放弃删除。', {
                 filepath: pending.filepath
             });
+            await deleteFileIfExists(journalPath).catch(() => false);
+            continue;
+        }
+        // 删除前再查一次产物清单：快照之后、删除之前的这段时间里，这次请求
+        // 可能已经把产物行写进库里了（正在交付的文件不能删）。
+        let latestFilepaths: Set<string>;
+        try {
+            latestFilepaths = new Set(await store.listArtifactFilepaths());
+        } catch (error) {
+            appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', error);
+            skippedCount += 1;
+            continue;
+        }
+        if (latestFilepaths.has(pending.filepath)) {
+            keptCount += 1;
+            await deleteFileIfExists(journalPath).catch(() => false);
             continue;
         }
         try {
