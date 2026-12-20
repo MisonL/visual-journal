@@ -5,6 +5,7 @@ import {
     resolveAgentArtifactJournalDir
 } from './agent-artifact-journal';
 import type { AgentStateStore } from './agent-state-store';
+import { readAppLogEntries } from './app-logger';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
@@ -285,6 +286,71 @@ describe('agent artifact pending journal', () => {
         const remaining = await readdir(outputDir);
         assert.equal(remaining.includes(staleName), false);
         assert.equal(remaining.includes(freshName), true);
+    });
+
+    it('does not warn about keep residues or live markers', async () => {
+        // keep 是有意保留的终态；活标记的目标还在。两者都不该报「无法回收」。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const keepName = `.orphan-keep-${now}-aaaaaaaaaaaaaaaa`;
+        await writeFile(path.join(outputDir, keepName), 'kept-bytes');
+        await writeFile(
+            path.join(outputDir, `${keepName}.verified`),
+            JSON.stringify({ size: 10, mtimeMs: now, ino: 1, sourcePath: '/x/y.png' })
+        );
+        const quarantineName = `.orphan-delete-${now - 20 * 60 * 1000}-bbbbbbbbbbbbbbbb`;
+        await writeFile(path.join(outputDir, quarantineName), 'quarantine-bytes');
+        const quarantineStat = await stat(path.join(outputDir, quarantineName));
+        await writeFile(
+            path.join(outputDir, `${quarantineName}.verified`),
+            JSON.stringify({
+                size: quarantineStat.size,
+                mtimeMs: quarantineStat.mtimeMs,
+                ino: quarantineStat.ino,
+                sha256: 'f'.repeat(64)
+            })
+        );
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
+        );
+        assert.equal(warnings.length, 0, '正常条目不应产生无法回收告警');
+        // 宽限期内的隔离文件不能被清扫。
+        assert.equal((await readdir(outputDir)).includes(quarantineName), true);
+        assert.equal((await readdir(outputDir)).includes(keepName), true);
+    });
+
+    it('cleans keep and legacy marker temp files after the grace period', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const old = new Date(now - 30 * 60 * 60 * 1000);
+        const names = [
+            `.orphan-keep-${now - 30 * 60 * 60 * 1000}-cccccccccccccccc.verified.tmp-1234-abcd`,
+            `.orphan-delete-0123456789abcdef.verified.tmp-1234-ef01`
+        ];
+        for (const name of names) {
+            const target = path.join(outputDir, name);
+            await writeFile(target, '{}');
+            await utimes(target, old, old);
+        }
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const remaining = await readdir(outputDir);
+        for (const name of names) assert.equal(remaining.includes(name), false);
+    });
+
+    it('cleans a legacy marker whose target file is gone', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const markerName = '.orphan-delete-0123456789abcdef.verified';
+        const markerPath = path.join(outputDir, markerName);
+        await writeFile(markerPath, JSON.stringify({ size: 1, mtimeMs: 1, ino: 1 }));
+        const old = new Date(now - 30 * 60 * 60 * 1000);
+        await utimes(markerPath, old, old);
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(markerName), false);
     });
 
     it('sweeps each output directory with its own throttle', async () => {

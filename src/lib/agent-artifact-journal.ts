@@ -2,8 +2,10 @@ import { deleteFileIfExists } from './agent-file-utils';
 import type { AgentStateStore } from './agent-state-store';
 import { appLogger } from './app-logger';
 import {
+    isOrphanKeepName,
     isOrphanMarkerName,
     isOrphanMarkerTmpName,
+    ORPHAN_MARKER_SUFFIX,
     ORPHAN_MARKER_TMP_MARK,
     parseOrphanDeleteRenamedAt
 } from './orphan-file-naming';
@@ -552,7 +554,7 @@ export function resetQuarantineSweepForTests(): void {
 }
 
 async function cleanupAbandonedQuarantineFiles(env: Record<string, string | undefined>, now: number): Promise<number> {
-    // 崩溃遗留的隔离文件只需要偶尔扫一次：每 30 秒全量列一遍产物目录
+    // 崩溃遗留的隔离文件只需要偶尔扫一次：每条恢复都全量列一遍产物目录
     // 在产物多的时候代价太大。进程内的隔离文件本来就有重试链管着。
     const outputDir = resolveImageOutputDir(env);
     const lastSweepAt = lastQuarantineSweepAt.get(outputDir) ?? 0;
@@ -614,6 +616,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                 if (removed) {
                     deletedCount += 1;
                     await deleteFileIfExists(path.join(outputDir, marker)).catch(() => false);
+                    entrySet.delete(marker);
                 }
                 continue;
             }
@@ -633,7 +636,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 目标文件已经没了的孤儿标记：过了宽限期再清，避免删掉另一个
             // 进程「刚写好标记、还没改名」的活标记。
             if (isOrphanMarkerName(entry)) {
-                const target = entry.slice(0, -'.verified'.length);
+                const target = entry.slice(0, -ORPHAN_MARKER_SUFFIX.length);
                 if (!entrySet.has(target)) {
                     const markerPath = path.join(outputDir, entry);
                     const markerStat = await fs.lstat(markerPath).catch(() => undefined);
@@ -642,9 +645,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                     await deleteFileIfExists(markerPath).catch(() => false);
                 }
             }
+            // 标记分支自成一路：不管删没删都要离开，不能落到下面的未归类告警。
+            if (isOrphanMarkerName(entry)) continue;
             // 认不出来的 .orphan-* 名字（旧版本遗留的无标记临时名、命名
             // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
-            if (entry.startsWith('.orphan-')) {
+            if (entry.startsWith('.orphan-') && !isOrphanKeepName(entry)) {
                 appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', { entry });
             }
         } catch (error) {
