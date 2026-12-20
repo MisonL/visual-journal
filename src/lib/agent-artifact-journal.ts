@@ -600,6 +600,8 @@ async function readsAsMarkerFile(filepath: string): Promise<boolean> {
     }
 }
 
+let warnedKeepResidues = false;
+
 const warnedJournalPaths = new Set<string>();
 
 /** 待清理记录无法判断能否删除时：每个进程每路径报一次，交给人工确认。 */
@@ -640,6 +642,7 @@ export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedIndeterminatePaths.clear();
     warnedJournalEntries.clear();
     warnedJournalPaths.clear();
+    warnedKeepResidues = false;
 }
 
 function rememberWarnedOrphan(entry: string): void {
@@ -779,7 +782,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                 if (!entrySet.has(target)) {
                     const markerPath = path.join(outputDir, entry);
                     const markerStat = await fs.lstat(markerPath).catch(() => undefined);
-                    if (!markerStat?.isFile()) continue;
+                    if (!markerStat) continue;
+                    if (!markerStat.isFile()) {
+                        warnJournalEntryOnce(entry, '孤儿标记名不是普通文件');
+                        continue;
+                    }
                     if (now - markerStat.mtimeMs < QUARANTINE_ORPHAN_MARKER_GRACE_MS) continue;
                     // 只清「看起来确实是我们写的标记」：别的同名文件不碰。
                     if (!(await readsAsMarkerFile(markerPath))) {
@@ -793,7 +800,16 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             if (isOrphanMarkerName(entry)) continue;
             // 认不出来的 .orphan-* 名字（旧版本遗留的无标记临时名、命名
             // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
-            if (entry.startsWith('.orphan-') && !isOrphanKeepName(entry)) {
+            if (isOrphanKeepName(entry)) {
+                // keep 是有意保留的终态，但不等于永远不用管：至少告诉人
+                // 「有这种残留」，每个进程汇总一次，不按文件刷屏。
+                if (!warnedKeepResidues) {
+                    warnedKeepResidues = true;
+                    appLogger.warn('检测到 .orphan-keep-* 保留残留，需要人工确认是否可以清理。', { entry });
+                }
+                continue;
+            }
+            if (entry.startsWith('.orphan-')) {
                 if (!warnedUnrecoverableOrphans.has(entry)) {
                     rememberWarnedOrphan(entry);
                     appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', {

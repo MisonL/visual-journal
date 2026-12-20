@@ -265,6 +265,21 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('warns about a non-file occupying an orphan marker name', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const name = `.orphan-delete-${now - 30 * 60 * 60 * 1000}-efefefefefefefef.verified`;
+        await mkdir(path.join(outputDir, name));
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+        );
+        assert.equal(warnings.length, 1);
+        assert.equal((await readdir(outputDir)).includes(name), true);
+    });
+
     it('warns about a non-file occupying a marker temp name', async () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
@@ -349,6 +364,10 @@ describe('agent artifact pending journal', () => {
             (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
         );
         assert.equal(warnings.length, 0, '正常条目不应产生无法回收告警');
+        const keepNotes = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
+        );
+        assert.equal(keepNotes.length, 1, '保留残留汇总告警只报一次');
         assert.equal((await readdir(outputDir)).includes(quarantineName), true);
         assert.equal((await readdir(outputDir)).includes(keepName), true);
     });
