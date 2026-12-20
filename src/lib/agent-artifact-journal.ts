@@ -284,6 +284,9 @@ export async function cleanupPendingAgentArtifacts(
                 if (stat && now - stat.mtimeMs > PENDING_AGENT_ARTIFACT_GRACE_MS) {
                     await deleteFileIfExists(tmpPath).catch(() => false);
                 }
+            } else {
+                // 认不出来的杂项（.DS_Store、手写文件等）：不删，但要说出来。
+                warnJournalEntryOnce(entry, '不是待清理记录也不是临时文件');
             }
             continue;
         }
@@ -292,6 +295,8 @@ export async function cleanupPendingAgentArtifacts(
         if (read.kind === 'missing') continue;
         if (read.kind === 'unreadable') {
             // 暂时读不到（权限、IO 错误）：先留着，下一轮再读。
+            // 一直读不到就是永久留盘，得让人知道。
+            warnJournalEntryOnce(entry, '记录暂时读不到');
             skippedCount += 1;
             continue;
         }
@@ -579,12 +584,22 @@ function warnIndeterminatePathOnce(filepath: string): void {
     appLogger.warn('待清理产物的路径暂时无法判定，记录继续保留。', { filepath });
 }
 
+const warnedJournalEntries = new Set<string>();
+
+/** 待清理目录里的异常条目：每个进程每条只报一次。 */
+function warnJournalEntryOnce(entry: string, reason: string): void {
+    if (warnedJournalEntries.has(entry)) return;
+    rememberBounded(warnedJournalEntries, entry, WARNED_INDETERMINATE_LIMIT);
+    appLogger.warn('待清理目录里有无法处理的条目，需要人工确认。', { entry, reason });
+}
+
 const warnedUnrecoverableOrphans = new Set<string>();
 
 /** 测试用：清空「已告警」记录。 */
 export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedUnrecoverableOrphans.clear();
     warnedIndeterminatePaths.clear();
+    warnedJournalEntries.clear();
 }
 
 function rememberWarnedOrphan(entry: string): void {

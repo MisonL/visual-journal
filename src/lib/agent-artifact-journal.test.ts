@@ -314,6 +314,27 @@ describe('agent artifact pending journal', () => {
         assert.equal((await readdir(outputDir)).includes(keepName), true);
     });
 
+    it('warns about unreadable records and stray files in the journal directory', async () => {
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        await mkdir(journalDir, { recursive: true });
+        await mkdir(path.join(journalDir, 'blocked.json'));
+        await writeFile(path.join(journalDir, 'README.txt'), 'not a record');
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+        );
+        const reasons = warnings.map((entry) => JSON.stringify(entry.context));
+        assert.equal(
+            reasons.some((reason) => reason.includes('记录暂时读不到')),
+            true
+        );
+        assert.equal(
+            reasons.some((reason) => reason.includes('不是待清理记录')),
+            true
+        );
+    });
+
     it('warns when a cleanup path cannot be resolved', async () => {
         // 输出目录解析不出来：记录留着，但长期这样就是永久留盘，要有信号。
         const missingEnv = { WORKBENCH_ROOT: root, IMAGE_OUTPUT_DIR: 'missing-images' };
