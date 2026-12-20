@@ -1,6 +1,7 @@
 import {
     cleanupPendingAgentArtifacts,
     resetQuarantineSweepForTests,
+    resetUnrecoverableOrphanWarningsForTests,
     recordPendingAgentArtifact,
     resolveAgentArtifactJournalDir
 } from './agent-artifact-journal';
@@ -39,6 +40,7 @@ describe('agent artifact pending journal', () => {
         env = { WORKBENCH_ROOT: root, IMAGE_OUTPUT_DIR: 'generated-images' };
         // 产物服务用的是进程环境：这里也要指向同一个目录。
         resetQuarantineSweepForTests();
+        resetUnrecoverableOrphanWarningsForTests();
         originalWorkbenchRoot = process.env.WORKBENCH_ROOT;
         process.env.WORKBENCH_ROOT = root;
         process.env.IMAGE_OUTPUT_DIR = 'generated-images';
@@ -310,6 +312,28 @@ describe('agent artifact pending journal', () => {
         assert.equal(warnings.length, 0, '正常条目不应产生无法回收告警');
         assert.equal((await readdir(outputDir)).includes(quarantineName), true);
         assert.equal((await readdir(outputDir)).includes(keepName), true);
+    });
+
+    it('warns about a stuck quarantine residue only once per process', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const quarantineName = `.orphan-delete-${now - 60 * 60 * 1000}-eeeeeeeeeeeeeeee`;
+        await writeFile(path.join(outputDir, quarantineName), 'quarantine-bytes');
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const first = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
+        );
+        assert.equal(first.length, 1);
+        // 第二轮（下个清扫周期）不应再报同一条。
+        clearAppLogEntriesForTest();
+        resetQuarantineSweepForTests();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now + 60 * 60 * 1000);
+        const second = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
+        );
+        assert.equal(second.length, 0);
     });
 
     it('warns about an aged quarantine file whose marker is missing', async () => {

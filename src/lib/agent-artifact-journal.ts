@@ -558,7 +558,16 @@ export function resetQuarantineSweepForTests(): void {
  * 隔离名还在、但没有可信标记（或身份对不上）时，没有任何自动路径能回收它。
  * 一条告警说明要人工确认，避免磁盘悄悄只增不减。
  */
+const warnedUnrecoverableOrphans = new Set<string>();
+
+export function resetUnrecoverableOrphanWarningsForTests(): void {
+    warnedUnrecoverableOrphans.clear();
+}
+
 function warnUnrecoverableOrphan(entry: string, reason: string): void {
+    // 同一个残留每轮都报会刷屏：每个进程只报一次（重启后再报一次，够了）。
+    if (warnedUnrecoverableOrphans.has(entry)) return;
+    warnedUnrecoverableOrphans.add(entry);
     appLogger.warn('隔离文件无法自动回收，需要人工确认。', { entry, reason });
 }
 
@@ -685,10 +694,13 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 认不出来的 .orphan-* 名字（旧版本遗留的无标记临时名、命名
             // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
             if (entry.startsWith('.orphan-') && !isOrphanKeepName(entry)) {
-                appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', {
-                    entry,
-                    legacy: isLegacyOrphanDeleteName(entry)
-                });
+                if (!warnedUnrecoverableOrphans.has(entry)) {
+                    warnedUnrecoverableOrphans.add(entry);
+                    appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', {
+                        entry,
+                        legacy: isLegacyOrphanDeleteName(entry)
+                    });
+                }
             }
         } catch (error) {
             // 单条目录项读坏了（权限、内容异常）不能拖死整轮清扫。
