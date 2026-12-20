@@ -484,7 +484,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         const restored = await restoreQuarantinedFile(quarantine, filepath);
         if (restored === 'leftover') {
             // 原路径恢复好了，临时名还留着：两边都登记。
-            registerQuarantineLeftover(quarantine, before);
+            registerQuarantineLeftover(quarantine, before, pendingOrphanFileCleanup.get(filepath)?.attempts ?? 0);
             throw identityError;
         }
         if (restored === 'blocked') {
@@ -502,7 +502,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         if (restored === 'leftover') {
             // 原路径恢复好了（那是别人的文件，不能删）；临时名还留着，
             // 登记它去删这个多出来的名字。
-            registerQuarantineLeftover(quarantine, after);
+            registerQuarantineLeftover(quarantine, after, pendingOrphanFileCleanup.get(filepath)?.attempts ?? 0);
         }
         if (restored === 'blocked') {
             // 放不回去：这不是我们的文件（身份不匹配），不能登记进待清理
@@ -519,7 +519,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         const restored = await restoreQuarantinedFile(quarantine, filepath);
         if (restored === 'leftover') {
             // 原路径恢复好了，临时名还留着：两边都登记。
-            registerQuarantineLeftover(quarantine, after);
+            registerQuarantineLeftover(quarantine, after, pendingOrphanFileCleanup.get(filepath)?.attempts ?? 0);
         }
         if (restored === 'blocked') {
             // 原处已经被别的文件占了：文件留在临时名下，登记这个临时路径，
@@ -586,8 +586,12 @@ async function restoreQuarantinedFile(quarantine: string, filepath: string): Pro
 }
 
 /** 原路径恢复成功但临时名没删掉：把临时名也登记进待清理集合。 */
-function registerQuarantineLeftover(quarantine: string, identity: FileIdentity | undefined): void {
-    const registered = registerPendingOrphanFile(quarantine, identity, 1);
+function registerQuarantineLeftover(
+    quarantine: string,
+    identity: FileIdentity | undefined,
+    previousAttempts: number
+): void {
+    const registered = registerPendingOrphanFile(quarantine, identity, previousAttempts + 1);
     if (!registered) {
         console.error('临时名下的产物文件无法登记进待清理集合。', { quarantine });
     }

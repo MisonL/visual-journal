@@ -236,6 +236,56 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'victim-bytes');
     });
 
+    it('keeps the file when the manifest uses another symlink spelling', async () => {
+        // 同一条路径在清单里换了一种符号链接写法：字面比不出来，realpath
+        // 规范化后是同一个文件，不能删。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'a.png');
+        await writeFile(filepath, 'image-bytes');
+        await symlink(root, path.join(root, 'current'));
+        const aliasedPath = path.join(root, 'current', 'generated-images', 'a.png');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        const store = createStore([aliasedPath]);
+        store.hasArtifactFilepath = async (target: string) => target === aliasedPath;
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('keeps the journal record when the output directory cannot be resolved', async () => {
+        // 输出目录解析不出来（目录不存在）：下不了「在目录外」的结论，
+        // 不能把记录删掉。
+        const missingEnv = { WORKBENCH_ROOT: root, IMAGE_OUTPUT_DIR: 'missing-images' };
+        await recordPendingAgentArtifact(path.join(root, 'missing-images', 'a.png'), 'request-1', missingEnv);
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), missingEnv, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.skippedCount, 1);
+        assert.equal((await readdir(resolveAgentArtifactJournalDir(missingEnv))).length, 1);
+    });
+
+    it('does not delete through a symlink followed by dot-dot', async () => {
+        // <输出目录>/link 指向外面的子目录，<输出目录>/link/../victim 按内核
+        // 语义在外面。path.resolve 会把 .. 词法折叠掉，判成目录内——不能
+        // 先折叠再判。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const outsideDir = path.join(root, 'outside');
+        await mkdir(path.join(outsideDir, 'sub'), { recursive: true });
+        const victim = path.join(outsideDir, 'victim.png');
+        await writeFile(victim, 'victim-bytes');
+        await symlink(path.join(outsideDir, 'sub'), path.join(outputDir, 'link'));
+        // 用字符串拼，不能让 path.join 提前把 .. 规范化掉。
+        const sneaky = `${outputDir}/link/../victim.png`;
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        await mkdir(journalDir, { recursive: true });
+        const journalPath = path.join(journalDir, `${crypto.createHash('sha256').update(sneaky).digest('hex')}.json`);
+        await writeFile(journalPath, JSON.stringify({ filepath: sneaky, requestId: '', recordedAt: 1 }));
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(await readFile(victim, 'utf8'), 'victim-bytes');
+    });
+
     it('clamps a future recordedAt instead of skipping the record forever', async () => {
         // recordedAt 写成很远的未来：以前 now - recordedAt 永远是负数，
         // 记录每轮都按「刚记录不久」跳过，永远回收不掉。

@@ -135,16 +135,51 @@ export async function clearPendingAgentArtifacts(
  * 字面前缀比较不够：输出目录可能是符号链接写法，目录里也可能有指向外面的
  * 符号链接子目录。两边都取 realpath 再比。
  */
-async function isPathInsideOutputDir(filepath: string, env: Record<string, string | undefined>): Promise<boolean> {
-    const resolvedFilepath = path.resolve(filepath);
+type OutputDirVerdict = 'inside' | 'outside' | 'indeterminate';
+
+async function isPathInsideOutputDir(
+    filepath: string,
+    env: Record<string, string | undefined>
+): Promise<OutputDirVerdict> {
     const resolvedOutputDir = path.resolve(resolveImageOutputDir(env));
-    const realOutputDir = await fs.realpath(resolvedOutputDir).catch(() => resolvedOutputDir);
-    const realParentDir = await fs.realpath(path.dirname(resolvedFilepath)).catch(() => undefined);
-    if (realParentDir === undefined) {
-        // 父目录不存在（文件也没写出来）：退回字面路径比较。
-        return resolvedFilepath.startsWith(`${resolvedOutputDir}${path.sep}`);
+    const realOutputDir = await fs.realpath(resolvedOutputDir).catch(() => undefined);
+    if (realOutputDir === undefined) {
+        // 输出目录解析不出来（暂时读不到、目录不存在）：下不了结论。
+        return 'indeterminate';
     }
-    return realParentDir === realOutputDir || realParentDir.startsWith(`${realOutputDir}${path.sep}`);
+    // 不要先用 path.resolve 把 .. 词法折叠掉：内核解析 unlink 时是先展开
+    // 符号链接再处理 ..（<输出目录>/link/../victim 实际在目录外），词法折叠
+    // 会把它算成 <输出目录>/victim，把越界路径判成目录内。
+    const realFile = await fs.realpath(filepath).catch(() => undefined);
+    let realTargetDir: string | undefined;
+    if (realFile !== undefined) {
+        realTargetDir = path.dirname(realFile);
+    } else {
+        // 文件还没写出来（或读不到）：按原始路径的父目录取 realpath，再拼上
+        // 文件名。目录不存在就下不了结论。
+        const realParentDir = await fs.realpath(path.dirname(filepath)).catch(() => undefined);
+        if (realParentDir === undefined) return 'indeterminate';
+        realTargetDir = realParentDir;
+    }
+    return realTargetDir === realOutputDir || realTargetDir.startsWith(`${realOutputDir}${path.sep}`)
+        ? 'inside'
+        : 'outside';
+}
+
+/**
+ * 同一个文件在清单里可能是另一种符号链接写法（比如 /srv/current 指向
+ * /srv/data）：字面比较对不上时，按 realpath 规范化后再比一次。
+ */
+async function matchesByCanonicalPath(snapshot: Set<string>, filepath: string): Promise<boolean> {
+    const basename = path.basename(filepath);
+    const targetParent = await fs.realpath(path.dirname(filepath)).catch(() => undefined);
+    if (targetParent === undefined) return false;
+    for (const candidate of snapshot) {
+        if (path.basename(candidate) !== basename) continue;
+        const candidateParent = await fs.realpath(path.dirname(candidate)).catch(() => undefined);
+        if (candidateParent === targetParent) return true;
+    }
+    return false;
 }
 
 /**
@@ -153,13 +188,22 @@ async function isPathInsideOutputDir(filepath: string, env: Record<string, strin
  * 状态库优先用单文件查询；没有这个能力的实现退回全量清单比对。
  * 查询失败返回 undefined（调用方按「先留着」处理）。
  */
-async function isFilepathRecordedNow(store: AgentStateStore, filepath: string): Promise<boolean | undefined> {
+async function isFilepathRecordedNow(
+    store: AgentStateStore,
+    snapshot: Set<string>,
+    filepath: string
+): Promise<boolean | undefined> {
     try {
-        if (store.hasArtifactFilepath) return await store.hasArtifactFilepath(filepath);
+        if (store.hasArtifactFilepath) {
+            if (await store.hasArtifactFilepath(filepath)) return true;
+            // 字面查不到：可能是符号链接写法不同，用快照做一次规范化比对。
+            return await matchesByCanonicalPath(snapshot, filepath);
+        }
         const filepaths = await store.listArtifactFilepaths();
-        return filepaths.includes(filepath);
-    } catch (error) {
-        appLogger.warn('读取 Agent 产物文件清单失败。', error);
+        if (filepaths.includes(filepath)) return true;
+        return await matchesByCanonicalPath(new Set(filepaths), filepath);
+    } catch {
+        // 由调用方统一打一条带路径的告警，这里不重复打。
         return undefined;
     }
 }
@@ -276,7 +320,13 @@ export async function cleanupPendingAgentArtifacts(
             skippedCount += 1;
             continue;
         }
-        if (!(await isPathInsideOutputDir(pending.filepath, env))) {
+        const verdict = await isPathInsideOutputDir(pending.filepath, env);
+        if (verdict === 'indeterminate') {
+            // 路径解析不出来（暂时读不到、目录不存在）：先留着，下一轮再看。
+            skippedCount += 1;
+            continue;
+        }
+        if (verdict === 'outside') {
             // 指向图片目录外的记录不能删文件（记录被改坏时不能拿它删任意路径），
             // 但它也不会变成可删的：删掉记录本身，不要每轮恢复都重试一遍。
             appLogger.error('待清理的 Agent 产物文件位于图片目录之外，放弃删除。', {
@@ -291,9 +341,9 @@ export async function cleanupPendingAgentArtifacts(
         // 里，这次请求可能已经把产物行写进库里了（正在交付的文件不能删）。
         // 优先用单文件查询：待清理记录多的时候，整张清单每轮重读会变成
         // 记录数 x 清单大小。
-        const recordedNow = await isFilepathRecordedNow(store, pending.filepath);
+        const recordedNow = await isFilepathRecordedNow(store, recordedFilepaths, pending.filepath);
         if (recordedNow === undefined) {
-            appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', { filepath: pending.filepath });
+            appLogger.warn('查询 Agent 产物入库状态失败，待清理记录保持原样。', { filepath: pending.filepath });
             skippedCount += 1;
             continue;
         }

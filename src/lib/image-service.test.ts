@@ -430,6 +430,39 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('carries the attempt count when registering a quarantine alias', async () => {
+        // 每次重试都新建一个硬链接名字：如果每次都从 1 重新计数，原来的
+        // 名字重试用尽之后，新名字还能继续重试，永远停不下来。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-leftover-attempts-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            setOrphanFileDeleteFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await cleanupFailedBatchFiles([filepath]);
+            setOrphanFileQuarantineUnlinkFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await runPendingOrphanFileCleanupOnce();
+            const entries = pendingOrphanFileCleanupEntriesForTests();
+            assert.equal(entries.length, 2);
+            for (const entry of entries) {
+                assert.equal(entry.attempts, 2, `重试次数应当接着往上加：${entry.filepath}`);
+            }
+        } finally {
+            setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('still checks the inode when one side has no digest', async () => {
         // 摘要读失败时回退到只比大小和修改时间会放行同大小的替换文件；
         // 退一步至少拿 inode 当补充证据。
