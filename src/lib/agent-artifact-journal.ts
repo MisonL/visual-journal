@@ -615,6 +615,19 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                 }
                 continue;
             }
+            // 写标记时留下的临时文件（.verified.tmp-<pid>-<hex>）：进程崩溃
+            // 会把它留在磁盘上，没有任何别的地方认领它。过宽限期清掉。
+            if (entry.includes('.verified.tmp-')) {
+                const tmpMarkerPath = path.join(outputDir, entry);
+                const tmpStat = await fs.lstat(tmpMarkerPath).catch(() => undefined);
+                if (tmpStat?.isFile() && now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS) {
+                    await deleteFileIfExists(tmpMarkerPath).catch((error) => {
+                        appLogger.warn('清理隔离文件标记的临时文件失败。', error);
+                        return false;
+                    });
+                }
+                continue;
+            }
             // 目标文件已经没了的孤儿标记：过了宽限期再清，避免删掉另一个
             // 进程「刚写好标记、还没改名」的活标记。
             if (entry.endsWith('.verified')) {

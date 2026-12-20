@@ -569,8 +569,20 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
             } catch (renameError) {
                 appLogger.error('保留残留文件改名失败，标记保留在原临时名下。', renameError);
             }
-            if (moved) await clearQuarantineMarker(quarantine);
-            appLogger.error('产物文件被替换后无法放回原处，文件暂留在保留名下。', { quarantine, keepPath, moved });
+            if (moved) {
+                // keep 文件不在任何自动回收路径里，留下带原始路径的元数据
+                // 标记，人工排查时能知道它是哪个文件、从哪来。
+                await markQuarantineVerified(keepPath, after, filepath).catch((markerError) => {
+                    appLogger.warn('保留残留文件写元数据标记失败。', markerError);
+                });
+                await clearQuarantineMarker(quarantine);
+            }
+            appLogger.error('产物文件被替换后无法放回原处，文件暂留在保留名下。', {
+                quarantine,
+                keepPath,
+                moved,
+                sourcePath: filepath
+            });
         }
         return { kind: 'changed' };
     }
@@ -677,13 +689,14 @@ export function setOrphanFileMarkerWriteFailureHookForTests(hook: ((quarantine: 
     orphanFileMarkerWriteFailureHook = hook;
 }
 
-async function markQuarantineVerified(quarantine: string, identity: FileIdentity): Promise<void> {
+async function markQuarantineVerified(quarantine: string, identity: FileIdentity, sourcePath?: string): Promise<void> {
     if (orphanFileMarkerWriteFailureHook) orphanFileMarkerWriteFailureHook(quarantine);
     const payload = JSON.stringify({
         size: identity.size,
         mtimeMs: identity.mtimeMs,
         ino: identity.ino,
-        sha256: identity.sha256
+        sha256: identity.sha256,
+        ...(sourcePath ? { sourcePath } : {})
     });
     // 写不进去就让调用方停手：没有标记的临时名崩溃后没人认领。
     // 先写临时文件再改名：写到一半失败不会把之前有效的标记截成半截。
@@ -699,7 +712,10 @@ async function markQuarantineVerified(quarantine: string, identity: FileIdentity
 }
 
 async function clearQuarantineMarker(quarantine: string): Promise<void> {
-    await deleteFileIfExists(quarantineMarkerPath(quarantine)).catch(() => false);
+    await deleteFileIfExists(quarantineMarkerPath(quarantine)).catch((error) => {
+        appLogger.warn('清理隔离文件标记失败。', error);
+        return false;
+    });
 }
 
 /** 原路径恢复成功但临时名没删掉：把临时名也登记进待清理集合。 */

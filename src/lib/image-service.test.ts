@@ -786,10 +786,17 @@ describe('persistOpenAiImages', () => {
                 names.some((name) => name.startsWith('.orphan-delete-')),
                 false
             );
+            const keepName = names.find((name) => name.startsWith('.orphan-keep-') && !name.endsWith('.verified'));
+            assert.ok(keepName, '应当留下保留名');
             assert.equal(
-                names.some((name) => name.startsWith('.orphan-keep-')),
-                true
+                names.some((name) => name.startsWith('.orphan-delete-')),
+                false,
+                '不应当留下 .orphan-delete-* 名字'
             );
+            // keep 旁边要留下带原始路径的元数据标记，人工排查能查到来源。
+            const keepMarkerRaw = await readFile(path.join(outputDir, `${keepName}.verified`), 'utf8');
+            const keepMarker = JSON.parse(keepMarkerRaw) as { sourcePath?: string };
+            assert.equal(keepMarker.sourcePath, filepath);
             assert.equal(await readFile(filepath, 'utf8'), 'squatter-bytes');
         } finally {
             setOrphanFileIdentityReadFailureHookForTests(undefined);

@@ -270,6 +270,23 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('cleans a stale marker temp file left by a crash', async () => {
+        // 写标记的临时文件（.verified.tmp-*）崩溃后会留在磁盘上：清扫要认它。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const staleName = `.orphan-delete-${now - 30 * 60 * 60 * 1000}-8888888888888888.verified.tmp-1234-abcd`;
+        const freshName = `.orphan-delete-${now}-9999999999999999.verified.tmp-1234-ef01`;
+        await writeFile(path.join(outputDir, staleName), '{}');
+        await writeFile(path.join(outputDir, freshName), '{}');
+        const old = new Date(now - 30 * 60 * 60 * 1000);
+        await utimes(path.join(outputDir, staleName), old, old);
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const remaining = await readdir(outputDir);
+        assert.equal(remaining.includes(staleName), false);
+        assert.equal(remaining.includes(freshName), true);
+    });
+
     it('sweeps each output directory with its own throttle', async () => {
         // 节流按目录计：服务两个输出目录时，先扫的那个不能把另一个压住。
         const now = Date.now();
