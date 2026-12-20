@@ -47,22 +47,6 @@ const PENDING_AGENT_ARTIFACT_GRACE_MS = 15 * 60 * 1000;
  * 这个时间要盖过请求自己的存活上限（TTL，可配置）：请求还在跑的时候
  * 产物行还没入库，那段时间里不能删它的文件。TTL 配得越长，这里就越长。
  */
-const PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_MIN_GRACE_MS = 24 * 60 * 60 * 1000;
-
-/** 请求的存活上限（秒）：产物入库前请求可能一直活着，宽限期要盖过它。 */
-function readRequestTtlSeconds(env: Record<string, string | undefined>): number {
-    const raw = env.AGENT_REQUEST_TTL_SECONDS?.trim();
-    if (!raw) return 24 * 60 * 60;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) return 24 * 60 * 60;
-    return parsed;
-}
-
-function unknownRequestGraceMs(env: Record<string, string | undefined>): number {
-    const ttlMs = readRequestTtlSeconds(env) * 1000;
-    return Math.max(PENDING_AGENT_ARTIFACT_UNKNOWN_REQUEST_MIN_GRACE_MS, ttlMs * 2);
-}
-
 export function resolveAgentArtifactJournalDir(env: Record<string, string | undefined> = process.env): string {
     return path.join(/* turbopackIgnore: true */ resolveWorkbenchRoot(env), JOURNAL_DIR_NAME);
 }
@@ -334,9 +318,11 @@ export async function cleanupPendingAgentArtifacts(
             skippedCount += 1;
             continue;
         }
-        if (requestState === 'unknown' && now - pending.recordedAt < unknownRequestGraceMs(env)) {
-            // 状态库读不到这条请求：先按「还在跑」留着，但只留这么久。
-            // 记录坏掉的请求如果永远跳过，它的产物文件就永远回收不掉。
+        if (requestState === 'unknown') {
+            // 状态库读不到这条请求：无法证明它已经结束，也就无法证明文件
+            // 没入库。删掉可能丢已交付的产物（数据丢失），留着只是占盘。
+            // 所以这里永远保留并告警，交给人工确认；不再按宽限期回收。
+            warnUnrecoverableJournalOnce(pending.filepath, '请求状态读不到');
             skippedCount += 1;
             continue;
         }
@@ -593,6 +579,36 @@ function warnIndeterminatePathOnce(filepath: string): void {
     appLogger.warn('待清理产物的路径暂时无法判定，记录继续保留。', { filepath });
 }
 
+async function readsAsMarkerFile(filepath: string): Promise<boolean> {
+    let raw: string;
+    try {
+        raw = await fs.readFile(filepath, 'utf8');
+    } catch {
+        return false;
+    }
+    if (raw.trim().length === 0) return true; // 写了一半的空文件：按残渣处理
+    try {
+        const parsed = JSON.parse(raw) as { size?: unknown; mtimeMs?: unknown };
+        return (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            typeof parsed.size === 'number' &&
+            typeof parsed.mtimeMs === 'number'
+        );
+    } catch {
+        return false;
+    }
+}
+
+const warnedJournalPaths = new Set<string>();
+
+/** 待清理记录无法判断能否删除时：每个进程每路径报一次，交给人工确认。 */
+function warnUnrecoverableJournalOnce(filepath: string, reason: string): void {
+    if (warnedJournalPaths.has(filepath)) return;
+    rememberBounded(warnedJournalPaths, filepath, WARNED_INDETERMINATE_LIMIT);
+    appLogger.warn('待清理产物的归属无法确认，记录保留，需要人工确认。', { filepath, reason });
+}
+
 const warnedJournalEntries = new Map<string, number>();
 const JOURNAL_ENTRY_REWARN_MS = 24 * 60 * 60 * 1000;
 // 系统随手生成的杂项，不是待清理记录，也不是产物，报它们只会制造噪声。
@@ -623,6 +639,7 @@ export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedUnrecoverableOrphans.clear();
     warnedIndeterminatePaths.clear();
     warnedJournalEntries.clear();
+    warnedJournalPaths.clear();
 }
 
 function rememberWarnedOrphan(entry: string): void {
@@ -737,7 +754,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             if (isOrphanMarkerTmpName(entry)) {
                 const tmpMarkerPath = path.join(outputDir, entry);
                 const tmpStat = await fs.lstat(tmpMarkerPath).catch(() => undefined);
-                if (tmpStat?.isFile() && now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS) {
+                if (
+                    tmpStat?.isFile() &&
+                    now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS &&
+                    (await readsAsMarkerFile(tmpMarkerPath))
+                ) {
                     await deleteFileIfExists(tmpMarkerPath).catch((error) => {
                         appLogger.warn('清理隔离文件标记的临时文件失败。', error);
                         return false;
@@ -754,6 +775,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                     const markerStat = await fs.lstat(markerPath).catch(() => undefined);
                     if (!markerStat?.isFile()) continue;
                     if (now - markerStat.mtimeMs < QUARANTINE_ORPHAN_MARKER_GRACE_MS) continue;
+                    // 只清「看起来确实是我们写的标记」：别的同名文件不碰。
+                    if (!(await readsAsMarkerFile(markerPath))) {
+                        warnJournalEntryOnce(entry, '孤儿标记内容不认领');
+                        continue;
+                    }
                     await deleteFileIfExists(markerPath).catch(() => false);
                 }
             }

@@ -118,9 +118,9 @@ describe('agent artifact pending journal', () => {
         assert.deepEqual(await readdir(journalDir), []);
     });
 
-    it('waits longer than the request TTL when the request record stays unreadable', async () => {
-        // 请求还在跑的时候产物行还没入库；TTL 配得越长，这个等待就要越长，
-        // 否则会在请求还活着的时候删掉它的文件。
+    it('never deletes a file when the request record stays unreadable', async () => {
+        // 请求状态读不到：无法证明它结束了、也无法证明文件没入库。删掉可能
+        // 丢已交付的产物，所以一律保留并告警，交给人工确认。
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
         const filepath = path.join(outputDir, 'long-lived.png');
@@ -128,32 +128,27 @@ describe('agent artifact pending journal', () => {
         await recordPendingAgentArtifact(filepath, 'request-long-lived', env);
         const brokenStore = {
             listArtifactFilepaths: async () => [],
+            hasArtifactFilepath: async () => false,
             getRequest: async () => {
                 throw new Error('request_json 损坏');
             }
         } as unknown as AgentStateStore;
         const longTtlEnv = { ...env, AGENT_REQUEST_TTL_SECONDS: '172800' };
-        // 24 小时后、但 TTL 是 48 小时：请求可能还活着，不能删。
-        const withinTtl = await cleanupPendingAgentArtifacts(brokenStore, longTtlEnv, Date.now() + 30 * 60 * 60 * 1000);
-        assert.equal(withinTtl.deletedCount, 0);
-        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
-        // 超过 TTL 的两倍：按孤儿回收。
-        const afterTtl = await cleanupPendingAgentArtifacts(brokenStore, longTtlEnv, Date.now() + 200 * 60 * 60 * 1000);
-        assert.equal(afterTtl.deletedCount, 1);
-        await assert.rejects(() => readFile(filepath));
-    });
-
-    it('cleans up a leftover temporary journal file after the grace period', async () => {
-        // 写记录的时候进程退出，留下 *.json.tmp-* 临时文件：清理循环按
-        // .json 后缀过滤，以前永远删不到它们。
-        const journalDir = resolveAgentArtifactJournalDir(env);
-        await mkdir(journalDir, { recursive: true });
-        const tmpPath = path.join(journalDir, 'abc.json.tmp-1234-beef');
-        await writeFile(tmpPath, '{}');
-        const old = new Date(Date.now() - 60 * 60 * 1000);
-        await utimes(tmpPath, old, old);
-        await cleanupPendingAgentArtifacts(createStore([]), env);
-        assert.deepEqual(await readdir(journalDir), []);
+        clearAppLogEntriesForTest();
+        for (const offset of [30, 200]) {
+            const summary = await cleanupPendingAgentArtifacts(
+                brokenStore,
+                longTtlEnv,
+                Date.now() + offset * 60 * 60 * 1000
+            );
+            assert.equal(summary.deletedCount, 0);
+            assert.equal(summary.skippedCount, 1);
+            assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        }
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('归属无法确认')
+        );
+        assert.equal(warnings.length, 1);
     });
 
     it('falls back to the record file mtime when recordedAt is missing', async () => {
@@ -273,6 +268,19 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('keeps an orphan marker whose content is not one of ours', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const markerName = `.orphan-delete-${now - 30 * 60 * 60 * 1000}-abababababababab.verified`;
+        const markerPath = path.join(outputDir, markerName);
+        await writeFile(markerPath, 'not-a-marker');
+        const old = new Date(now - 30 * 60 * 60 * 1000);
+        await utimes(markerPath, old, old);
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(markerName), true);
+    });
+
     it('cleans a stale marker temp file left by a crash', async () => {
         // 写标记的临时文件（.verified.tmp-*）崩溃后会留在磁盘上：清扫要认它。
         const outputDir = path.join(root, 'generated-images');
@@ -280,8 +288,9 @@ describe('agent artifact pending journal', () => {
         const now = Date.now();
         const staleName = `.orphan-delete-${now - 30 * 60 * 60 * 1000}-8888888888888888.verified.tmp-1234-abcd`;
         const freshName = `.orphan-delete-${now}-9999999999999999.verified.tmp-1234-ef01`;
-        await writeFile(path.join(outputDir, staleName), '{}');
-        await writeFile(path.join(outputDir, freshName), '{}');
+        const markerBytes = JSON.stringify({ size: 1, mtimeMs: 1, ino: 1 });
+        await writeFile(path.join(outputDir, staleName), markerBytes);
+        await writeFile(path.join(outputDir, freshName), markerBytes);
         const old = new Date(now - 30 * 60 * 60 * 1000);
         await utimes(path.join(outputDir, staleName), old, old);
         await cleanupPendingAgentArtifacts(createStore([]), env, now);
@@ -410,7 +419,7 @@ describe('agent artifact pending journal', () => {
         ];
         for (const name of names) {
             const target = path.join(outputDir, name);
-            await writeFile(target, '{}');
+            await writeFile(target, JSON.stringify({ size: 1, mtimeMs: 1, ino: 1 }));
             await utimes(target, old, old);
         }
         await cleanupPendingAgentArtifacts(createStore([]), env, now);
@@ -919,9 +928,7 @@ describe('agent artifact pending journal', () => {
         await assert.rejects(() => readFile(filepath));
     });
 
-    it('eventually reclaims the file when the request record stays unreadable', async () => {
-        // 状态库读不到这条请求（记录损坏）：不能永远跳过，否则它的产物
-        // 文件永远回收不掉。超过额外的宽限期后按孤儿回收。
+    it('keeps the file and warns once when the request record stays unreadable', async () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
         const filepath = path.join(outputDir, 'unknown-request.png');
@@ -929,37 +936,21 @@ describe('agent artifact pending journal', () => {
         await recordPendingAgentArtifact(filepath, 'request-unknown', env);
         const brokenStore = {
             listArtifactFilepaths: async () => [],
+            hasArtifactFilepath: async () => false,
             getRequest: async () => {
                 throw new Error('request_json 损坏');
             }
         } as unknown as AgentStateStore;
-        // 额外宽限期内：留着。
-        const duringGrace = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + 60 * 60 * 1000);
-        assert.equal(duringGrace.deletedCount, 0);
-        assert.equal(duringGrace.skippedCount, 1);
-        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
-        // 超过额外宽限期：按孤儿回收。
-        const afterGrace = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + 48 * 60 * 60 * 1000);
-        assert.equal(afterGrace.deletedCount, 1);
-        await assert.rejects(() => readFile(filepath));
-    });
-
-    it('keeps the file while its request is still running', async () => {
-        // 一个大批次可能十几分钟才落完盘：请求还在跑时产物行还没入库，
-        // 这时删掉文件，响应里就会指向一个不存在的文件。
-        const outputDir = path.join(root, 'generated-images');
-        await mkdir(outputDir, { recursive: true });
-        const filepath = path.join(outputDir, 'running.png');
-        await writeFile(filepath, 'image-bytes');
-        await recordPendingAgentArtifact(filepath, 'request-running', env);
-        const summary = await cleanupPendingAgentArtifacts(
-            createStore([], { requestId: 'request-running', status: 'running' }),
-            env,
-            Date.now() + 60 * 60 * 1000
+        clearAppLogEntriesForTest();
+        for (const offset of [1, 48, 24 * 30]) {
+            const summary = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + offset * 60 * 60 * 1000);
+            assert.equal(summary.deletedCount, 0);
+            assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        }
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('归属无法确认')
         );
-        assert.equal(summary.deletedCount, 0);
-        assert.equal(summary.skippedCount, 1);
-        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        assert.equal(warnings.length, 1);
     });
 
     it('tolerates a journal entry whose file was never created', async () => {
