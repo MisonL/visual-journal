@@ -314,6 +314,19 @@ describe('agent artifact pending journal', () => {
         assert.equal((await readdir(outputDir)).includes(keepName), true);
     });
 
+    it('warns when a cleanup path cannot be resolved', async () => {
+        // 输出目录解析不出来：记录留着，但长期这样就是永久留盘，要有信号。
+        const missingEnv = { WORKBENCH_ROOT: root, IMAGE_OUTPUT_DIR: 'missing-images' };
+        await recordPendingAgentArtifact(path.join(root, 'missing-images', 'a.png'), 'request-1', missingEnv);
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), missingEnv, Date.now() + 60 * 60 * 1000);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('路径暂时无法判定')
+        );
+        assert.equal(warnings.length, 1);
+        assert.equal((await readdir(resolveAgentArtifactJournalDir(missingEnv))).length, 1);
+    });
+
     it('warns about a stuck quarantine residue only once per process', async () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });

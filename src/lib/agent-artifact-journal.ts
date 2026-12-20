@@ -337,6 +337,8 @@ export async function cleanupPendingAgentArtifacts(
         const verdict = await isPathInsideOutputDir(pending.filepath, env);
         if (verdict === 'indeterminate') {
             // 路径解析不出来（暂时读不到、输出目录不可用）：先留着，下一轮再看。
+            // 长期解析不出来就是永久留盘，得让人知道（每个进程每路径只报一次）。
+            warnIndeterminatePathOnce(pending.filepath);
             skippedCount += 1;
             continue;
         }
@@ -561,11 +563,28 @@ export function resetQuarantineSweepForTests(): void {
 // 只增不减会让长跑进程慢慢攒名字：给个上限，超了丢最早的一条（会再报
 // 一次，换来内存有界）。
 const WARNED_UNRECOVERABLE_ORPHANS_LIMIT = 1024;
+const warnedIndeterminatePaths = new Set<string>();
+const WARNED_INDETERMINATE_LIMIT = 1024;
+
+function rememberBounded(target: Set<string>, entry: string, limit: number): void {
+    target.add(entry);
+    if (target.size <= limit) return;
+    const oldest = target.values().next().value;
+    if (oldest !== undefined) target.delete(oldest);
+}
+
+function warnIndeterminatePathOnce(filepath: string): void {
+    if (warnedIndeterminatePaths.has(filepath)) return;
+    rememberBounded(warnedIndeterminatePaths, filepath, WARNED_INDETERMINATE_LIMIT);
+    appLogger.warn('待清理产物的路径暂时无法判定，记录继续保留。', { filepath });
+}
+
 const warnedUnrecoverableOrphans = new Set<string>();
 
 /** 测试用：清空「已告警」记录。 */
 export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedUnrecoverableOrphans.clear();
+    warnedIndeterminatePaths.clear();
 }
 
 function rememberWarnedOrphan(entry: string): void {
