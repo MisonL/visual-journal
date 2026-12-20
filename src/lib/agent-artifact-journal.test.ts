@@ -5,7 +5,7 @@ import {
     resolveAgentArtifactJournalDir
 } from './agent-artifact-journal';
 import type { AgentStateStore } from './agent-state-store';
-import { readAppLogEntries } from './app-logger';
+import { clearAppLogEntriesForTest, readAppLogEntries } from './app-logger';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
@@ -299,26 +299,33 @@ describe('agent artifact pending journal', () => {
             path.join(outputDir, `${keepName}.verified`),
             JSON.stringify({ size: 10, mtimeMs: now, ino: 1, sourcePath: '/x/y.png' })
         );
-        const quarantineName = `.orphan-delete-${now - 20 * 60 * 1000}-bbbbbbbbbbbbbbbb`;
+        // 宽限期内的隔离文件：这轮不处理，也不该告警。
+        const quarantineName = `.orphan-delete-${now - 5 * 60 * 1000}-bbbbbbbbbbbbbbbb`;
         await writeFile(path.join(outputDir, quarantineName), 'quarantine-bytes');
-        const quarantineStat = await stat(path.join(outputDir, quarantineName));
-        await writeFile(
-            path.join(outputDir, `${quarantineName}.verified`),
-            JSON.stringify({
-                size: quarantineStat.size,
-                mtimeMs: quarantineStat.mtimeMs,
-                ino: quarantineStat.ino,
-                sha256: 'f'.repeat(64)
-            })
-        );
+        clearAppLogEntriesForTest();
         await cleanupPendingAgentArtifacts(createStore([]), env, now);
         const warnings = readAppLogEntries().filter(
             (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
         );
         assert.equal(warnings.length, 0, '正常条目不应产生无法回收告警');
-        // 宽限期内的隔离文件不能被清扫。
         assert.equal((await readdir(outputDir)).includes(quarantineName), true);
         assert.equal((await readdir(outputDir)).includes(keepName), true);
+    });
+
+    it('warns about an aged quarantine file whose marker is missing', async () => {
+        // 过了宽限期、但没有任何可信标记：清不了，必须让人知道。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const quarantineName = `.orphan-delete-${now - 60 * 60 * 1000}-dddddddddddddddd`;
+        await writeFile(path.join(outputDir, quarantineName), 'quarantine-bytes');
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
+        );
+        assert.equal(warnings.length, 1);
+        assert.equal((await readdir(outputDir)).includes(quarantineName), true);
     });
 
     it('cleans keep and legacy marker temp files after the grace period', async () => {

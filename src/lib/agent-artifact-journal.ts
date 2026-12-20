@@ -2,6 +2,7 @@ import { deleteFileIfExists } from './agent-file-utils';
 import type { AgentStateStore } from './agent-state-store';
 import { appLogger } from './app-logger';
 import {
+    isLegacyOrphanDeleteName,
     isOrphanKeepName,
     isOrphanMarkerName,
     isOrphanMarkerTmpName,
@@ -553,6 +554,14 @@ export function resetQuarantineSweepForTests(): void {
     lastQuarantineSweepAt.clear();
 }
 
+/**
+ * 隔离名还在、但没有可信标记（或身份对不上）时，没有任何自动路径能回收它。
+ * 一条告警说明要人工确认，避免磁盘悄悄只增不减。
+ */
+function warnUnrecoverableOrphan(entry: string, reason: string): void {
+    appLogger.warn('隔离文件无法自动回收，需要人工确认。', { entry, reason });
+}
+
 async function cleanupAbandonedQuarantineFiles(env: Record<string, string | undefined>, now: number): Promise<number> {
     // 崩溃遗留的隔离文件只需要偶尔扫一次：每条恢复都全量列一遍产物目录
     // 在产物多的时候代价太大。进程内的隔离文件本来就有重试链管着。
@@ -579,35 +588,61 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                 if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
                 const marker = `${entry}.verified`;
                 // 标记在改名之前就写好了：读它，核验磁盘上的临时名确实就是
-                // 标记里那份文件。没标记或身份对不上（可能是别人的文件）都不删。
-                if (!entrySet.has(marker)) continue;
+                // 标记里那份文件。没标记或身份对不上（可能是别人的文件）都不删，
+                // 但要说出来，别让磁盘悄悄只增不减。
+                if (!entrySet.has(marker)) {
+                    warnUnrecoverableOrphan(entry, '缺少身份标记');
+                    continue;
+                }
                 const markerRaw = await fs.readFile(path.join(outputDir, marker), 'utf8').catch(() => undefined);
-                if (!markerRaw) continue;
+                if (!markerRaw) {
+                    warnUnrecoverableOrphan(entry, '身份标记读不到');
+                    continue;
+                }
                 let parsedMarker: unknown;
                 try {
                     parsedMarker = JSON.parse(markerRaw);
                 } catch {
+                    warnUnrecoverableOrphan(entry, '身份标记内容损坏');
                     continue;
                 }
                 // null/数字/字符串（旧格式内容只是 '1'）都没有身份信息：没法核验，不删。
-                if (typeof parsedMarker !== 'object' || parsedMarker === null) continue;
+                if (typeof parsedMarker !== 'object' || parsedMarker === null) {
+                    warnUnrecoverableOrphan(entry, '身份标记不是对象');
+                    continue;
+                }
                 const markerIdentity = parsedMarker as {
                     size?: number;
                     mtimeMs?: number;
                     ino?: number;
                     sha256?: string;
                 };
-                if (typeof markerIdentity.size !== 'number' || typeof markerIdentity.mtimeMs !== 'number') continue;
+                if (typeof markerIdentity.size !== 'number' || typeof markerIdentity.mtimeMs !== 'number') {
+                    warnUnrecoverableOrphan(entry, '身份标记缺少字段');
+                    continue;
+                }
                 const tmpPath = path.join(outputDir, entry);
                 const stat = await fs.lstat(tmpPath).catch(() => undefined);
                 // 普通文件和符号链接都可以：unlink 删的是目录项本身。目录不碰。
-                if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) continue;
-                if (stat.size !== markerIdentity.size || stat.mtimeMs !== markerIdentity.mtimeMs) continue;
-                if (markerIdentity.ino && stat.ino !== markerIdentity.ino) continue;
+                if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) {
+                    warnUnrecoverableOrphan(entry, '隔离名不是文件');
+                    continue;
+                }
+                if (stat.size !== markerIdentity.size || stat.mtimeMs !== markerIdentity.mtimeMs) {
+                    warnUnrecoverableOrphan(entry, '隔离文件身份与标记不符');
+                    continue;
+                }
+                if (markerIdentity.ino && stat.ino !== markerIdentity.ino) {
+                    warnUnrecoverableOrphan(entry, '隔离文件 inode 与标记不符');
+                    continue;
+                }
                 // 标记里带了内容摘要就以摘要为准（inode 会被复用，只当补充证据）。
                 if (typeof markerIdentity.sha256 === 'string' && markerIdentity.sha256.length > 0) {
                     const digest = await hashFileForSweep(tmpPath).catch(() => undefined);
-                    if (digest !== markerIdentity.sha256) continue;
+                    if (digest !== markerIdentity.sha256) {
+                        warnUnrecoverableOrphan(entry, '隔离文件内容与标记不符');
+                        continue;
+                    }
                 }
                 const removed = await deleteFileIfExists(tmpPath).catch((error) => {
                     appLogger.warn('清理崩溃遗留的隔离文件失败。', error);
@@ -616,7 +651,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                 if (removed) {
                     deletedCount += 1;
                     await deleteFileIfExists(path.join(outputDir, marker)).catch(() => false);
-                    entrySet.delete(marker);
+                    entrySet.delete(entry);
                 }
                 continue;
             }
@@ -650,7 +685,10 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 认不出来的 .orphan-* 名字（旧版本遗留的无标记临时名、命名
             // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
             if (entry.startsWith('.orphan-') && !isOrphanKeepName(entry)) {
-                appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', { entry });
+                appLogger.warn('发现无法自动回收的隔离文件残留，需要人工确认。', {
+                    entry,
+                    legacy: isLegacyOrphanDeleteName(entry)
+                });
             }
         } catch (error) {
             // 单条目录项读坏了（权限、内容异常）不能拖死整轮清扫。
