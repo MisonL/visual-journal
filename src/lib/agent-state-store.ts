@@ -148,12 +148,6 @@ export type AgentStateStore = {
     getArtifact(id: string): Promise<AgentArtifactRecord | undefined>;
     listArtifactsForRequest(requestId: string): Promise<AgentArtifactRecord[]>;
     listArtifactFilepaths(): Promise<string[]>;
-    /**
-     * 单个文件路径是否已经入库。删除未入库产物前用一次单文件查询代替
-     * 整张清单的读取：待清理记录多的时候不会变成 记录数 x 清单大小。
-     * 不提供时调用方退回 listArtifactFilepaths() 全量比对。
-     */
-    hasArtifactFilepath?(filepath: string): Promise<boolean>;
     deleteArtifact(id: string): Promise<boolean>;
 };
 

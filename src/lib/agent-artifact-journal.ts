@@ -135,8 +135,19 @@ export async function clearPendingAgentArtifacts(
  * 字面前缀比较不够：输出目录可能是符号链接写法，目录里也可能有指向外面的
  * 符号链接子目录。两边都取 realpath 再比。
  */
-type OutputDirVerdict = 'inside' | 'outside' | 'indeterminate';
+type OutputDirVerdict = 'inside' | 'outside' | 'indeterminate' | 'missing';
 
+/**
+ * 判断待删除的目录项是不是在输出目录里。
+ *
+ * 看的是「待删目录项的父目录」的 realpath，不是文件内容的 realpath：
+ * unlink 删的是目录项本身，不跟随最后一级符号链接。目录内一个指向外面
+ * 的符号链接删掉它自己是安全的；目录外一个指向里面的符号链接去删它就是
+ * 删了目录外的条目。
+ *
+ * 父目录不存在时文件也不可能存在（目录项得在某个目录里）：如果字面上
+ * 就在输出目录内，返回 missing 让记录被清掉；否则下不了结论。
+ */
 async function isPathInsideOutputDir(
     filepath: string,
     env: Record<string, string | undefined>
@@ -150,18 +161,13 @@ async function isPathInsideOutputDir(
     // 不要先用 path.resolve 把 .. 词法折叠掉：内核解析 unlink 时是先展开
     // 符号链接再处理 ..（<输出目录>/link/../victim 实际在目录外），词法折叠
     // 会把它算成 <输出目录>/victim，把越界路径判成目录内。
-    const realFile = await fs.realpath(filepath).catch(() => undefined);
-    let realTargetDir: string | undefined;
-    if (realFile !== undefined) {
-        realTargetDir = path.dirname(realFile);
-    } else {
-        // 文件还没写出来（或读不到）：按原始路径的父目录取 realpath，再拼上
-        // 文件名。目录不存在就下不了结论。
-        const realParentDir = await fs.realpath(path.dirname(filepath)).catch(() => undefined);
-        if (realParentDir === undefined) return 'indeterminate';
-        realTargetDir = realParentDir;
+    const realParentDir = await fs.realpath(path.dirname(filepath)).catch(() => undefined);
+    if (realParentDir === undefined) {
+        const lexical = path.resolve(filepath);
+        if (lexical.startsWith(`${resolvedOutputDir}${path.sep}`)) return 'missing';
+        return 'indeterminate';
     }
-    return realTargetDir === realOutputDir || realTargetDir.startsWith(`${realOutputDir}${path.sep}`)
+    return realParentDir === realOutputDir || realParentDir.startsWith(`${realOutputDir}${path.sep}`)
         ? 'inside'
         : 'outside';
 }
@@ -173,39 +179,15 @@ async function isPathInsideOutputDir(
 async function matchesByCanonicalPath(snapshot: Set<string>, filepath: string): Promise<boolean> {
     const basename = path.basename(filepath);
     const targetParent = await fs.realpath(path.dirname(filepath)).catch(() => undefined);
-    if (targetParent === undefined) return false;
+    if (targetParent === undefined) return true;
     for (const candidate of snapshot) {
         if (path.basename(candidate) !== basename) continue;
         const candidateParent = await fs.realpath(path.dirname(candidate)).catch(() => undefined);
+        // 候选路径此刻解析不出来：无法排除它就是同一个文件，按「已入库」处理。
+        if (candidateParent === undefined) return true;
         if (candidateParent === targetParent) return true;
     }
     return false;
-}
-
-/**
- * 这个文件现在入库了吗。
- *
- * 状态库优先用单文件查询；没有这个能力的实现退回全量清单比对。
- * 查询失败返回 undefined（调用方按「先留着」处理）。
- */
-async function isFilepathRecordedNow(
-    store: AgentStateStore,
-    snapshot: Set<string>,
-    filepath: string
-): Promise<boolean | undefined> {
-    try {
-        if (store.hasArtifactFilepath) {
-            if (await store.hasArtifactFilepath(filepath)) return true;
-            // 字面查不到：可能是符号链接写法不同，用快照做一次规范化比对。
-            return await matchesByCanonicalPath(snapshot, filepath);
-        }
-        const filepaths = await store.listArtifactFilepaths();
-        if (filepaths.includes(filepath)) return true;
-        return await matchesByCanonicalPath(new Set(filepaths), filepath);
-    } catch {
-        // 由调用方统一打一条带路径的告警，这里不重复打。
-        return undefined;
-    }
 }
 
 /**
@@ -247,19 +229,27 @@ export async function cleanupPendingAgentArtifacts(
     try {
         entries = await fs.readdir(journalDir);
     } catch {
-        return { deletedCount: 0, keptCount: 0, skippedCount: 0 };
+        entries = [];
     }
-    if (entries.length === 0) return { deletedCount: 0, keptCount: 0, skippedCount: 0 };
+    let deletedCount = 0;
+    let keptCount = 0;
+    let skippedCount = 0;
+    if (entries.length === 0) {
+        deletedCount += await cleanupAbandonedQuarantineFiles(env, now);
+        return { deletedCount, keptCount, skippedCount };
+    }
     let recordedFilepaths: Set<string>;
     try {
         recordedFilepaths = new Set(await store.listArtifactFilepaths());
     } catch (error) {
         appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', error);
-        return { deletedCount: 0, keptCount: 0, skippedCount: entries.length };
+        deletedCount += await cleanupAbandonedQuarantineFiles(env, now);
+        return { deletedCount, keptCount, skippedCount: entries.length };
     }
-    let deletedCount = 0;
-    let keptCount = 0;
-    let skippedCount = 0;
+    // 通过所有检查、待删除的记录：先收集起来，最后统一对着「最新清单」
+    // 复核一遍再删。这样整轮清理最多读两次清单（开头的快照 + 删除前的
+    // 一次刷新），不会变成 记录数 x 清单大小。
+    const deleteCandidates: { journalPath: string; filepath: string }[] = [];
     for (const entry of entries) {
         if (!entry.endsWith('.json')) {
             // 写一半留下的临时文件（*.json.tmp-*）：进程在中途退出时不会
@@ -322,8 +312,13 @@ export async function cleanupPendingAgentArtifacts(
         }
         const verdict = await isPathInsideOutputDir(pending.filepath, env);
         if (verdict === 'indeterminate') {
-            // 路径解析不出来（暂时读不到、目录不存在）：先留着，下一轮再看。
+            // 路径解析不出来（暂时读不到、输出目录不可用）：先留着，下一轮再看。
             skippedCount += 1;
+            continue;
+        }
+        if (verdict === 'missing') {
+            // 父目录都不存在：这个文件不可能存在，删掉记录就行。
+            await deleteFileIfExists(journalPath).catch(() => false);
             continue;
         }
         if (verdict === 'outside') {
@@ -335,32 +330,77 @@ export async function cleanupPendingAgentArtifacts(
             await deleteFileIfExists(journalPath).catch(() => false);
             continue;
         }
-        // 删除前再查一次产物清单：快照之后、删除之前的这段时间里，这次请求
-        // 可能已经把产物行写进库里了（正在交付的文件不能删）。
-        // 删除前再查一次这个文件有没有入库：快照之后、删除之前的这段时间
-        // 里，这次请求可能已经把产物行写进库里了（正在交付的文件不能删）。
-        // 优先用单文件查询：待清理记录多的时候，整张清单每轮重读会变成
-        // 记录数 x 清单大小。
-        const recordedNow = await isFilepathRecordedNow(store, recordedFilepaths, pending.filepath);
-        if (recordedNow === undefined) {
-            appLogger.warn('查询 Agent 产物入库状态失败，待清理记录保持原样。', { filepath: pending.filepath });
-            skippedCount += 1;
-            continue;
-        }
-        if (recordedNow) {
-            keptCount += 1;
-            await deleteFileIfExists(journalPath).catch(() => false);
-            continue;
-        }
+        deleteCandidates.push({ journalPath, filepath: pending.filepath });
+    }
+    await deleteCandidateFiles(store, deleteCandidates, (counts) => {
+        deletedCount += counts.deletedCount;
+        keptCount += counts.keptCount;
+        skippedCount += counts.skippedCount;
+    });
+    deletedCount += await cleanupAbandonedQuarantineFiles(env, now);
+    return { deletedCount, keptCount, skippedCount };
+}
+
+/**
+ * 真正删文件之前拿一份最新的产物清单复核：快照之后、删除之前这段时间里，
+ * 这次请求可能已经把产物行写进库里了（正在交付的文件不能删）。同一文件
+ * 换了符号链接写法的，按 realpath 规范化后再比一次。
+ */
+async function deleteCandidateFiles(
+    store: AgentStateStore,
+    candidates: { journalPath: string; filepath: string }[],
+    onCounts: (counts: { deletedCount: number; keptCount: number; skippedCount: number }) => void
+): Promise<void> {
+    if (candidates.length === 0) return;
+    let fresh: Set<string>;
+    try {
+        fresh = new Set(await store.listArtifactFilepaths());
+    } catch (error) {
+        appLogger.warn('读取 Agent 产物文件清单失败，待清理记录保持原样。', error);
+        onCounts({ deletedCount: 0, keptCount: 0, skippedCount: candidates.length });
+        return;
+    }
+    for (const candidate of candidates) {
         try {
+            if (fresh.has(candidate.filepath) || (await matchesByCanonicalPath(fresh, candidate.filepath))) {
+                onCounts({ deletedCount: 0, keptCount: 1, skippedCount: 0 });
+                await deleteFileIfExists(candidate.journalPath).catch(() => false);
+                continue;
+            }
             // 文件可能压根没写出来（登记在写盘前，进程在写盘前退出）：
             // 这种记录直接清掉，不用报错。
-            const removed = await deleteFileIfExists(pending.filepath);
-            if (removed) deletedCount += 1;
-            await deleteFileIfExists(journalPath).catch(() => false);
+            const removed = await deleteFileIfExists(candidate.filepath);
+            onCounts({ deletedCount: removed ? 1 : 0, keptCount: 0, skippedCount: 0 });
+            await deleteFileIfExists(candidate.journalPath).catch(() => false);
         } catch (error) {
             appLogger.error('启动恢复时删除未入库的 Agent 产物文件失败。', error);
         }
     }
-    return { deletedCount, keptCount, skippedCount };
+}
+
+/**
+ * 清理改名后没走完流程的 .orphan-delete-* 临时文件。
+ *
+ * 进程在改成临时名之后、删掉之前退出时，临时名没有任何持久记录：
+ * 这里扫输出目录，把超过宽限期还在的临时名删掉。
+ */
+async function cleanupAbandonedQuarantineFiles(env: Record<string, string | undefined>, now: number): Promise<number> {
+    const outputDir = resolveImageOutputDir(env);
+    let entries: string[];
+    try {
+        entries = await fs.readdir(outputDir);
+    } catch {
+        return 0;
+    }
+    let deletedCount = 0;
+    for (const entry of entries) {
+        if (!entry.startsWith('.orphan-delete-')) continue;
+        const tmpPath = path.join(outputDir, entry);
+        const stat = await fs.stat(tmpPath).catch(() => undefined);
+        if (!stat) continue;
+        if (now - stat.mtimeMs < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
+        const removed = await deleteFileIfExists(tmpPath).catch(() => false);
+        if (removed) deletedCount += 1;
+    }
+    return deletedCount;
 }

@@ -167,30 +167,25 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outside, 'utf8'), 'image-bytes');
     });
 
-    it('asks the store about one file instead of reloading the whole manifest', async () => {
-        // 待清理记录多的时候，每删一个文件都重读整张清单会变成 记录数 x
-        // 清单大小；用单文件查询就只是一次索引查找。
+    it('reloads the manifest once for the whole batch instead of per file', async () => {
+        // 多个待清理记录：整轮清理读两次清单（开头快照 + 删除前刷新），
+        // 不会每个文件都重读整张清单。
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
-        const filepath = path.join(outputDir, 'single-query.png');
-        await writeFile(filepath, 'image-bytes');
-        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        const filepaths = ['one.png', 'two.png', 'three.png'].map((name) => path.join(outputDir, name));
+        for (const filepath of filepaths) {
+            await writeFile(filepath, 'image-bytes');
+            await recordPendingAgentArtifact(filepath, 'request-1', env);
+        }
         let listCalls = 0;
-        let hasCalls = 0;
         const store = createStore([]);
         store.listArtifactFilepaths = async () => {
             listCalls += 1;
             return [];
         };
-        store.hasArtifactFilepath = async (target: string) => {
-            hasCalls += 1;
-            return target === filepath;
-        };
         const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
-        assert.equal(summary.keptCount, 1);
-        assert.equal(listCalls, 1);
-        assert.equal(hasCalls, 1);
-        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        assert.equal(summary.deletedCount, 3);
+        assert.equal(listCalls, 2);
     });
 
     it('keeps a file whose artifact row was saved after the snapshot was read', async () => {
@@ -247,11 +242,40 @@ describe('agent artifact pending journal', () => {
         const aliasedPath = path.join(root, 'current', 'generated-images', 'a.png');
         await recordPendingAgentArtifact(filepath, 'request-1', env);
         const store = createStore([aliasedPath]);
-        store.hasArtifactFilepath = async (target: string) => target === aliasedPath;
         const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 0);
         assert.equal(summary.keptCount, 1);
         assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('keeps the file when an aliased manifest path cannot be resolved right now', async () => {
+        // 清单里的候选路径此刻解析不出来（符号链接被临时移走）：不能证明
+        // 它不是同一个文件，按「已入库」保留，不能删已交付的产物。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'a.png');
+        await writeFile(filepath, 'image-bytes');
+        await symlink(root, path.join(root, 'current'));
+        const aliasedPath = path.join(root, 'current', 'generated-images', 'a.png');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        await rm(path.join(root, 'current'));
+        const summary = await cleanupPendingAgentArtifacts(
+            createStore([aliasedPath]),
+            env,
+            Date.now() + 60 * 60 * 1000
+        );
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('drops the record when the file parent directory no longer exists', async () => {
+        // 父目录都不存在了：这个文件不可能还在，记录清掉，不要永远留着。
+        const missingParent = path.join(root, 'generated-images', 'gone', 'a.png');
+        await mkdir(path.join(root, 'generated-images'), { recursive: true });
+        await recordPendingAgentArtifact(missingParent, 'request-1', env);
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal((await readdir(resolveAgentArtifactJournalDir(env))).length, 0);
     });
 
     it('keeps the journal record when the output directory cannot be resolved', async () => {
@@ -284,6 +308,57 @@ describe('agent artifact pending journal', () => {
         await writeFile(journalPath, JSON.stringify({ filepath: sneaky, requestId: '', recordedAt: 1 }));
         await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
         assert.equal(await readFile(victim, 'utf8'), 'victim-bytes');
+    });
+
+    it('treats a symlink inside the output directory that points outside as inside', async () => {
+        // 删目录项删的是链接本身，不跟随最后一级符号链接：目录内一个指向
+        // 外面的链接，删掉自己是安全的，记录不该被当成目录外丢掉。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const outsideFile = path.join(root, 'target.png');
+        await writeFile(outsideFile, 'target-bytes');
+        const linkPath = path.join(outputDir, 'evil.png');
+        await symlink(outsideFile, linkPath);
+        await recordPendingAgentArtifact(linkPath, 'request-1', env);
+        const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 1);
+        assert.equal((await readdir(outputDir)).includes('evil.png'), false);
+        // 目标文件不归我们删。
+        assert.equal(await readFile(outsideFile, 'utf8'), 'target-bytes');
+    });
+
+    it('does not delete a symlink outside the output directory that points inside', async () => {
+        // 反过来：目录外的链接指向目录内的文件。删它删的是目录外的条目，
+        // 不能删。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const insideFile = path.join(outputDir, 'a.png');
+        await writeFile(insideFile, 'image-bytes');
+        const outsideLink = path.join(root, 'outside-link.png');
+        await symlink(insideFile, outsideLink);
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        await mkdir(journalDir, { recursive: true });
+        const journalPath = path.join(
+            journalDir,
+            `${crypto.createHash('sha256').update(outsideLink).digest('hex')}.json`
+        );
+        await writeFile(journalPath, JSON.stringify({ filepath: outsideLink, requestId: '', recordedAt: 1 }));
+        await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+        assert.equal(await readFile(insideFile, 'utf8'), 'image-bytes');
+        assert.equal((await readdir(root)).includes('outside-link.png'), true);
+    });
+
+    it('sweeps up abandoned quarantine files left by a crashed process', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const stale = path.join(outputDir, '.orphan-delete-old');
+        const fresh = path.join(outputDir, '.orphan-delete-new');
+        await writeFile(stale, 'stale-bytes');
+        await writeFile(fresh, 'fresh-bytes');
+        const old = new Date(Date.now() - 60 * 60 * 1000);
+        await utimes(stale, old, old);
+        await cleanupPendingAgentArtifacts(createStore([]), env);
+        assert.deepEqual(await readdir(outputDir), ['.orphan-delete-new']);
     });
 
     it('clamps a future recordedAt instead of skipping the record forever', async () => {

@@ -251,6 +251,14 @@ export function setOrphanFileQuarantineUnlinkFailureHookForTests(hook: ((filepat
     orphanFileQuarantineUnlinkFailureHook = hook;
 }
 
+/** 测试用：取消自动重试定时器（不影响待清理集合内容）。 */
+export function clearPendingOrphanFileCleanupTimerForTests(): void {
+    if (orphanCleanupTimer !== null) {
+        clearTimeout(orphanCleanupTimer);
+        orphanCleanupTimer = null;
+    }
+}
+
 /** 测试用：看当前待清理集合里每条记录的路径与已用重试次数。 */
 export function pendingOrphanFileCleanupEntriesForTests(): { filepath: string; attempts: number }[] {
     return [...pendingOrphanFileCleanup.values()].map((entry) => ({
@@ -466,6 +474,13 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     const before = await readFileIdentity(filepath, { withDigest: expected !== undefined });
     if (!before) return { kind: 'gone' };
     if (expected && !isSameFileIdentity(before, expected)) return { kind: 'changed' };
+    // 已经是临时名了：直接删，不要再改成新的随机名。每次重试都改名的话，
+    // 删不掉的文件每轮都会多留一个名字。
+    if (path.basename(filepath).startsWith('.orphan-delete-')) {
+        if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
+        await deleteFileIfExists(filepath);
+        return { kind: 'deleted' };
+    }
     const quarantine = path.join(path.dirname(filepath), `.orphan-delete-${crypto.randomBytes(8).toString('hex')}`);
     try {
         await fs.rename(filepath, quarantine);

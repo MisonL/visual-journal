@@ -325,13 +325,6 @@ export class MemoryAgentStateStore implements AgentStateStore, ImageShareStateSt
         return this.listArtifactsForRequestSync(requestId);
     }
 
-    async hasArtifactFilepath(filepath: string): Promise<boolean> {
-        for (const artifact of this.artifactsById.values()) {
-            if (artifact.filepath === filepath) return true;
-        }
-        return false;
-    }
-
     async listArtifactFilepaths(): Promise<string[]> {
         return [...new Set([...this.artifactsById.values()].map((artifact) => artifact.filepath))].sort();
     }

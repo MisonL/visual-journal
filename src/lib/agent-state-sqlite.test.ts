@@ -485,11 +485,6 @@ describe('SqliteAgentStateStore', () => {
             (filepath) => filepath === firstPath || filepath === secondPath
         );
         assert.deepEqual(protectedPaths, [firstPath, secondPath]);
-        assert.equal(await store.hasArtifactFilepath(firstPath), true);
-        assert.equal(
-            await store.hasArtifactFilepath(path.join(process.cwd(), 'generated-images', 'missing.png')),
-            false
-        );
     });
 
     it('upserts feedback rows by target type and id', async () => {

@@ -226,11 +226,6 @@ describe('MemoryAgentStateStore', () => {
         ]);
 
         assert.deepEqual(await store.listArtifactFilepaths(), [firstPath, secondPath]);
-        assert.equal(await store.hasArtifactFilepath(firstPath), true);
-        assert.equal(
-            await store.hasArtifactFilepath(path.join(process.cwd(), 'generated-images', 'missing.png')),
-            false
-        );
     });
 
     it('upserts and reads result feedback for page requests', async () => {

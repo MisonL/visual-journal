@@ -5,6 +5,7 @@ import {
     InvalidOpenAiImagesResponseError,
     MissingOpenAiImageDataError,
     cleanupFailedBatchFiles,
+    clearPendingOrphanFileCleanupTimerForTests,
     deleteFileIfIdentityMatches,
     isSameFileIdentity,
     readFileIdentity,
@@ -309,6 +310,7 @@ describe('persistOpenAiImages', () => {
             assert.equal(pendingOrphanFileCleanupCount(), 1);
             assert.deepEqual(await readdir(outputDir), ['orphan.png']);
             // 重试这一轮：删除成功，文件消失，待清理集合也清空。
+            clearPendingOrphanFileCleanupTimerForTests();
             await runPendingOrphanFileCleanupOnce();
             assert.equal(pendingOrphanFileCleanupCount(), 0);
             assert.deepEqual(await readdir(outputDir), []);
@@ -448,6 +450,7 @@ describe('persistOpenAiImages', () => {
             setOrphanFileQuarantineUnlinkFailureHookForTests(() => {
                 throw new Error('EACCES');
             });
+            clearPendingOrphanFileCleanupTimerForTests();
             await runPendingOrphanFileCleanupOnce();
             const entries = pendingOrphanFileCleanupEntriesForTests();
             assert.equal(entries.length, 2);
@@ -502,6 +505,35 @@ describe('persistOpenAiImages', () => {
         assert.equal(isSameFileIdentity({ ...base, ino: 5 }, { ...base, ino: 5 }), true);
         assert.equal(isSameFileIdentity({ ...base, ino: 5 }, { ...base, ino: 6 }), false);
         assert.equal(isSameFileIdentity({ ...base, ino: 5, sha256: 'a' }, { ...base, ino: 6, sha256: 'a' }), true);
+    });
+
+    it('deletes a quarantine name in place instead of renaming it again', async () => {
+        // 临时名已经是随机名了：重试时直接删它，不要再改成新的随机名，
+        // 否则删不掉的文件每轮都会多留一个名字。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-quarantine-inplace-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const quarantinePath = path.join(outputDir, '.orphan-delete-0123456789abcdef');
+            await writeFile(quarantinePath, 'orphan-bytes');
+            setOrphanFileDeleteFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            // 连恢复时的临时链接删除也失败：改名路线会留下两个名字。
+            setOrphanFileQuarantineUnlinkFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            await assert.rejects(() => deleteFileIfIdentityMatches(quarantinePath));
+            // 还是原来那个临时名，没有多出新的随机名。
+            assert.deepEqual(await readdir(outputDir), ['.orphan-delete-0123456789abcdef']);
+        } finally {
+            setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
+            setOrphanFileDeleteFailureHookForTests(undefined);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('does not compute the content digest on the first attempt', async () => {
@@ -584,6 +616,7 @@ describe('persistOpenAiImages', () => {
             assert.equal(entries[0].attempts, 1);
             assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
             // 重试删掉临时名下的那个旧文件，原路径上的新文件不能动。
+            clearPendingOrphanFileCleanupTimerForTests();
             await runPendingOrphanFileCleanupOnce();
             assert.equal(pendingOrphanFileCleanupCount(), 0);
             assert.equal(await readFile(filepath, 'utf8'), 'other-batch');
@@ -622,6 +655,7 @@ describe('persistOpenAiImages', () => {
             await rm(filepath);
             await writeFile(filepath, 'replacement-bytes');
             setOrphanFileIdentityReadFailureHookForTests(undefined);
+            clearPendingOrphanFileCleanupTimerForTests();
             await runPendingOrphanFileCleanupOnce();
             assert.equal(await readFile(filepath, 'utf8'), 'replacement-bytes');
             assert.equal(pendingOrphanFileCleanupCount(), 0);
@@ -702,6 +736,7 @@ describe('persistOpenAiImages', () => {
             const replacement = Buffer.from(PNG_BASE64, 'base64');
             await rm(filepath);
             await writeFile(filepath, replacement);
+            clearPendingOrphanFileCleanupTimerForTests();
             await runPendingOrphanFileCleanupOnce();
             assert.equal(pendingOrphanFileCleanupCount(), 0);
             assert.deepEqual(await readFile(filepath), replacement);

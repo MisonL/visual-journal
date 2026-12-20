@@ -93,16 +93,6 @@ describe('PostgresAgentStateStore schema contract', () => {
         assert.match(source, /SELECT DISTINCT filepath FROM agent_artifacts ORDER BY filepath ASC/);
     });
 
-    it('checks a single artifact filepath with a parameterized lookup', () => {
-        const source = readFileSync(new URL('./agent-state-postgres.ts', import.meta.url), 'utf8');
-
-        assert.match(
-            source,
-            /SELECT 1 AS found FROM agent_artifacts WHERE filepath = \$1 LIMIT 1/,
-            '单文件查询要参数化，不能拼字符串'
-        );
-    });
-
     it('removes feedback rows when deleting expired requests or artifact metadata', () => {
         const source = readFileSync(new URL('./agent-state-postgres.ts', import.meta.url), 'utf8');
 
