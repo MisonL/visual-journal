@@ -478,8 +478,9 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     // 删不掉的文件每轮都会多留一个名字。
     if (path.basename(filepath).startsWith('.orphan-delete-')) {
         // 重试时身份已经核对过（上面的 expected 比对）：补打标记，进程再
-        // 崩一次清扫也认得这是我们的文件。
-        await markQuarantineVerified(filepath, before);
+        // 崩一次清扫也认得这是我们的文件。标记只是给清扫的保险，写不进去
+        // 也要继续删（删掉就没有残留了）。
+        await markQuarantineVerified(filepath, before).catch(() => undefined);
         if (orphanFileDeleteFailureHook) orphanFileDeleteFailureHook(filepath);
         await deleteFileIfExists(filepath);
         await clearQuarantineMarker(filepath);
@@ -530,8 +531,11 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
     if (!after) return { kind: 'gone' };
     if (!expected || isSameFileIdentity(after, expected)) {
         // 身份核对通过（这个临时名下的文件确实是该删的那个）：把标记更新
-        // 成核对后的身份。身份不匹配的走下面分支清掉标记，清扫不会碰。
-        await markQuarantineVerified(quarantine, after);
+        // 成核对后的身份。这是锦上添花：before 的标记已经写过（rename 不改
+        // 身份），更新失败不能反过来中止删除、把文件丢在临时名下。
+        await markQuarantineVerified(quarantine, after).catch((markerError) => {
+            console.error('更新隔离文件标记失败，继续按改名前的标记清理。', markerError);
+        });
     }
     if (expected && !isSameFileIdentity(after, expected)) {
         // 改到的不是登记过的那个文件（期间被别的写入换掉了）：把它放回去，

@@ -270,6 +270,40 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('sweeps a stale quarantine file whose digest matches the marker', async () => {
+        // 正向路径：标记里的摘要和磁盘内容一致才允许删。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const name = `.orphan-delete-${now - 60 * 60 * 1000}-5555555555555555`;
+        const tmpPath = path.join(outputDir, name);
+        const content = 'sweep-me-bytes';
+        await writeFile(tmpPath, content);
+        const fileStat = await stat(tmpPath);
+        const digest = crypto.createHash('sha256').update(content).digest('hex');
+        await writeFile(
+            `${tmpPath}.verified`,
+            JSON.stringify({ size: fileStat.size, mtimeMs: fileStat.mtimeMs, ino: fileStat.ino, sha256: digest })
+        );
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const remaining = await readdir(outputDir);
+        assert.equal(remaining.includes(name), false);
+        assert.equal(remaining.includes(`${name}.verified`), false);
+    });
+
+    it('cleans an expired marker whose target file is gone', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const markerName = `.orphan-delete-${now - 2 * 60 * 60 * 1000}-6666666666666666.verified`;
+        const markerPath = path.join(outputDir, markerName);
+        await writeFile(markerPath, JSON.stringify({ size: 1, mtimeMs: 1, ino: 0 }));
+        const old = new Date(now - 2 * 60 * 60 * 1000);
+        await utimes(markerPath, old, old);
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.equal((await readdir(outputDir)).includes(markerName), false);
+    });
+
     it('does not sweep a file whose digest no longer matches the marker', async () => {
         // 同大小、同修改时间、同 inode，但内容被原地改过：摘要对不上不删。
         const outputDir = path.join(root, 'generated-images');

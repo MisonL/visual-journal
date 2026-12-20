@@ -559,6 +559,9 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // .orphan-keep-* 是身份不匹配、明确不能删的残留，不归这里管。
             const match = /^\.orphan-delete-(\d{13,})-[0-9a-f]+$/.exec(entry);
             if (match) {
+                // 前提：写隔离名的进程和跑清扫的进程在同一台机器（时钟一致）。
+                // 输出目录跨主机共享且时钟偏差超过宽限期时，可能提前回收
+                // 别的进程刚改名的临时名。
                 const renamedAt = Number(match[1]);
                 if (!Number.isFinite(renamedAt) || now - renamedAt < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
                 const marker = `${entry}.verified`;

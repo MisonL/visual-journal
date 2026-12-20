@@ -577,6 +577,32 @@ describe('persistOpenAiImages', () => {
         }
     });
 
+    it('still deletes when only the marker refresh fails after verification', async () => {
+        // 核对通过后的标记更新只是锦上添花：写失败不能反过来中止删除，
+        // 否则文件会留在临时名下（原路径已空）没人跟踪。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-marker-refresh-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'image-bytes');
+            let calls = 0;
+            setOrphanFileMarkerWriteFailureHookForTests(() => {
+                calls += 1;
+                if (calls >= 2) throw new Error('ENOSPC');
+            });
+            const outcome = await deleteFileIfIdentityMatches(filepath);
+            assert.equal(outcome.kind, 'deleted');
+            assert.deepEqual(await readdir(outputDir), []);
+        } finally {
+            setOrphanFileMarkerWriteFailureHookForTests(undefined);
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps the file in place when the identity marker cannot be written', async () => {
         // 标记写不进去就不能改名：否则改名成功后崩溃会留下没人认领的
         // 临时名（永久残留）。
@@ -651,6 +677,11 @@ describe('persistOpenAiImages', () => {
             const quarantine = names.find((name) => name.startsWith('.orphan-delete-') && !name.endsWith('.verified'));
             assert.ok(quarantine, '应当留下临时名');
             assert.equal(names.includes(`${quarantine}.verified`), true, '临时名旁边应当保留身份标记');
+            const marker = JSON.parse(await readFile(path.join(outputDir, `${quarantine}.verified`), 'utf8')) as {
+                size: number;
+            };
+            const quarantineStat = await stat(path.join(outputDir, quarantine));
+            assert.equal(marker.size, quarantineStat.size, '标记应当记录核对后的身份');
         } finally {
             setOrphanFileIdentityReadFailureHookForTests(undefined);
             setOrphanFileQuarantineUnlinkFailureHookForTests(undefined);
