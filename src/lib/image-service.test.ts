@@ -14,6 +14,7 @@ import {
     pendingOrphanFileCleanupEntriesForTests,
     resetOrphanFileDigestComputationCountForTests,
     resetPendingOrphanFileCleanupForTests,
+    setOrphanFileKeepRenameFailureHookForTests,
     setOrphanFileMarkerWriteFailureHookForTests,
     setOrphanFileQuarantineUnlinkFailureHookForTests,
     runPendingOrphanFileCleanupOnce,
@@ -29,7 +30,7 @@ import {
     resolveAcceptedImageTaskResponse
 } from './image-service';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { unlinkSync, writeFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -572,6 +573,69 @@ describe('persistOpenAiImages', () => {
         } finally {
             setOrphanFileIdentityReadFailureHookForTests(undefined);
             resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the marker when the keep-rename fails so the file stays traceable', async () => {
+        // 先改名、后清标记：改名失败时标记还在（内容和文件对不上，清扫
+        // 不会删），不会留下无标记、永远没人认领的 .orphan-delete-*。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-keep-rename-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'original-bytes');
+            const expected = await readFileIdentityForTest(filepath);
+            let swapped = false;
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
+                if (swapped || !path.basename(target).startsWith('.orphan-delete-')) return;
+                swapped = true;
+                // 内容被换、原路径被占：restore 会 blocked。
+                writeFileSync(target, 'swapped-bytes');
+                writeFileSync(filepath, 'squatter-bytes');
+            });
+            setOrphanFileKeepRenameFailureHookForTests(() => {
+                throw new Error('EACCES');
+            });
+            const outcome = await deleteFileIfIdentityMatches(filepath, expected);
+            assert.equal(outcome.kind, 'changed');
+            const names = await readdir(outputDir);
+            const quarantine = names.find((name) => name.startsWith('.orphan-delete-') && !name.endsWith('.verified'));
+            assert.ok(quarantine, '改名失败时文件留在原临时名下');
+            assert.equal(names.includes(`${quarantine}.verified`), true, '标记不能被提前清掉');
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
+            setOrphanFileKeepRenameFailureHookForTests(undefined);
+            resetPendingOrphanFileCleanupForTests();
+            process.chdir(originalCwd);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('treats a vanished quarantine name as already restored', async () => {
+        // 另一个清理者已经删掉临时名：没有东西要放回，也没有东西要登记。
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'image-persist-quarantine-gone-'));
+        const originalCwd = process.cwd();
+        try {
+            process.chdir(directory);
+            const outputDir = path.join(process.cwd(), 'generated-images');
+            await mkdir(outputDir, { recursive: true });
+            const filepath = path.join(outputDir, 'image.png');
+            await writeFile(filepath, 'image-bytes');
+            let vanished = false;
+            setOrphanFileIdentityReadFailureHookForTests((target) => {
+                if (vanished || !path.basename(target).startsWith('.orphan-delete-')) return;
+                vanished = true;
+                unlinkSync(target);
+                throw new Error('EIO');
+            });
+            await assert.rejects(() => deleteFileIfIdentityMatches(filepath));
+        } finally {
+            setOrphanFileIdentityReadFailureHookForTests(undefined);
             process.chdir(originalCwd);
             await rm(directory, { recursive: true, force: true });
         }

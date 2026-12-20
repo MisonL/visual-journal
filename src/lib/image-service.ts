@@ -6,6 +6,7 @@ import {
     readImageDimensions,
     writeFileAtomicExclusive
 } from './agent-file-utils';
+import { appLogger } from './app-logger';
 import {
     createImageResult,
     RequestValidationError,
@@ -305,7 +306,7 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
         // 文件，重试也不能删——删掉的可能正是另一批已经交付的结果。
         // 之后就算读得到身份，也无法确认还是原来那个文件，所以直接放弃。
         pendingOrphanFileCleanup.delete(filepath);
-        console.error('产物文件身份读不到，放弃删除。', { filepath, attempts: previous.attempts + 1 });
+        appLogger.warn('产物文件身份读不到，放弃删除。', { filepath, attempts: previous.attempts + 1 });
         return false;
     }
     try {
@@ -324,7 +325,7 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
                 (previous?.attempts ?? 0) + 1
             );
             if (!registered) {
-                console.error('产物文件清理重试用尽，放弃删除。', {
+                appLogger.error('产物文件清理重试用尽，放弃删除。', {
                     filepath: outcome.quarantinePath,
                     attempts: (previous?.attempts ?? 0) + 1
                 });
@@ -335,13 +336,13 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
         pendingOrphanFileCleanup.delete(filepath);
         return false;
     } catch (cleanupError) {
-        console.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
+        appLogger.error('清理批量落盘中途失败的产物文件失败。', cleanupError);
         const attempts = (previous?.attempts ?? 0) + 1;
         if (attempts > ORPHAN_FILE_CLEANUP_MAX_ATTEMPTS) {
             // 这个文件重试这么多次都删不掉（多半是权限问题）：继续重试也只是
             // 反复报同一个错，把它从待清理集合里去掉，集合不会无限增长。
             pendingOrphanFileCleanup.delete(filepath);
-            console.error('产物文件清理重试用尽，放弃删除。', { filepath, attempts });
+            appLogger.error('产物文件清理重试用尽，放弃删除。', { filepath, attempts });
             return false;
         }
         // 身份沿用第一次读到的：中途文件被换掉时，重新读到的身份是新文件的，
@@ -353,7 +354,7 @@ async function deleteOrphanFile(filepath: string, expected?: FileIdentity): Prom
             if (pendingOrphanFileCleanup.size + orphanCleanupReservedSlots >= ORPHAN_FILE_CLEANUP_MAX_PENDING) {
                 // 待清理集合有上限：磁盘上没元数据引用的文件是少数，多了说明是
                 // 目录权限之类的问题，继续攒路径只会让每轮重试越来越重。
-                console.error('待清理的产物文件过多，放弃登记新的路径。', { filepath });
+                appLogger.warn('待清理的产物文件过多，放弃登记新的路径。', { filepath });
                 return false;
             }
             orphanCleanupReservedSlots += 1;
@@ -382,7 +383,7 @@ function registerPendingOrphanFile(filepath: string, identity: FileIdentity | un
     const isNewPath = !pendingOrphanFileCleanup.has(filepath);
     if (isNewPath) {
         if (pendingOrphanFileCleanup.size + orphanCleanupReservedSlots >= ORPHAN_FILE_CLEANUP_MAX_PENDING) {
-            console.error('待清理的产物文件过多，放弃登记新的路径。', { filepath });
+            appLogger.warn('待清理的产物文件过多，放弃登记新的路径。', { filepath });
             return false;
         }
         orphanCleanupReservedSlots += 1;
@@ -534,7 +535,7 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         // 成核对后的身份。这是锦上添花：before 的标记已经写过（rename 不改
         // 身份），更新失败不能反过来中止删除、把文件丢在临时名下。
         await markQuarantineVerified(quarantine, after).catch((markerError) => {
-            console.error('更新隔离文件标记失败，继续按改名前的标记清理。', markerError);
+            appLogger.warn('更新隔离文件标记失败，继续按改名前的标记清理。', markerError);
         });
     }
     if (expected && !isSameFileIdentity(after, expected)) {
@@ -545,10 +546,6 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
             // 临时名是那个被换过的文件的重复名字，本来就要删：把标记更新成
             // 核对后的身份，登记失败或崩溃时清扫也能核验后回收。
             await markQuarantineVerified(quarantine, after).catch(() => undefined);
-        } else {
-            // 身份不匹配且放不回去：这不是我们的文件，清掉标记，免得清扫
-            // 按旧标记删错（后面会改名成 .orphan-keep-*）。
-            await clearQuarantineMarker(quarantine);
         }
         if (restored === 'leftover') {
             // 原路径恢复好了（那是别人的文件，不能删）；临时名还留着，
@@ -558,15 +555,22 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         if (restored === 'blocked') {
             // 放不回去：这不是我们的文件（身份不匹配），不能登记进待清理
             // 集合去删它。把名字改成 .orphan-keep-*，免得被崩溃清扫按
-            // .orphan-delete-* 清掉。
+            // .orphan-delete-* 清掉。先改名、后清标记：改名失败时标记还在
+            // （内容和文件对不上，清扫不会删），不会留下无标记的临时名。
             const keepPath = path.join(
                 path.dirname(quarantine),
                 `.orphan-keep-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`
             );
-            await fs.rename(quarantine, keepPath).catch((renameError) => {
-                console.error('保留残留文件改名失败。', renameError);
-            });
-            console.error('产物文件被替换后无法放回原处，文件暂留在保留名下。', { quarantine, keepPath });
+            let moved = false;
+            try {
+                if (orphanFileKeepRenameFailureHook) orphanFileKeepRenameFailureHook(quarantine);
+                await fs.rename(quarantine, keepPath);
+                moved = true;
+            } catch (renameError) {
+                appLogger.error('保留残留文件改名失败，标记保留在原临时名下。', renameError);
+            }
+            if (moved) await clearQuarantineMarker(quarantine);
+            appLogger.error('产物文件被替换后无法放回原处，文件暂留在保留名下。', { quarantine, keepPath, moved });
         }
         return { kind: 'changed' };
     }
@@ -628,11 +632,15 @@ async function restoreQuarantinedFile(quarantine: string, filepath: string): Pro
         await fs.link(quarantine, filepath);
     } catch (linkError) {
         const code = (linkError as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
+            // 临时名已经被别的清理者删掉了：没有东西要放回，也没有东西要登记。
+            return 'restored';
+        }
         if (code === 'EEXIST') {
             // 原处已经有别的文件了：不能覆盖，那个文件不是我们的。
             return 'blocked';
         }
-        console.error('把改名的产物文件放回原处失败。', linkError);
+        appLogger.warn('把改名的产物文件放回原处失败。', linkError);
         return 'blocked';
     }
     try {
@@ -640,7 +648,7 @@ async function restoreQuarantinedFile(quarantine: string, filepath: string): Pro
         await deleteFileIfExists(quarantine);
         await clearQuarantineMarker(quarantine);
     } catch (unlinkError) {
-        console.error('删除临时名下的产物文件失败。', unlinkError);
+        appLogger.warn('删除临时名下的产物文件失败。', unlinkError);
         return 'leftover';
     }
     return 'restored';
@@ -657,6 +665,12 @@ function quarantineMarkerPath(quarantine: string): string {
 }
 
 let orphanFileMarkerWriteFailureHook: ((quarantine: string) => void) | undefined;
+let orphanFileKeepRenameFailureHook: ((quarantine: string) => void) | undefined;
+
+/** 测试用：注入「保留残留改名失败」。 */
+export function setOrphanFileKeepRenameFailureHookForTests(hook: ((quarantine: string) => void) | undefined): void {
+    orphanFileKeepRenameFailureHook = hook;
+}
 
 /** 测试用：注入「写标记失败」。 */
 export function setOrphanFileMarkerWriteFailureHookForTests(hook: ((quarantine: string) => void) | undefined): void {
@@ -672,7 +686,16 @@ async function markQuarantineVerified(quarantine: string, identity: FileIdentity
         sha256: identity.sha256
     });
     // 写不进去就让调用方停手：没有标记的临时名崩溃后没人认领。
-    await fs.writeFile(quarantineMarkerPath(quarantine), payload, 'utf8');
+    // 先写临时文件再改名：写到一半失败不会把之前有效的标记截成半截。
+    const markerPath = quarantineMarkerPath(quarantine);
+    const tmpMarkerPath = `${markerPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    try {
+        await fs.writeFile(tmpMarkerPath, payload, 'utf8');
+        await fs.rename(tmpMarkerPath, markerPath);
+    } catch (error) {
+        await deleteFileIfExists(tmpMarkerPath).catch(() => false);
+        throw error;
+    }
 }
 
 async function clearQuarantineMarker(quarantine: string): Promise<void> {
@@ -687,7 +710,7 @@ function registerQuarantineLeftover(
 ): void {
     const registered = registerPendingOrphanFile(quarantine, identity, previousAttempts + 1);
     if (!registered) {
-        console.error('临时名下的产物文件无法登记进待清理集合。', { quarantine });
+        appLogger.warn('临时名下的产物文件无法登记进待清理集合。', { quarantine });
     }
 }
 
@@ -698,8 +721,9 @@ function registerQuarantineLeftover(
 function scheduleOrphanFileCleanupRetry(): void {
     if (orphanCleanupTimer !== null || orphanCleanupRunning) return;
     if (pendingOrphanFileCleanup.size === 0) return;
-    // 每个文件各自计数：新一轮失败的文件直接并进来，不会拖着重试已经放弃的旧文件。
-    const nextAttempt = Math.min(...[...pendingOrphanFileCleanup.values()].map((entry) => entry.attempts - 1));
+    // 取整组里最慢的退避：用最小值的话，每并入一个刚失败的文件就会把
+    // 老条目的退避拉回 5 秒，顽固文件会在十几秒内把三次机会烧光。
+    const nextAttempt = Math.max(...[...pendingOrphanFileCleanup.values()].map((entry) => entry.attempts - 1));
     const delay = ORPHAN_FILE_CLEANUP_RETRY_DELAYS_MS[nextAttempt];
     if (delay === undefined) return;
     orphanCleanupTimer = setTimeout(() => {

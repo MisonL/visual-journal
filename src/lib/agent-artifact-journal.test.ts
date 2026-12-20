@@ -270,6 +270,37 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('sweeps each output directory with its own throttle', async () => {
+        // 节流按目录计：服务两个输出目录时，先扫的那个不能把另一个压住。
+        const now = Date.now();
+        const staleName = `.orphan-delete-${now - 60 * 60 * 1000}-7777777777777777`;
+        const makeStale = async (dirRoot: string, outputName: string) => {
+            const outputDir = path.join(dirRoot, outputName);
+            await mkdir(outputDir, { recursive: true });
+            const tmpPath = path.join(outputDir, staleName);
+            await writeFile(tmpPath, 'stale-bytes');
+            const fileStat = await stat(tmpPath);
+            await writeFile(
+                `${tmpPath}.verified`,
+                JSON.stringify({ size: fileStat.size, mtimeMs: fileStat.mtimeMs, ino: fileStat.ino })
+            );
+            return { env: { WORKBENCH_ROOT: dirRoot, IMAGE_OUTPUT_DIR: outputName }, outputDir };
+        };
+        const firstRoot = await mkdtemp(path.join(os.tmpdir(), 'agent-artifact-sweep-a-'));
+        const secondRoot = await mkdtemp(path.join(os.tmpdir(), 'agent-artifact-sweep-b-'));
+        try {
+            const first = await makeStale(firstRoot, 'images');
+            const second = await makeStale(secondRoot, 'images');
+            await cleanupPendingAgentArtifacts(createStore([]), first.env, now);
+            await cleanupPendingAgentArtifacts(createStore([]), second.env, now);
+            assert.deepEqual(await readdir(first.outputDir), []);
+            assert.deepEqual(await readdir(second.outputDir), []);
+        } finally {
+            await rm(firstRoot, { recursive: true, force: true });
+            await rm(secondRoot, { recursive: true, force: true });
+        }
+    });
+
     it('sweeps a stale quarantine file whose digest matches the marker', async () => {
         // 正向路径：标记里的摘要和磁盘内容一致才允许删。
         const outputDir = path.join(root, 'generated-images');
@@ -295,10 +326,10 @@ describe('agent artifact pending journal', () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
         const now = Date.now();
-        const markerName = `.orphan-delete-${now - 2 * 60 * 60 * 1000}-6666666666666666.verified`;
+        const markerName = `.orphan-delete-${now - 25 * 60 * 60 * 1000}-6666666666666666.verified`;
         const markerPath = path.join(outputDir, markerName);
         await writeFile(markerPath, JSON.stringify({ size: 1, mtimeMs: 1, ino: 0 }));
-        const old = new Date(now - 2 * 60 * 60 * 1000);
+        const old = new Date(now - 25 * 60 * 60 * 1000);
         await utimes(markerPath, old, old);
         await cleanupPendingAgentArtifacts(createStore([]), env, now);
         assert.equal((await readdir(outputDir)).includes(markerName), false);

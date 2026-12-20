@@ -531,17 +531,26 @@ async function hashFileForSweep(filepath: string): Promise<string> {
 }
 
 const QUARANTINE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
-let lastQuarantineSweepAt = 0;
+/**
+ * 孤儿标记（目标临时名还不存在）留多久才清。
+ *
+ * 标记在改名之前写，两个动作之间正常是微秒级；但进程可能被挂起很久。
+ * 时间放宽到一天，避免把「标记已写、还没改名」的活标记清掉，让后续
+ * rename 出来的临时名没有标记、永远没人回收。
+ */
+const QUARANTINE_ORPHAN_MARKER_GRACE_MS = 24 * 60 * 60 * 1000;
+const lastQuarantineSweepAt = new Map<string, number>();
 
 export function resetQuarantineSweepForTests(): void {
-    lastQuarantineSweepAt = 0;
+    lastQuarantineSweepAt.clear();
 }
 
 async function cleanupAbandonedQuarantineFiles(env: Record<string, string | undefined>, now: number): Promise<number> {
     // 崩溃遗留的隔离文件只需要偶尔扫一次：每 30 秒全量列一遍产物目录
     // 在产物多的时候代价太大。进程内的隔离文件本来就有重试链管着。
-    if (lastQuarantineSweepAt !== 0 && now - lastQuarantineSweepAt < QUARANTINE_SWEEP_INTERVAL_MS) return 0;
     const outputDir = resolveImageOutputDir(env);
+    const lastSweepAt = lastQuarantineSweepAt.get(outputDir) ?? 0;
+    if (lastSweepAt !== 0 && now - lastSweepAt < QUARANTINE_SWEEP_INTERVAL_MS) return 0;
     let entries: string[];
     try {
         entries = await fs.readdir(outputDir);
@@ -549,7 +558,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
         // 目录暂时不可用：不置位，下一次恢复再试。
         return 0;
     }
-    lastQuarantineSweepAt = now;
+    lastQuarantineSweepAt.set(outputDir, now);
     const entrySet = new Set(entries);
     let deletedCount = 0;
     for (const entry of entries) {
@@ -614,7 +623,7 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                     const markerPath = path.join(outputDir, entry);
                     const markerStat = await fs.lstat(markerPath).catch(() => undefined);
                     if (!markerStat?.isFile()) continue;
-                    if (now - markerStat.mtimeMs < PENDING_AGENT_ARTIFACT_GRACE_MS) continue;
+                    if (now - markerStat.mtimeMs < QUARANTINE_ORPHAN_MARKER_GRACE_MS) continue;
                     await deleteFileIfExists(markerPath).catch(() => false);
                 }
             }
