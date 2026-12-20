@@ -754,6 +754,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             if (isOrphanMarkerTmpName(entry)) {
                 const tmpMarkerPath = path.join(outputDir, entry);
                 const tmpStat = await fs.lstat(tmpMarkerPath).catch(() => undefined);
+                if (tmpStat && !tmpStat.isFile()) {
+                    // 目录/符号链接占了这个名字：不删，也别静默当没见过。
+                    warnJournalEntryOnce(entry, '标记临时名不是普通文件');
+                    continue;
+                }
                 if (tmpStat?.isFile() && now - tmpStat.mtimeMs >= QUARANTINE_ORPHAN_MARKER_GRACE_MS) {
                     if (await readsAsMarkerFile(tmpMarkerPath)) {
                         await deleteFileIfExists(tmpMarkerPath).catch((error) => {

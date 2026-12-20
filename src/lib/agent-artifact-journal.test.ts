@@ -133,14 +133,11 @@ describe('agent artifact pending journal', () => {
                 throw new Error('request_json 损坏');
             }
         } as unknown as AgentStateStore;
-        const longTtlEnv = { ...env, AGENT_REQUEST_TTL_SECONDS: '172800' };
         clearAppLogEntriesForTest();
-        for (const offset of [30, 200]) {
-            const summary = await cleanupPendingAgentArtifacts(
-                brokenStore,
-                longTtlEnv,
-                Date.now() + offset * 60 * 60 * 1000
-            );
+        // unknown 分支不再按时间判断，任何时间点都只保留：多采样几个跨度，
+        // 万一将来加回「超过某个期限就删」的回归，这里能打红。
+        for (const offset of [30, 48, 200, 30 * 24]) {
+            const summary = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + offset * 60 * 60 * 1000);
             assert.equal(summary.deletedCount, 0);
             assert.equal(summary.skippedCount, 1);
             assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
@@ -266,6 +263,21 @@ describe('agent artifact pending journal', () => {
         const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
         assert.equal(summary.deletedCount, 0);
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
+    });
+
+    it('warns about a non-file occupying a marker temp name', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const name = `.orphan-delete-${now - 30 * 60 * 60 * 1000}-dededededededede.verified.tmp-1234-abcd`;
+        await mkdir(path.join(outputDir, name));
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+        );
+        assert.equal(warnings.length, 1);
+        assert.equal((await readdir(outputDir)).includes(name), true);
     });
 
     it('warns about a stale marker temp file whose content is not ours', async () => {
@@ -960,7 +972,7 @@ describe('agent artifact pending journal', () => {
             }
         } as unknown as AgentStateStore;
         clearAppLogEntriesForTest();
-        for (const offset of [1, 48, 24 * 30]) {
+        for (const offset of [1, 48, 200, 24 * 30]) {
             const summary = await cleanupPendingAgentArtifacts(brokenStore, env, Date.now() + offset * 60 * 60 * 1000);
             assert.equal(summary.deletedCount, 0);
             assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
