@@ -481,7 +481,12 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         await deleteFileIfExists(filepath);
         return { kind: 'deleted' };
     }
-    const quarantine = path.join(path.dirname(filepath), `.orphan-delete-${crypto.randomBytes(8).toString('hex')}`);
+    // 名字里带改名时间戳：崩溃遗留的临时文件按这个时间算「有多旧」，
+    // 不能拿文件修改时间（老文件刚改名会被当成陈旧文件）。
+    const quarantine = path.join(
+        path.dirname(filepath),
+        `.orphan-delete-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`
+    );
     try {
         await fs.rename(filepath, quarantine);
     } catch (renameError) {
@@ -521,8 +526,16 @@ async function deleteFileIfIdentityMatchesDetailed(filepath: string, expected?: 
         }
         if (restored === 'blocked') {
             // 放不回去：这不是我们的文件（身份不匹配），不能登记进待清理
-            // 集合去删它，只能记下来让人知道有这么个残留。
-            console.error('产物文件被替换后无法放回原处，文件暂留在临时名下。', { quarantine });
+            // 集合去删它。把名字改成 .orphan-keep-*，免得被崩溃清扫按
+            // .orphan-delete-* 清掉。
+            const keepPath = path.join(
+                path.dirname(quarantine),
+                `.orphan-keep-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`
+            );
+            await fs.rename(quarantine, keepPath).catch((renameError) => {
+                console.error('保留残留文件改名失败。', renameError);
+            });
+            console.error('产物文件被替换后无法放回原处，文件暂留在保留名下。', { quarantine, keepPath });
         }
         return { kind: 'changed' };
     }

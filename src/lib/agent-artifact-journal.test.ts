@@ -1,12 +1,13 @@
 import {
     cleanupPendingAgentArtifacts,
+    resetQuarantineSweepForTests,
     recordPendingAgentArtifact,
     resolveAgentArtifactJournalDir
 } from './agent-artifact-journal';
 import type { AgentStateStore } from './agent-state-store';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -19,8 +20,12 @@ describe('agent artifact pending journal', () => {
 
     beforeEach(async () => {
         root = await mkdtemp(path.join(os.tmpdir(), 'agent-artifact-journal-'));
+        // macOS 上 /var 是指向 /private/var 的符号链接：先取真实路径，避免
+        // 每个用例都被当成「输出目录用了别名写法」。
+        root = await realpath(root);
         env = { WORKBENCH_ROOT: root, IMAGE_OUTPUT_DIR: 'generated-images' };
         // 产物服务用的是进程环境：这里也要指向同一个目录。
+        resetQuarantineSweepForTests();
         originalWorkbenchRoot = process.env.WORKBENCH_ROOT;
         process.env.WORKBENCH_ROOT = root;
         process.env.IMAGE_OUTPUT_DIR = 'generated-images';
@@ -167,6 +172,92 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outside, 'utf8'), 'image-bytes');
     });
 
+    it('keeps a file whose artifact row is committed between two deletions', async () => {
+        // 刷新清单之后、逐条删除之间，并发请求把第二条产物行写进库了：
+        // 每条删除前要实时查一次，不能拿同一份快照删到底。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const first = path.join(outputDir, 'first.png');
+        const second = path.join(outputDir, 'second.png');
+        await writeFile(first, 'first-bytes');
+        await writeFile(second, 'second-bytes');
+        await recordPendingAgentArtifact(first, 'request-1', env);
+        await recordPendingAgentArtifact(second, 'request-1', env);
+        const store = createStore([]);
+        store.hasArtifactFilepath = async (target: string) => target === second;
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 1);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(second, 'utf8'), 'second-bytes');
+        await assert.rejects(() => readFile(first));
+    });
+
+    it('keeps the file when its journal record is cleared before deletion', async () => {
+        // 产物入库成功后 clearPending 会删掉日志记录：记录不在了就说明
+        // 已经入库，文件不能删（即使清单查询还没跟上）。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const filepath = path.join(outputDir, 'committed.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        const journalDir = resolveAgentArtifactJournalDir(env);
+        const journalName = (await readdir(journalDir))[0];
+        const journalPath = path.join(journalDir, journalName);
+        const store = createStore([]);
+        let calls = 0;
+        store.listArtifactFilepaths = async () => {
+            calls += 1;
+            // 第二次读清单（删除前刷新）时，入库方把记录清掉了。
+            if (calls === 2) await rm(journalPath, { force: true });
+            return [];
+        };
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(summary.keptCount, 1);
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+    });
+
+    it('does not sweep .orphan-keep files that were explicitly kept', async () => {
+        // 身份不匹配、明确不能删的残留改名为 .orphan-keep-*：清扫不能碰它。
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const keepName = `.orphan-keep-${now - 60 * 60 * 1000}-dddddddddddddddd`;
+        await writeFile(path.join(outputDir, keepName), 'other-bytes');
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        assert.deepEqual(await readdir(outputDir), [keepName]);
+    });
+
+    it('rechecks the path right before deleting so a swapped directory cannot escape', async () => {
+        // 收集阶段判过路径之后，目录项可能被换成指向外面的符号链接：删之前
+        // 必须按当前状态再判一次。
+        const outputDir = path.join(root, 'generated-images');
+        const subDir = path.join(outputDir, 'sub');
+        await mkdir(subDir, { recursive: true });
+        const insideFile = path.join(subDir, 'a.png');
+        await writeFile(insideFile, 'image-bytes');
+        await recordPendingAgentArtifact(insideFile, 'request-1', env);
+        const outsideDir = path.join(root, 'outside');
+        await mkdir(outsideDir, { recursive: true });
+        const outsideFile = path.join(outsideDir, 'a.png');
+        await writeFile(outsideFile, 'outside-bytes');
+        let calls = 0;
+        const store = createStore([]);
+        store.listArtifactFilepaths = async () => {
+            calls += 1;
+            // 收集阶段结束后、删除前重读清单时，把 sub 换成指向外面的
+            // 符号链接：删之前必须按当前状态再判一次路径。
+            if (calls === 2) {
+                await rm(subDir, { recursive: true, force: true });
+                await symlink(outsideDir, subDir);
+            }
+            return [];
+        };
+        const summary = await cleanupPendingAgentArtifacts(store, env, Date.now() + 60 * 60 * 1000);
+        assert.equal(summary.deletedCount, 0);
+        assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
+    });
+
     it('reloads the manifest once for the whole batch instead of per file', async () => {
         // 多个待清理记录：整轮清理读两次清单（开头快照 + 删除前刷新），
         // 不会每个文件都重读整张清单。
@@ -265,8 +356,10 @@ describe('agent artifact pending journal', () => {
             Date.now() + 60 * 60 * 1000
         );
         assert.equal(summary.deletedCount, 0);
-        assert.equal(summary.keptCount, 1);
+        assert.equal(summary.keptCount, 0);
+        assert.equal(summary.skippedCount, 1);
         assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
+        assert.equal((await readdir(resolveAgentArtifactJournalDir(env))).length, 1);
     });
 
     it('drops the record when the file parent directory no longer exists', async () => {
@@ -276,6 +369,32 @@ describe('agent artifact pending journal', () => {
         await recordPendingAgentArtifact(missingParent, 'request-1', env);
         await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
         assert.equal((await readdir(resolveAgentArtifactJournalDir(env))).length, 0);
+    });
+
+    it('keeps the journal when the parent directory cannot be resolved temporarily', async () => {
+        // 父目录解析失败但文件其实还在（EACCES 之类）：不能当成目录不存在
+        // 把记录删掉，否则权限恢复后孤儿没人管。
+        const outputDir = path.join(root, 'generated-images');
+        // locked 下面再套一层：realpath 解析子目录必须经过 locked 的 x
+        // 权限，chmod 000 后才会真的抛 EACCES。
+        const lockedDir = path.join(outputDir, 'locked');
+        const lockedSubdir = path.join(lockedDir, 'sub');
+        await mkdir(lockedSubdir, { recursive: true });
+        const filepath = path.join(lockedSubdir, 'a.png');
+        await writeFile(filepath, 'image-bytes');
+        await recordPendingAgentArtifact(filepath, 'request-1', env);
+        if (process.getuid && process.getuid() !== 0) {
+            // 父目录没有执行权限：realpath 抛 EACCES（文件其实还在）。
+            await chmod(lockedDir, 0o000);
+            try {
+                const summary = await cleanupPendingAgentArtifacts(createStore([]), env, Date.now() + 60 * 60 * 1000);
+                assert.equal(summary.skippedCount, 1);
+                assert.equal(summary.deletedCount, 0);
+            } finally {
+                await chmod(lockedDir, 0o755);
+            }
+        }
+        assert.equal(await readFile(filepath, 'utf8'), 'image-bytes');
     });
 
     it('keeps the journal record when the output directory cannot be resolved', async () => {
@@ -351,14 +470,23 @@ describe('agent artifact pending journal', () => {
     it('sweeps up abandoned quarantine files left by a crashed process', async () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
-        const stale = path.join(outputDir, '.orphan-delete-old');
-        const fresh = path.join(outputDir, '.orphan-delete-new');
+        const now = Date.now();
+        const staleName = `.orphan-delete-${now - 60 * 60 * 1000}-aaaaaaaaaaaaaaaa`;
+        const freshName = `.orphan-delete-${now}-bbbbbbbbbbbbbbbb`;
+        const stale = path.join(outputDir, staleName);
+        const fresh = path.join(outputDir, freshName);
         await writeFile(stale, 'stale-bytes');
         await writeFile(fresh, 'fresh-bytes');
-        const old = new Date(Date.now() - 60 * 60 * 1000);
+        // 老文件刚改名过来（修改时间很旧，但改名时间就是现在）：名字里
+        // 的时间戳才是改名时间，这种文件不能当成陈旧残留清掉。
+        const old = new Date(now - 60 * 60 * 1000);
         await utimes(stale, old, old);
-        await cleanupPendingAgentArtifacts(createStore([]), env);
-        assert.deepEqual(await readdir(outputDir), ['.orphan-delete-new']);
+        const freshRenamedNow = `.orphan-delete-${now}-cccccccccccccccc`;
+        await writeFile(path.join(outputDir, freshRenamedNow), 'old-content-new-name');
+        await utimes(path.join(outputDir, freshRenamedNow), old, old);
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const remaining = (await readdir(outputDir)).sort();
+        assert.deepEqual(remaining, [freshName, freshRenamedNow].sort());
     });
 
     it('clamps a future recordedAt instead of skipping the record forever', async () => {

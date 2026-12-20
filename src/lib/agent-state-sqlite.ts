@@ -515,6 +515,13 @@ export class SqliteAgentStateStore implements AgentStateStore, ImageShareStateSt
         return this.listArtifactsForRequestSync(requestId);
     }
 
+    async hasArtifactFilepath(filepath: string): Promise<boolean> {
+        const row = this.requireDb()
+            .prepare('SELECT 1 AS found FROM agent_artifacts WHERE filepath = ? LIMIT 1')
+            .get(filepath);
+        return row !== undefined;
+    }
+
     async listArtifactFilepaths(): Promise<string[]> {
         // DISTINCT + ORDER BY 走扫描；filepath 上的索引让去重排序走索引。
         const rows = this.requireDb()

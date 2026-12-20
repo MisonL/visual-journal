@@ -439,6 +439,13 @@ export class PostgresAgentStateStore implements AgentStateStore, ImageShareState
         return (result.rows as PostgresArtifactRow[]).map((row) => this.mapArtifactRow(row));
     }
 
+    async hasArtifactFilepath(filepath: string): Promise<boolean> {
+        const result = await this.pool.query('SELECT 1 AS found FROM agent_artifacts WHERE filepath = $1 LIMIT 1', [
+            filepath
+        ]);
+        return result.rows.length > 0;
+    }
+
     async listArtifactFilepaths(): Promise<string[]> {
         const result = await this.pool.query('SELECT DISTINCT filepath FROM agent_artifacts ORDER BY filepath ASC');
         return (result.rows as Array<{ filepath: string }>).map((row) => row.filepath);
