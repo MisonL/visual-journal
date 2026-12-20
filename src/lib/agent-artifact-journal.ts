@@ -778,15 +778,17 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 目标文件已经没了的孤儿标记：过了宽限期再清，避免删掉另一个
             // 进程「刚写好标记、还没改名」的活标记。
             if (isOrphanMarkerName(entry)) {
+                const markerPath = path.join(outputDir, entry);
+                // 先看名字本身被什么占了：目录/符号链接占名时，目标在不在
+                // 都不能静默留着，要告警。
+                const markerStat = await fs.lstat(markerPath).catch(() => undefined);
+                if (!markerStat) continue;
+                if (!markerStat.isFile()) {
+                    warnJournalEntryOnce(entry, '标记名不是普通文件');
+                    continue;
+                }
                 const target = entry.slice(0, -ORPHAN_MARKER_SUFFIX.length);
                 if (!entrySet.has(target)) {
-                    const markerPath = path.join(outputDir, entry);
-                    const markerStat = await fs.lstat(markerPath).catch(() => undefined);
-                    if (!markerStat) continue;
-                    if (!markerStat.isFile()) {
-                        warnJournalEntryOnce(entry, '孤儿标记名不是普通文件');
-                        continue;
-                    }
                     if (now - markerStat.mtimeMs < QUARANTINE_ORPHAN_MARKER_GRACE_MS) continue;
                     // 只清「看起来确实是我们写的标记」：别的同名文件不碰。
                     if (!(await readsAsMarkerFile(markerPath))) {

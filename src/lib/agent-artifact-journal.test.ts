@@ -265,6 +265,22 @@ describe('agent artifact pending journal', () => {
         assert.equal(await readFile(outsideFile, 'utf8'), 'outside-bytes');
     });
 
+    it('warns about a directory occupying a marker name while its target exists', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const target = `.orphan-delete-${now - 5 * 60 * 1000}-0101010101010101`;
+        await writeFile(path.join(outputDir, target), 'quarantine-bytes');
+        const markerName = `${target}.verified`;
+        await mkdir(path.join(outputDir, markerName));
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const warnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+        );
+        assert.equal(warnings.length, 1);
+    });
+
     it('warns about a non-file occupying an orphan marker name', async () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
