@@ -603,7 +603,7 @@ async function readsAsMarkerFile(filepath: string): Promise<boolean> {
 
 const keepResidueCounts = new Map<string, number>();
 const lastKeepResidueWarnAt = new Map<string, number>();
-const KEEP_RESIDUE_WARN_DIR_LIMIT = 256;
+let keepResidueWarnDirLimit = 256;
 
 const warnedJournalPaths = new Set<string>();
 
@@ -640,6 +640,10 @@ function warnJournalEntryOnce(entry: string, reason: string): void {
 const warnedUnrecoverableOrphans = new Set<string>();
 
 /** 测试用：清空「已告警」记录。 */
+export function setKeepResidueWarnDirLimitForTests(limit: number): void {
+    keepResidueWarnDirLimit = limit;
+}
+
 export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedUnrecoverableOrphans.clear();
     warnedIndeterminatePaths.clear();
@@ -647,6 +651,7 @@ export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedJournalPaths.clear();
     keepResidueCounts.clear();
     lastKeepResidueWarnAt.clear();
+    keepResidueWarnDirLimit = 256;
 }
 
 function rememberWarnedOrphan(entry: string): void {
@@ -840,9 +845,11 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             const lastWarnedAt = lastKeepResidueWarnAt.get(outputDir);
             if (lastWarnedAt === undefined || now - lastWarnedAt >= 24 * 60 * 60 * 1000) {
                 lastKeepResidueWarnAt.set(outputDir, now);
-                if (lastKeepResidueWarnAt.size > KEEP_RESIDUE_WARN_DIR_LIMIT) {
-                    const oldest = lastKeepResidueWarnAt.keys().next().value;
-                    if (oldest !== undefined) lastKeepResidueWarnAt.delete(oldest);
+                if (lastKeepResidueWarnAt.size > keepResidueWarnDirLimit) {
+                    // 不能把当前目录自己裁掉，否则同一天会重复告警：
+                    // 跳过当前键，删下一个最旧的。
+                    const stale = [...lastKeepResidueWarnAt.keys()].find((dir) => dir !== outputDir);
+                    if (stale !== undefined) lastKeepResidueWarnAt.delete(stale);
                 }
                 appLogger.warn('检测到 .orphan-keep-* 保留残留，需要人工确认是否可以清理。', {
                     outputDir,

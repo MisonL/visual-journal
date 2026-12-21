@@ -2,6 +2,7 @@ import {
     cleanupPendingAgentArtifacts,
     resetQuarantineSweepForTests,
     resetUnrecoverableOrphanWarningsForTests,
+    setKeepResidueWarnDirLimitForTests,
     recordPendingAgentArtifact,
     resolveAgentArtifactJournalDir
 } from './agent-artifact-journal';
@@ -457,6 +458,29 @@ describe('agent artifact pending journal', () => {
         await cleanupPendingAgentArtifacts(createStore([]), env, now + 60 * 60 * 1000);
         const second = readAppLogEntries().filter(
             (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
+        );
+        assert.equal(second.length, 0);
+    });
+
+    it('never evicts the current directory from the daily warning map', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        await writeFile(path.join(outputDir, `.orphan-keep-${now}-3434343434343434`), 'kept');
+        // 上限设成 0：每次插入都触发裁剪。旧实现按插入顺序删最旧键，会把
+        // 当前目录自己删掉，同一天第二次清扫就会重复告警。
+        setKeepResidueWarnDirLimitForTests(0);
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const first = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
+        );
+        assert.equal(first.length, 1);
+        clearAppLogEntriesForTest();
+        resetQuarantineSweepForTests();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const second = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
         );
         assert.equal(second.length, 0);
     });
