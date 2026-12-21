@@ -473,6 +473,14 @@ describe('agent artifact pending journal', () => {
             (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
         );
         assert.equal(first.length, 1);
+        // 同一天内再扫一次：不再报（证明不是每轮都报）。
+        clearAppLogEntriesForTest();
+        resetQuarantineSweepForTests();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const sameDay = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
+        );
+        assert.equal(sameDay.length, 0);
         clearAppLogEntriesForTest();
         resetQuarantineSweepForTests();
         await cleanupPendingAgentArtifacts(createStore([]), env, now + 25 * 60 * 60 * 1000);
