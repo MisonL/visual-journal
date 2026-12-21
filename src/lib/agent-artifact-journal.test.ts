@@ -269,14 +269,17 @@ describe('agent artifact pending journal', () => {
         const outputDir = path.join(root, 'generated-images');
         await mkdir(outputDir, { recursive: true });
         const now = Date.now();
-        const target = `.orphan-delete-${now - 5 * 60 * 1000}-0101010101010101`;
+        const target = `.orphan-delete-${now - 60 * 60 * 1000}-0101010101010101`;
         await writeFile(path.join(outputDir, target), 'quarantine-bytes');
         const markerName = `${target}.verified`;
         await mkdir(path.join(outputDir, markerName));
         clearAppLogEntriesForTest();
         await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        // 同一磁盘异常只报一条：删除分支认出占名后不再重复报。
         const warnings = readAppLogEntries().filter(
-            (entry) => entry.level === 'warn' && entry.message.includes('无法处理的条目')
+            (entry) =>
+                entry.level === 'warn' &&
+                (entry.message.includes('无法处理的条目') || entry.message.includes('无法自动回收'))
         );
         assert.equal(warnings.length, 1);
     });
@@ -384,6 +387,7 @@ describe('agent artifact pending journal', () => {
             (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
         );
         assert.equal(keepNotes.length, 1, '保留残留汇总告警只报一次');
+        assert.equal(String(keepNotes[0].context).includes('"count": 1'), true, '汇总里带数量');
         assert.equal((await readdir(outputDir)).includes(quarantineName), true);
         assert.equal((await readdir(outputDir)).includes(keepName), true);
     });
@@ -455,6 +459,27 @@ describe('agent artifact pending journal', () => {
             (entry) => entry.level === 'warn' && entry.message.includes('无法自动回收')
         );
         assert.equal(second.length, 0);
+    });
+
+    it('repeats the keep-residue summary once per day', async () => {
+        const outputDir = path.join(root, 'generated-images');
+        await mkdir(outputDir, { recursive: true });
+        const now = Date.now();
+        const keepName = `.orphan-keep-${now}-1212121212121212`;
+        await writeFile(path.join(outputDir, keepName), 'kept');
+        clearAppLogEntriesForTest();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now);
+        const first = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
+        );
+        assert.equal(first.length, 1);
+        clearAppLogEntriesForTest();
+        resetQuarantineSweepForTests();
+        await cleanupPendingAgentArtifacts(createStore([]), env, now + 25 * 60 * 60 * 1000);
+        const second = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('保留残留')
+        );
+        assert.equal(second.length, 1);
     });
 
     it('warns about an aged quarantine file whose marker is missing', async () => {

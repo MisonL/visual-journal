@@ -600,7 +600,8 @@ async function readsAsMarkerFile(filepath: string): Promise<boolean> {
     }
 }
 
-let warnedKeepResidues = false;
+const keepResidueCounts = new Map<string, number>();
+const lastKeepResidueWarnAt = new Map<string, number>();
 
 const warnedJournalPaths = new Set<string>();
 
@@ -642,7 +643,8 @@ export function resetUnrecoverableOrphanWarningsForTests(): void {
     warnedIndeterminatePaths.clear();
     warnedJournalEntries.clear();
     warnedJournalPaths.clear();
-    warnedKeepResidues = false;
+    keepResidueCounts.clear();
+    lastKeepResidueWarnAt.clear();
 }
 
 function rememberWarnedOrphan(entry: string): void {
@@ -691,8 +693,12 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
                     warnUnrecoverableOrphan(entry, '缺少身份标记');
                     continue;
                 }
-                const markerRaw = await fs.readFile(path.join(outputDir, marker), 'utf8').catch(() => undefined);
+                const markerPath = path.join(outputDir, marker);
+                const markerRaw = await fs.readFile(markerPath, 'utf8').catch(() => undefined);
                 if (!markerRaw) {
+                    // 标记名被目录/符号链接占了：留给标记名分支去报，别重复。
+                    const markerStat = await fs.lstat(markerPath).catch(() => undefined);
+                    if (markerStat && !markerStat.isFile()) continue;
                     warnUnrecoverableOrphan(entry, '身份标记读不到');
                     continue;
                 }
@@ -803,12 +809,10 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             // 认不出来的 .orphan-* 名字（旧版本遗留的无标记临时名、命名
             // 规则变体）：不删（无法核验归属），但要说出来，别静默留着。
             if (isOrphanKeepName(entry)) {
-                // keep 是有意保留的终态，但不等于永远不用管：至少告诉人
-                // 「有这种残留」，每个进程汇总一次，不按文件刷屏。
-                if (!warnedKeepResidues) {
-                    warnedKeepResidues = true;
-                    appLogger.warn('检测到 .orphan-keep-* 保留残留，需要人工确认是否可以清理。', { entry });
-                }
+                // keep 是有意保留的终态，但不等于永远不用管：扫完一遍按
+                // 「本目录有多少个」汇总，每个目录每天最多报一次，新增的
+                // 残留不会永久静默。
+                keepResidueCounts.set(outputDir, (keepResidueCounts.get(outputDir) ?? 0) + 1);
                 continue;
             }
             if (entry.startsWith('.orphan-')) {
@@ -825,5 +829,17 @@ async function cleanupAbandonedQuarantineFiles(env: Record<string, string | unde
             appLogger.warn('清扫隔离文件时跳过一条异常目录项。', { entry, error });
         }
     }
+    const keepCount = keepResidueCounts.get(outputDir) ?? 0;
+    if (keepCount > 0) {
+        const lastWarnedAt = lastKeepResidueWarnAt.get(outputDir);
+        if (lastWarnedAt === undefined || now - lastWarnedAt >= 24 * 60 * 60 * 1000) {
+            lastKeepResidueWarnAt.set(outputDir, now);
+            appLogger.warn('检测到 .orphan-keep-* 保留残留，需要人工确认是否可以清理。', {
+                outputDir,
+                count: keepCount
+            });
+        }
+    }
+    keepResidueCounts.delete(outputDir);
     return deletedCount;
 }
