@@ -50,6 +50,7 @@ type TimerRegistration = {
 let timerRegistration: TimerRegistration | undefined;
 let startPromise: Promise<WebuiImageCleanupSummary> | undefined;
 let running = false;
+let activeCleanup: Promise<WebuiImageCleanupRun | undefined> | undefined;
 let lastRun: PublicWebuiImageCleanupRun | undefined;
 let lastError: string | undefined;
 let runtimeStatusDatabasePath: string | undefined;
@@ -78,7 +79,16 @@ export async function startWebuiImageCleanupScheduler(
     const clearRegisteredInterval = options.clearInterval ?? defaultClearInterval;
 
     startPromise = (async () => {
-        await executeCleanup(runCleanup, logger, env);
+        // 首跑失败（数据库瞬断等）不能让整个调度器停摆：先记下错误，
+        // 把定时器装上，再把错误抛给调用方。
+        let firstRunError: unknown;
+        let firstRunFailed = false;
+        try {
+            await executeCleanup(runCleanup, logger, env);
+        } catch (error) {
+            firstRunError = error;
+            firstRunFailed = true;
+        }
         try {
             const handle = registerInterval(() => {
                 void executeCleanup(runCleanup, logger, env).catch(() => {});
@@ -97,6 +107,7 @@ export async function startWebuiImageCleanupScheduler(
             retentionDays: config.retentionDays,
             intervalMs: config.intervalMs
         });
+        if (firstRunFailed) throw firstRunError;
         return await getWebuiImageCleanupSummary(env);
     })();
 
@@ -136,6 +147,7 @@ export function resetWebuiImageCleanupRuntimeForTests(): void {
     }
     timerRegistration = undefined;
     startPromise = undefined;
+    activeCleanup = undefined;
     running = false;
     lastRun = undefined;
     lastError = undefined;
@@ -168,6 +180,23 @@ async function performWebuiImageCleanup(
 }
 
 async function executeCleanup(
+    runCleanup: () => Promise<WebuiImageCleanupRun | undefined>,
+    logger: CleanupLogger,
+    env: Record<string, string | undefined>
+): Promise<WebuiImageCleanupRun | undefined> {
+    // 定时器、启动首跑和手动触发可能重叠：同一时间只跑一轮，后来者共用
+    // 这一轮的结果。并发跑会让第二个删除撞上 ENOENT、把状态写乱。
+    if (activeCleanup) return await activeCleanup;
+    const promise = runCleanupGuarded(runCleanup, logger, env);
+    activeCleanup = promise;
+    try {
+        return await promise;
+    } finally {
+        if (activeCleanup === promise) activeCleanup = undefined;
+    }
+}
+
+async function runCleanupGuarded(
     runCleanup: () => Promise<WebuiImageCleanupRun | undefined>,
     logger: CleanupLogger,
     env: Record<string, string | undefined>

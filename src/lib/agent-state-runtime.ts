@@ -223,8 +223,9 @@ async function recoverAgentStateIfDue(
     const nowMs = now.getTime();
     const intervalMs = readAgentRecoveryIntervalMs(env);
     if (cached.startupRecoveryPromise) {
-        // 启动恢复还在进行：等它做完即可，不再另起一轮。
-        await cached.startupRecoveryPromise.catch(() => undefined);
+        // 启动恢复还在进行：等它做完即可，不再另起一轮；它失败就照常
+        // 把错误抛给调用方（与定期恢复路径一致），不能静默放行。
+        await cached.startupRecoveryPromise;
         return;
     }
     if (cached.recoveryPromise) {

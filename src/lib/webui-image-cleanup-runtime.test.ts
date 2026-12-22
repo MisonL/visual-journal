@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 const originalCwd = process.cwd();
@@ -175,6 +176,63 @@ describe('webui image cleanup runtime', () => {
             running: false,
             lastError: 'WebUI 图片自动清理执行失败。'
         });
+    });
+
+    it('keeps the interval registered when the first cleanup run fails', async () => {
+        let scheduledCallback: (() => void) | undefined;
+        let cleanupCalls = 0;
+        const options = createSchedulerOptions({
+            env: {
+                WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: 'true'
+            },
+            runCleanup: async () => {
+                cleanupCalls += 1;
+                if (cleanupCalls === 1) throw new Error('transient store failure');
+                return createCleanupRun();
+            },
+            setInterval: (callback) => {
+                scheduledCallback = callback;
+                return createTimerHandle();
+            }
+        });
+
+        await assert.rejects(() => startWebuiImageCleanupScheduler(options), /transient store failure/);
+        assert.ok(scheduledCallback, '首跑失败也要把定时器装上');
+        scheduledCallback?.();
+        await waitFor(() => cleanupCalls === 2);
+    });
+
+    it('shares one cleanup run between overlapping triggers', async () => {
+        let scheduledCallback: (() => void) | undefined;
+        let cleanupCalls = 0;
+        let releaseFirstRun: (() => void) | undefined;
+        const firstRunGate = new Promise<void>((resolve) => {
+            releaseFirstRun = resolve;
+        });
+        const options = createSchedulerOptions({
+            env: {
+                WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: 'true'
+            },
+            runCleanup: async () => {
+                cleanupCalls += 1;
+                await firstRunGate;
+                return createCleanupRun();
+            },
+            setInterval: (callback) => {
+                scheduledCallback = callback;
+                return createTimerHandle();
+            }
+        });
+
+        const starting = startWebuiImageCleanupScheduler(options);
+        await waitFor(() => cleanupCalls === 1);
+        scheduledCallback?.();
+        scheduledCallback?.();
+        await delay(20);
+        assert.equal(cleanupCalls, 1, '重叠触发只能跑一轮');
+        releaseFirstRun?.();
+        await starting;
+        assert.equal(cleanupCalls, 1);
     });
 
     it('rejects timer registration failures after the initial cleanup', async () => {

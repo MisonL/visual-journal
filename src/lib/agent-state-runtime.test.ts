@@ -170,6 +170,27 @@ describe('agent-state-runtime recovery scheduling', () => {
         assert.equal(store.recoveryCalls, 1);
     });
 
+    it('propagates a startup recovery failure to a concurrent readiness check', async () => {
+        const store = createFakeStore();
+        let releaseRecovery: (() => void) | undefined;
+        const recovery = new Promise<void>((resolve) => {
+            releaseRecovery = resolve;
+        });
+        store.recoverExpiredRequests = async () => {
+            store.recoveryCalls += 1;
+            await recovery;
+            throw new Error('startup recovery exploded');
+        };
+        setAgentStateStoreFactoryForTests(() => store);
+        const env = { AGENT_STATE_BACKEND: 'sqlite', AGENT_SQLITE_PATH: 'agent.sqlite' };
+        const startupRecovery = recoverAgentStateOnStartup(env);
+        await delay(10);
+        const ready = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z'));
+        releaseRecovery?.();
+        await assert.rejects(() => startupRecovery, /startup recovery exploded/);
+        await assert.rejects(() => ready, /startup recovery exploded/);
+    });
+
     it('rejects a configuration change instead of abandoning an active store', async () => {
         const store = createFakeStore();
         let closeCalls = 0;

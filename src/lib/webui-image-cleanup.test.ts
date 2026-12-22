@@ -140,10 +140,12 @@ describe('cleanupExpiredWebuiImages', () => {
             now: NOW
         });
 
+        assert.equal(typeof result.completedAt, 'string');
+        assert.equal(Date.parse(result.completedAt) >= NOW.getTime(), true, '完成时间不能早于开始时间');
         assert.deepEqual(result, {
             status: 'succeeded',
             startedAt: NOW.toISOString(),
-            completedAt: NOW.toISOString(),
+            completedAt: result.completedAt,
             cutoffAt: '2026-06-16T00:00:00.000Z',
             scannedCount: 3,
             protectedCount: 1,

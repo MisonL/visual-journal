@@ -170,7 +170,9 @@ export async function cleanupExpiredWebuiImages(input: CleanupInput): Promise<We
     return {
         status: failures.length > 0 ? 'failed' : 'succeeded',
         startedAt: now.toISOString(),
-        completedAt: (input.now ?? new Date()).toISOString(),
+        // 完成时间用真实时钟：传入 now 只固定「当前时刻」的口径，
+        // 两者写成同一个值会让耗时永远是 0。
+        completedAt: new Date().toISOString(),
         cutoffAt: cutoff.toISOString(),
         scannedCount,
         protectedCount,
