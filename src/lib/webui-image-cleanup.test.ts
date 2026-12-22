@@ -140,8 +140,7 @@ describe('cleanupExpiredWebuiImages', () => {
             now: NOW
         });
 
-        assert.equal(typeof result.completedAt, 'string');
-        assert.equal(Date.parse(result.completedAt) >= NOW.getTime(), true, '完成时间不能早于开始时间');
+        assert.notEqual(result.completedAt, result.startedAt, '完成时间要用真实时钟，不能恒等于开始时间');
         assert.deepEqual(result, {
             status: 'succeeded',
             startedAt: NOW.toISOString(),

@@ -204,18 +204,18 @@ describe('webui image cleanup runtime', () => {
 
     it('shares one cleanup run between overlapping triggers', async () => {
         let scheduledCallback: (() => void) | undefined;
-        let cleanupCalls = 0;
-        let releaseFirstRun: (() => void) | undefined;
-        const firstRunGate = new Promise<void>((resolve) => {
-            releaseFirstRun = resolve;
+        let releaseGate: (() => void) | undefined;
+        const gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
         });
+        let cleanupCalls = 0;
         const options = createSchedulerOptions({
             env: {
                 WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: 'true'
             },
             runCleanup: async () => {
                 cleanupCalls += 1;
-                await firstRunGate;
+                if (cleanupCalls > 1) await gate;
                 return createCleanupRun();
             },
             setInterval: (callback) => {
@@ -224,15 +224,18 @@ describe('webui image cleanup runtime', () => {
             }
         });
 
-        const starting = startWebuiImageCleanupScheduler(options);
-        await waitFor(() => cleanupCalls === 1);
-        scheduledCallback?.();
-        scheduledCallback?.();
-        await delay(20);
-        assert.equal(cleanupCalls, 1, '重叠触发只能跑一轮');
-        releaseFirstRun?.();
-        await starting;
+        // 首跑快速完成，定时器装上之后再制造重叠触发。
+        await startWebuiImageCleanupScheduler(options);
         assert.equal(cleanupCalls, 1);
+        assert.ok(scheduledCallback);
+        scheduledCallback?.();
+        scheduledCallback?.();
+        await delay(30);
+        assert.equal(cleanupCalls, 2, '重叠触发只能跑一轮');
+        releaseGate?.();
+        await delay(30);
+        assert.equal((await getWebuiImageCleanupSummary(options.env)).lastRun?.status, 'succeeded');
+        assert.equal(cleanupCalls, 2);
     });
 
     it('rejects timer registration failures after the initial cleanup', async () => {
