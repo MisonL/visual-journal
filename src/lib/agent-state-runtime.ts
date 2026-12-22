@@ -27,6 +27,8 @@ type CachedStore = {
     startupRecoveryPromise?: Promise<number>;
     /** 就绪检查等启动恢复超时过：后续请求不再逐个重等一遍。 */
     startupWaitTimedOut?: boolean;
+    /** 关闭流程等启动恢复超时放弃：恢复任务要立刻收手，别再碰 store。 */
+    startupAbandoned?: boolean;
 };
 
 let cachedStore: CachedStore | undefined;
@@ -83,17 +85,21 @@ async function disposeCachedStore(cached: CachedStore): Promise<void> {
             // 一起挂死，否则进程退不出去、测试 afterEach 也会卡住。
             if (cached.startupRecoveryPromise) {
                 let timer: ReturnType<typeof setTimeout> | undefined;
-                await Promise.race([
+                const settled = await Promise.race([
                     cached.startupRecoveryPromise.then(
-                        () => undefined,
-                        () => undefined
+                        () => true,
+                        () => true
                     ),
-                    new Promise<void>((resolve) => {
-                        timer = setTimeout(resolve, startupRecoveryWaitMs);
+                    new Promise<boolean>((resolve) => {
+                        timer = setTimeout(() => resolve(false), startupRecoveryWaitMs);
                         timer.unref?.();
                     })
                 ]);
                 if (timer) clearTimeout(timer);
+                if (!settled) {
+                    // 关闭等不到恢复结束：通知恢复任务停手，避免继续拿已关闭的 store。
+                    cached.startupAbandoned = true;
+                }
             }
             await closeCachedStore(cached);
         })();
@@ -196,24 +202,33 @@ export async function recoverAgentStateOnStartup(
     const cached = getCachedAgentStateStore(env);
     if (!cached.startupRecoveryPromise) {
         cached.startupWaitTimedOut = false;
+        cached.startupAbandoned = false;
         cached.startupRecoveryPromise = (async () => {
             await cached.initPromise;
             if (cached.disposing) throw new Error('Agent state store is closing.');
             // 定期恢复可能已经在跑：等它结束再跑启动恢复，避免两轮恢复重叠
             // 同时清理同一批记录和文件。它失败了也继续做启动恢复。
+            const ensureNotDisposing = (): void => {
+                if (cached.startupAbandoned) throw new Error('Agent state store is closing.');
+            };
             if (cached.recoveryPromise) await cached.recoveryPromise.catch(() => undefined);
+            ensureNotDisposing();
             const recovered = await cached.store.recoverExpiredRequests();
+            ensureNotDisposing();
             await cached.store.purgeExpiredRequests();
+            ensureNotDisposing();
             // memory 后端的分享记录不落盘：进程重启后记录全空，孤儿扫描会把
             // .shares/ 里还挂在新进程里的文件当成无主文件清掉。
             await purgeExpiredImageSharesForStore(cached.store, new Date(), {
                 purgeOrphanFiles: cached.backend !== 'memory'
             });
+            ensureNotDisposing();
             // 落盘后进程退出、产物行还没入库的文件：按状态库比对回收。
             // 用同一个 env：产物目录和记录目录都跟着这个 env 解析。
             await cleanupPendingAgentArtifacts(cached.store, env).catch((error) => {
                 appLogger.warn('启动恢复时清理未入库的 Agent 产物文件失败。', error);
             });
+            ensureNotDisposing();
             cached.lastRecoveryAtMs = Date.now();
             return recovered;
         })();

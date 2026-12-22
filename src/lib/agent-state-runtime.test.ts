@@ -211,9 +211,14 @@ describe('agent-state-runtime recovery scheduling', () => {
         const recovery = new Promise<void>((resolve) => {
             releaseRecovery = resolve;
         });
+        let purgeCalls = 0;
         store.recoverExpiredRequests = async () => {
             store.recoveryCalls += 1;
             await recovery;
+            return 0;
+        };
+        store.purgeExpiredRequests = async () => {
+            purgeCalls += 1;
             return 0;
         };
         setAgentStateStoreFactoryForTests(() => store);
@@ -228,6 +233,8 @@ describe('agent-state-runtime recovery scheduling', () => {
 
         releaseRecovery?.();
         await startupRecovery.catch(() => undefined);
+        // 关闭之后启动恢复必须停手，不能继续对已关闭的 store 做清理。
+        assert.equal(purgeCalls, 0, 'dispose 超时后启动恢复要立刻收手');
     });
 
     it('rejects a configuration change instead of abandoning an active store', async () => {
