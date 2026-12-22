@@ -209,6 +209,10 @@ async function serveShareContent(
         // 分享记录还在但内容文件已被清理，属于分享内容缺失，不是服务端故障。
         return jsonError('share_content_missing', '分享内容已不可用。', 410);
     }
+    if (!stat.isFile()) {
+        // 目录/FIFO 之类会建出一条空流或挂住响应：只允许普通文件。
+        return jsonError('share_content_missing', '分享内容已不可用。', 410);
+    }
     return new NextResponse(Readable.toWeb(createReadStream(contentPath)) as ReadableStream<Uint8Array>, {
         status: 200,
         headers: {

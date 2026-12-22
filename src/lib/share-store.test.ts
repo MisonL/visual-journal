@@ -235,4 +235,76 @@ describe('image share store', { concurrency: false }, () => {
         await assert.rejects(() => access(orphanPath));
         await assert.doesNotReject(() => access(activePath));
     });
+    it('hashes new access codes with scrypt and still accepts legacy sha256 records', async () => {
+        const crypto = await import('node:crypto');
+        const { createImageShare, verifyImageShareAccess } = await import('./share-store');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('scrypt-image'),
+            sourceFilename: 'scrypt.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+
+        assert.ok(created.accessCodeHash?.startsWith('scrypt:'), '新分享必须用慢哈希');
+        assert.equal(verifyImageShareAccess(created, '123456'), true);
+        assert.equal(verifyImageShareAccess(created, '123457'), false);
+
+        const salt = crypto.randomBytes(16).toString('hex');
+        const legacy = {
+            token: 'c'.repeat(24),
+            sourceFilename: 'legacy.png',
+            contentFilename: 'legacy.png',
+            mimeType: 'image/png',
+            sizeBytes: 1,
+            createdAt: '2026-05-14T08:00:00.000Z',
+            accessCodeRequired: true,
+            accessCodeSalt: salt,
+            accessCodeHash: crypto.createHash('sha256').update(`${salt}:654321`).digest('hex')
+        };
+        assert.equal(verifyImageShareAccess(legacy, '654321'), true, '旧记录不能因为升级而失效');
+        assert.equal(verifyImageShareAccess(legacy, '000000'), false);
+    });
+
+    it('never disables the orphan grace window', async () => {
+        const { createImageShare, purgeExpiredImageSharesForStore } = await import('./share-store');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('fresh-share'),
+            sourceFilename: 'fresh.png',
+            mimeType: 'image/png',
+            expiresInMinutes: null
+        });
+        const shareDir = path.join(tempDir, 'generated-images', '.shares');
+        const freshPath = path.join(shareDir, created.contentFilename);
+        // 记录「还没写进去」：模拟创建与扫描重叠，文件刚落地。
+        const emptyStore = {
+            deleteExpiredImageShareRecords: async () => [],
+            listImageShareRecords: async () => []
+        };
+
+        await purgeExpiredImageSharesForStore(emptyStore, new Date(), { orphanGraceMs: 0 });
+
+        await assert.doesNotReject(() => access(freshPath), '刚写好的分享文件不能被孤儿扫描删掉');
+    });
+
+    it('fails closed when a record requires an access code it cannot verify', async () => {
+        const { verifyImageShareAccess } = await import('./share-store');
+        const record = {
+            token: 'b'.repeat(24),
+            sourceFilename: 'locked.png',
+            contentFilename: 'locked.png',
+            mimeType: 'image/png',
+            sizeBytes: 1,
+            createdAt: '2026-05-14T08:00:00.000Z',
+            accessCodeRequired: true
+        };
+
+        assert.equal(verifyImageShareAccess(record, '123456'), false);
+        assert.equal(verifyImageShareAccess(record, undefined), false);
+        assert.equal(
+            verifyImageShareAccess({ ...record, accessCodeRequired: false }, undefined),
+            true,
+            '公开分享不需要访问码'
+        );
+    });
 });

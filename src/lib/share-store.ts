@@ -72,7 +72,25 @@ function normalizeAccessCode(accessCode: string | undefined): string | undefined
     return normalized ? normalized : undefined;
 }
 
+const ACCESS_CODE_SCYPHER_PREFIX = 'scrypt:';
+const ACCESS_CODE_SCYPHER_PARAMS = { N: 16384, r: 8, p: 1 } as const;
+const ACCESS_CODE_HASH_BYTES = 32;
+
+/**
+ * 访问码摘要。
+ *
+ * 单轮 sha256 太便宜：状态库文件一旦外泄，几位数字的访问码几秒就能穷举完。
+ * 新分享改用 scrypt（16MB / 约 50ms），旧记录里的 sha256 仍然按原样校验，
+ * 老分享不会因为升级而失效。
+ */
 function hashAccessCode(accessCode: string, salt: string): string {
+    return (
+        ACCESS_CODE_SCYPHER_PREFIX +
+        crypto.scryptSync(accessCode, salt, ACCESS_CODE_HASH_BYTES, ACCESS_CODE_SCYPHER_PARAMS).toString('hex')
+    );
+}
+
+function hashLegacyAccessCode(accessCode: string, salt: string): string {
     return crypto.createHash('sha256').update(`${salt}:${accessCode}`).digest('hex');
 }
 
@@ -144,16 +162,6 @@ export async function readImageShareContent(record: ImageShareRecord): Promise<I
     return { buffer, mimeType: record.mimeType };
 }
 
-/**
- * 分享内容的磁盘路径。
- *
- * 读取整份到内存再回传，在 30MB 上限下几张并发分享就能吃掉上百 MB；
- * 调用方拿到路径后可以流式回传，只占一个文件描述符。
- */
-export function resolveImageShareContentPath(record: ImageShareRecord): string {
-    return assertShareContentPathAllowed(record.contentFilename);
-}
-
 /** 字符串级校验 + realpath 复核；流式回传的调用方拿真实路径去 stat / 建流。 */
 export async function resolveRealShareContentPath(contentFilename: string): Promise<string> {
     const allowed = assertShareContentPathAllowed(contentFilename);
@@ -191,9 +199,11 @@ export async function purgeExpiredImageSharesForStore(
         }
     });
     if (options.purgeOrphanFiles ?? true) {
-        // 先列目录、后取记录：反过来的话，取完记录到列目录之间刚建好的分享
-        // 会「目录里有、记录里没有」，被当成孤儿删掉。
-        await purgeOrphanedShareFiles(() => store.listImageShareRecords(), now.getTime(), readShareOrphanGraceMs(options.orphanGraceMs));
+        await purgeOrphanedShareFiles(
+            await store.listImageShareRecords(),
+            now.getTime(),
+            readShareOrphanGraceMs(options.orphanGraceMs)
+        );
     }
     return expiredRecords.length;
 }
@@ -201,9 +211,9 @@ export async function purgeExpiredImageSharesForStore(
 /**
  * 孤儿扫描的宽限窗口。
  *
- * 创建分享时先落文件、再写记录，中间有几毫秒的空窗。扫描如果按「不在记录里」
- * 就直接删，会误删刚写好的文件，所以只清理比宽限期更旧的。宽限期有下限：
- * 配成 0 等于关掉保护，正在建的分享会被直接删掉，所以最低保留 60 秒。
+ * 创建分享时先落文件、再写记录，扫描取记录和列目录之间也有窗口：落在窗口里的
+ * 新文件「目录里有、记录里没有」。所以只清理比宽限期更旧的，且宽限期有下限：
+ * 配成 0 等于关掉保护，正在建的分享会被直接删掉，因此最低保留 60 秒。
  */
 const SHARE_ORPHAN_GRACE_MIN_MS = 60_000;
 const SHARE_ORPHAN_GRACE_DEFAULT_MS = 10 * 60_000;
@@ -231,9 +241,20 @@ export function verifyImageShareAccess(record: ImageShareRecord, accessCode?: st
         return false;
     }
     if (!normalizedAccessCode) return false;
-    const candidateHash = hashAccessCode(normalizedAccessCode, record.accessCodeSalt);
+    if (record.accessCodeHash.startsWith(ACCESS_CODE_SCYPHER_PREFIX)) {
+        const actual = Buffer.from(record.accessCodeHash.slice(ACCESS_CODE_SCYPHER_PREFIX.length), 'hex');
+        if (actual.length !== ACCESS_CODE_HASH_BYTES) return false;
+        const candidate = crypto.scryptSync(
+            normalizedAccessCode,
+            record.accessCodeSalt,
+            ACCESS_CODE_HASH_BYTES,
+            ACCESS_CODE_SCYPHER_PARAMS
+        );
+        return crypto.timingSafeEqual(actual, candidate);
+    }
+    // 旧记录：单轮 sha256，只用于校验历史分享，新分享不再产生这种摘要。
     const actual = Buffer.from(record.accessCodeHash, 'hex');
-    const candidate = Buffer.from(candidateHash, 'hex');
+    const candidate = Buffer.from(hashLegacyAccessCode(normalizedAccessCode, record.accessCodeSalt), 'hex');
     return actual.length === candidate.length && crypto.timingSafeEqual(actual, candidate);
 }
 
@@ -278,7 +299,7 @@ function isImageShareCleanupStore(
 }
 
 async function purgeOrphanedShareFiles(
-    listRecords: () => Promise<ImageShareRecord[]>,
+    records: ImageShareRecord[],
     nowMs = Date.now(),
     graceMs = readShareOrphanGraceMs()
 ): Promise<void> {
@@ -286,7 +307,6 @@ async function purgeOrphanedShareFiles(
         if (error.code === 'ENOENT') return [];
         throw error;
     });
-    const records = await listRecords();
     const activeFilenames = new Set(records.map((record) => record.contentFilename));
     const candidates = entries.filter((entry) => entry.isFile() && !activeFilenames.has(entry.name));
     await Promise.allSettled(

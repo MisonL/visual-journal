@@ -488,6 +488,32 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(body.code, 'share_content_missing');
     });
 
+    it('refuses to stream a non-file that squats the share content name', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('squat-image'),
+            sourceFilename: 'image.png',
+            mimeType: 'image/png',
+            accessCode: undefined,
+            expiresInMinutes: null
+        });
+        const contentPath = path.join(tempDir, 'generated-images', '.shares', record.contentFilename);
+        await fs.rm(contentPath, { force: true });
+        await fs.mkdir(contentPath, { recursive: true });
+
+        const response = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({})
+            }),
+            params(record.token)
+        );
+
+        assert.equal(response.status, 410);
+        assert.equal(((await response.json()) as { code?: string }).code, 'share_content_missing');
+    });
+
     it('uses the detected image MIME type for public content filenames', async () => {
         await withTempCwd();
         const record = await createImageShare({
