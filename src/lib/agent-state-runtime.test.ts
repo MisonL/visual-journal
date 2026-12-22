@@ -11,6 +11,7 @@ import {
     setAgentStateStoreFactoryForTests
 } from './agent-state-runtime';
 import type { AgentStateStore } from './agent-state-store';
+import { clearAppLogEntriesForTest, readAppLogEntries } from './app-logger';
 import type { ImageShareStateStore } from './share-store';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
@@ -157,6 +158,7 @@ describe('agent-state-runtime recovery scheduling', () => {
             AGENT_SQLITE_PATH: 'agent.sqlite',
             AGENT_RECOVERY_INTERVAL_MS: '1000'
         };
+        clearAppLogEntriesForTest();
         setStartupRecoveryWaitMsForTests(10);
         const startupRecovery = recoverAgentStateOnStartup(env);
         await delay(10);
@@ -169,6 +171,14 @@ describe('agent-state-runtime recovery scheduling', () => {
         // 启动恢复一直不结束：就绪检查最多等上限，不能无限挂住。
         assert.equal(store.recoveryCalls, 1, '定期恢复不能另起一轮');
         assert.equal(readySettled, true, '等待要有上限');
+        // 后续请求不能再逐个重等一遍：第二次就绪检查要立刻返回，且不再重复告警。
+        const secondReady = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z'));
+        const settledQuickly = await Promise.race([secondReady.then(() => true), delay(10).then(() => false)]);
+        assert.equal(settledQuickly, true, '超时后的就绪检查不能再次等待启动恢复');
+        const timeoutWarnings = readAppLogEntries().filter(
+            (entry) => entry.level === 'warn' && entry.message.includes('等待启动恢复超时')
+        );
+        assert.equal(timeoutWarnings.length, 1, '超时告警只打一次');
         releaseRecovery?.();
         await Promise.all([startupRecovery, ready]);
         assert.equal(store.recoveryCalls, 1);

@@ -25,6 +25,8 @@ type CachedStore = {
     lastRecoveryAtMs?: number;
     recoveryPromise?: Promise<number>;
     startupRecoveryPromise?: Promise<number>;
+    /** 就绪检查等启动恢复超时过：后续请求不再逐个重等一遍。 */
+    startupWaitTimedOut?: boolean;
 };
 
 let cachedStore: CachedStore | undefined;
@@ -182,6 +184,7 @@ export async function recoverAgentStateOnStartup(
 ): Promise<number> {
     const cached = getCachedAgentStateStore(env);
     if (!cached.startupRecoveryPromise) {
+        cached.startupWaitTimedOut = false;
         cached.startupRecoveryPromise = (async () => {
             await cached.initPromise;
             if (cached.disposing) throw new Error('Agent state store is closing.');
@@ -236,6 +239,9 @@ async function recoverAgentStateIfDue(
     const nowMs = now.getTime();
     const intervalMs = readAgentRecoveryIntervalMs(env);
     if (cached.startupRecoveryPromise) {
+        // 已经等超时过一次：后面的请求直接放行，不能再逐个重等 5 秒，
+        // 否则一个卡住的启动恢复会把每个接口依次拖慢。
+        if (cached.startupWaitTimedOut) return;
         // 启动恢复还在进行：等它做完即可，不再另起一轮；它失败就照常
         // 把错误抛给调用方（与定期恢复路径一致），不能静默放行。
         // 但等待要有上限：启动恢复包含全量产物清理，卡住时不能把所有
@@ -251,6 +257,7 @@ async function recoverAgentStateIfDue(
         ]);
         if (timer) clearTimeout(timer);
         if (timedOut) {
+            cached.startupWaitTimedOut = true;
             appLogger.warn('等待启动恢复超时，先按已就绪继续，恢复仍在后台进行。');
         }
         return;
