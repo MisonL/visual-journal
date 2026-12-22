@@ -185,7 +185,7 @@ async function serveShareContent(
         return jsonError('request_too_large', '请求正文过大。', 413);
     }
     const accessCode = accessCodeResult.accessCode;
-    if (!verifyImageShareAccess(record, accessCode)) {
+    if (!(await verifyImageShareAccess(record, accessCode))) {
         recordAccessFailure(failureKey, token, now);
         return jsonError('share_access_denied', '访问码无效。', 401);
     }

@@ -5,6 +5,14 @@ import { resolveWorkbenchRoot } from './server-runtime';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const deriveScrypt = promisify(crypto.scrypt) as (
+    key: string | Buffer,
+    salt: string | Buffer,
+    keylen: number,
+    options: ScryptParams
+) => Promise<Buffer>;
 
 const SHARE_TOKEN_BYTES = 12;
 
@@ -73,7 +81,8 @@ function normalizeAccessCode(accessCode: string | undefined): string | undefined
 }
 
 const ACCESS_CODE_SCYPHER_PREFIX = 'scrypt:';
-const ACCESS_CODE_SCYPHER_PARAMS = { N: 16384, r: 8, p: 1 } as const;
+type ScryptParams = NonNullable<Parameters<typeof crypto.scrypt>[3]> & { N: number; r: number; p: number };
+const ACCESS_CODE_SCYPHER_PARAMS: ScryptParams = { N: 16384, r: 8, p: 1 };
 const ACCESS_CODE_HASH_BYTES = 32;
 
 /**
@@ -83,11 +92,9 @@ const ACCESS_CODE_HASH_BYTES = 32;
  * 新分享改用 scrypt（16MB / 约 50ms），旧记录里的 sha256 仍然按原样校验，
  * 老分享不会因为升级而失效。
  */
-function hashAccessCode(accessCode: string, salt: string): string {
-    return (
-        ACCESS_CODE_SCYPHER_PREFIX +
-        crypto.scryptSync(accessCode, salt, ACCESS_CODE_HASH_BYTES, ACCESS_CODE_SCYPHER_PARAMS).toString('hex')
-    );
+async function hashAccessCode(accessCode: string, salt: string): Promise<string> {
+    const digest = await deriveScrypt(accessCode, salt, ACCESS_CODE_HASH_BYTES, ACCESS_CODE_SCYPHER_PARAMS);
+    return ACCESS_CODE_SCYPHER_PREFIX + Buffer.from(digest).toString('hex');
 }
 
 function hashLegacyAccessCode(accessCode: string, salt: string): string {
@@ -121,7 +128,7 @@ export async function createImageShare(input: CreateImageShareInput): Promise<Im
             : undefined;
     const accessCode = normalizeAccessCode(input.accessCode);
     const accessCodeSalt = accessCode ? crypto.randomBytes(16).toString('hex') : undefined;
-    const accessCodeHash = accessCode && accessCodeSalt ? hashAccessCode(accessCode, accessCodeSalt) : undefined;
+    const accessCodeHash = accessCode && accessCodeSalt ? await hashAccessCode(accessCode, accessCodeSalt) : undefined;
     const record: ImageShareRecord = {
         token,
         sourceFilename: input.sourceFilename,
@@ -202,7 +209,8 @@ export async function purgeExpiredImageSharesForStore(
         await purgeOrphanedShareFiles(
             await store.listImageShareRecords(),
             now.getTime(),
-            readShareOrphanGraceMs(options.orphanGraceMs)
+            readShareOrphanGraceMs(options.orphanGraceMs),
+            makeRecordRechecker(store)
         );
     }
     return expiredRecords.length;
@@ -232,7 +240,7 @@ function readShareOrphanGraceMs(overrideMs?: number, env: Record<string, string 
     return Math.max(configured, SHARE_ORPHAN_GRACE_MIN_MS);
 }
 
-export function verifyImageShareAccess(record: ImageShareRecord, accessCode?: string): boolean {
+export async function verifyImageShareAccess(record: ImageShareRecord, accessCode?: string): Promise<boolean> {
     const normalizedAccessCode = normalizeAccessCode(accessCode);
     if (!record.accessCodeRequired) return true;
     // 记录说需要访问码却拿不到哈希/盐（旧数据、半截序列化）：必须拒绝，
@@ -244,13 +252,15 @@ export function verifyImageShareAccess(record: ImageShareRecord, accessCode?: st
     if (record.accessCodeHash.startsWith(ACCESS_CODE_SCYPHER_PREFIX)) {
         const actual = Buffer.from(record.accessCodeHash.slice(ACCESS_CODE_SCYPHER_PREFIX.length), 'hex');
         if (actual.length !== ACCESS_CODE_HASH_BYTES) return false;
-        const candidate = crypto.scryptSync(
+        // 慢哈希要挪出事件循环：同步版每次校验会把整个进程卡住几十毫秒，
+        // 并发访问同一个分享时后面的人只能排队。
+        const candidate = await deriveScrypt(
             normalizedAccessCode,
             record.accessCodeSalt,
             ACCESS_CODE_HASH_BYTES,
             ACCESS_CODE_SCYPHER_PARAMS
         );
-        return crypto.timingSafeEqual(actual, candidate);
+        return crypto.timingSafeEqual(actual, Buffer.from(candidate));
     }
     // 旧记录：单轮 sha256，只用于校验历史分享，新分享不再产生这种摘要。
     const actual = Buffer.from(record.accessCodeHash, 'hex');
@@ -298,10 +308,26 @@ function isImageShareCleanupStore(
     );
 }
 
+/**
+ * 记录快照之后、删除之前再按文件名复查一次：宽限期只保证「最近 60 秒」，
+ * 万一某次创建卡了更久（数据库慢、事务排队），光靠快照会误删已入库的分享。
+ */
+function makeRecordRechecker(store: unknown): ((filename: string) => Promise<boolean>) | undefined {
+    const candidate = store as Partial<ImageShareStateStore> | null;
+    if (!candidate || typeof candidate.readImageShareRecord !== 'function') return undefined;
+    const read = candidate.readImageShareRecord.bind(candidate);
+    return async (filename) => {
+        const token = filename.replace(/\.[a-z0-9]+$/i, '');
+        const record = await read(token).catch(() => undefined);
+        return Boolean(record);
+    };
+}
+
 async function purgeOrphanedShareFiles(
     records: ImageShareRecord[],
     nowMs = Date.now(),
-    graceMs = readShareOrphanGraceMs()
+    graceMs = readShareOrphanGraceMs(),
+    recordExists?: (filename: string) => Promise<boolean>
 ): Promise<void> {
     const entries = await fs.readdir(shareDir(), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
@@ -317,6 +343,7 @@ async function purgeOrphanedShareFiles(
                 if (!stat) return;
                 if (nowMs - stat.mtimeMs < graceMs) return;
             }
+            if (recordExists && (await recordExists(entry.name))) return;
             await deleteFileIfExists(safePath);
         })
     );

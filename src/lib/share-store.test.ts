@@ -44,8 +44,8 @@ describe('image share store', { concurrency: false }, () => {
         assert.equal(record.sourceFilename, 'source.png');
         assert.equal(record.mimeType, 'image/png');
         assert.notEqual(record.accessCodeHash, '123456');
-        assert.equal(verifyImageShareAccess(record, '123456'), true);
-        assert.equal(verifyImageShareAccess(record, 'bad-code'), false);
+        assert.equal(await verifyImageShareAccess(record, '123456'), true);
+        assert.equal(await verifyImageShareAccess(record, 'bad-code'), false);
         assert.equal(isImageShareExpired(record, new Date('2026-05-14T08:59:59.000Z')), false);
         assert.equal(isImageShareExpired(record, new Date('2026-05-14T09:00:01.000Z')), true);
 
@@ -70,7 +70,7 @@ describe('image share store', { concurrency: false }, () => {
         assert.ok(record);
         assert.equal(record.accessCodeRequired, false);
         assert.equal(record.expiresAt, undefined);
-        assert.equal(verifyImageShareAccess(record, ''), true);
+        assert.equal(await verifyImageShareAccess(record, ''), true);
         assert.equal(isImageShareExpired(record, new Date('2027-05-14T08:00:00.000Z')), false);
         assert.equal(record.contentFilename.endsWith('.webp'), true);
         assert.equal((await readImageShareContent(record)).buffer.toString(), 'public-image');
@@ -247,8 +247,11 @@ describe('image share store', { concurrency: false }, () => {
         });
 
         assert.ok(created.accessCodeHash?.startsWith('scrypt:'), '新分享必须用慢哈希');
-        assert.equal(verifyImageShareAccess(created, '123456'), true);
-        assert.equal(verifyImageShareAccess(created, '123457'), false);
+        // 慢哈希必须走异步派生：同步版会把整个事件循环卡住几十毫秒。
+        assert.equal(typeof verifyImageShareAccess(created, '123456').then, 'function', '校验不能是同步派生');
+        await verifyImageShareAccess(created, '123456');
+        assert.equal(await verifyImageShareAccess(created, '123456'), true);
+        assert.equal(await verifyImageShareAccess(created, '123457'), false);
 
         const salt = crypto.randomBytes(16).toString('hex');
         const legacy = {
@@ -262,8 +265,33 @@ describe('image share store', { concurrency: false }, () => {
             accessCodeSalt: salt,
             accessCodeHash: crypto.createHash('sha256').update(`${salt}:654321`).digest('hex')
         };
-        assert.equal(verifyImageShareAccess(legacy, '654321'), true, '旧记录不能因为升级而失效');
-        assert.equal(verifyImageShareAccess(legacy, '000000'), false);
+        assert.equal(await verifyImageShareAccess(legacy, '654321'), true, '旧记录不能因为升级而失效');
+        assert.equal(await verifyImageShareAccess(legacy, '000000'), false);
+    });
+
+    it('rechecks the record before deleting an aged orphan', async () => {
+        const { createImageShare, purgeExpiredImageSharesForStore } = await import('./share-store');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('slow-commit-share'),
+            sourceFilename: 'slow.png',
+            mimeType: 'image/png',
+            expiresInMinutes: null
+        });
+        const shareDir = path.join(tempDir, 'generated-images', '.shares');
+        const contentPath = path.join(shareDir, created.contentFilename);
+        // 文件已经「老过宽限期」，模拟创建时记录写入被拖了很久。
+        const old = new Date(Date.now() - 60 * 60_000);
+        await utimes(contentPath, old, old);
+        const store = {
+            deleteExpiredImageShareRecords: async () => [],
+            // 快照里没有这条记录，但删除前的单条复查能读到它。
+            listImageShareRecords: async () => [],
+            readImageShareRecord: async (token: string) => (token === created.token ? created : undefined)
+        };
+
+        await purgeExpiredImageSharesForStore(store, new Date(), { orphanGraceMs: 0 });
+
+        await assert.doesNotReject(() => access(contentPath), '删除前必须复查记录');
     });
 
     it('never disables the orphan grace window', async () => {
@@ -299,10 +327,10 @@ describe('image share store', { concurrency: false }, () => {
             accessCodeRequired: true
         };
 
-        assert.equal(verifyImageShareAccess(record, '123456'), false);
-        assert.equal(verifyImageShareAccess(record, undefined), false);
+        assert.equal(await verifyImageShareAccess(record, '123456'), false);
+        assert.equal(await verifyImageShareAccess(record, undefined), false);
         assert.equal(
-            verifyImageShareAccess({ ...record, accessCodeRequired: false }, undefined),
+            await verifyImageShareAccess({ ...record, accessCodeRequired: false }, undefined),
             true,
             '公开分享不需要访问码'
         );
