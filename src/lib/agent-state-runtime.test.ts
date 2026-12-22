@@ -137,6 +137,39 @@ describe('agent-state-runtime recovery scheduling', () => {
         assert.equal(closeCalls, 1);
     });
 
+    it('does not start a periodic recovery while startup recovery is still running', async () => {
+        const store = createFakeStore();
+        let releaseRecovery: (() => void) | undefined;
+        const recovery = new Promise<void>((resolve) => {
+            releaseRecovery = resolve;
+        });
+        store.recoverExpiredRequests = async () => {
+            store.recoveryCalls += 1;
+            await recovery;
+            return 1;
+        };
+        setAgentStateStoreFactoryForTests(() => store);
+        const env = {
+            AGENT_STATE_BACKEND: 'sqlite',
+            AGENT_SQLITE_PATH: 'agent.sqlite',
+            AGENT_RECOVERY_INTERVAL_MS: '1000'
+        };
+        const startupRecovery = recoverAgentStateOnStartup(env);
+        await delay(10);
+        assert.equal(store.recoveryCalls, 1);
+        let readySettled = false;
+        const ready = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z')).then(() => {
+            readySettled = true;
+        });
+        await delay(10);
+        // 启动恢复还没结束：定期恢复不能另起一轮，也不能提前返回。
+        assert.equal(store.recoveryCalls, 1);
+        assert.equal(readySettled, false);
+        releaseRecovery?.();
+        await Promise.all([startupRecovery, ready]);
+        assert.equal(store.recoveryCalls, 1);
+    });
+
     it('rejects a configuration change instead of abandoning an active store', async () => {
         const store = createFakeStore();
         let closeCalls = 0;

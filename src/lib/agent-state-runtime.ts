@@ -185,6 +185,9 @@ export async function recoverAgentStateOnStartup(
         cached.startupRecoveryPromise = (async () => {
             await cached.initPromise;
             if (cached.disposing) throw new Error('Agent state store is closing.');
+            // 定期恢复可能已经在跑：等它结束再跑启动恢复，避免两轮恢复重叠
+            // 同时清理同一批记录和文件。它失败了也继续做启动恢复。
+            if (cached.recoveryPromise) await cached.recoveryPromise.catch(() => undefined);
             const recovered = await cached.store.recoverExpiredRequests();
             await cached.store.purgeExpiredRequests();
             // memory 后端的分享记录不落盘：进程重启后记录全空，孤儿扫描会把
@@ -219,6 +222,11 @@ async function recoverAgentStateIfDue(
     }
     const nowMs = now.getTime();
     const intervalMs = readAgentRecoveryIntervalMs(env);
+    if (cached.startupRecoveryPromise) {
+        // 启动恢复还在进行：等它做完即可，不再另起一轮。
+        await cached.startupRecoveryPromise.catch(() => undefined);
+        return;
+    }
     if (cached.recoveryPromise) {
         await cached.recoveryPromise;
         return;

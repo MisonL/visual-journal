@@ -787,3 +787,36 @@ describe('terminal state absorption', () => {
         assert.equal(record?.responseJson, undefined);
     });
 });
+
+describe('MemoryAgentStateStore.hasArtifactFilepath', () => {
+    it('checks artifact filepath membership with exact matching', async () => {
+        const store = new MemoryAgentStateStore();
+        await store.init();
+        const requestJson = { prompt: 'memory has artifact filepath' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-memory-has-filepath',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        assert.equal(begin.type, 'acquired');
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const storedPath = path.join(process.cwd(), 'generated-images', "quote'percent%name.png");
+        await store.saveArtifacts([
+            {
+                ...buildArtifact({
+                    id: 'artifact-memory-has-filepath',
+                    requestId: begin.record.requestId,
+                    filename: 'quote.png'
+                }),
+                filepath: storedPath
+            }
+        ]);
+
+        assert.equal(await store.hasArtifactFilepath(storedPath), true);
+        assert.equal(await store.hasArtifactFilepath(`${storedPath}.other`), false);
+        assert.equal(await store.hasArtifactFilepath("' OR '1'='1"), false);
+    });
+});

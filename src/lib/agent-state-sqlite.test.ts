@@ -1267,6 +1267,34 @@ describe('SqliteAgentStateStore', () => {
             db.close();
         }
     });
+    it('checks artifact filepath membership with exact, parameterized matching', async () => {
+        const requestJson = { prompt: 'sqlite has artifact filepath' };
+        const begin = await store.beginRequest({
+            idempotencyKey: 'idem-sqlite-has-filepath',
+            requestHash: hashAgentPayload(requestJson),
+            mode: 'generate',
+            requestJson,
+            leaseMs: 1000,
+            ttlSeconds: 60
+        });
+        assert.equal(begin.type, 'acquired');
+        if (begin.type !== 'acquired') throw new Error('expected acquired');
+        const storedPath = path.join(tempDir, 'generated-images', "quote'percent%name.png");
+        await store.saveArtifacts([
+            {
+                ...buildArtifact({
+                    id: 'artifact-sqlite-has-filepath',
+                    requestId: begin.record.requestId,
+                    filename: 'quote.png'
+                }),
+                filepath: storedPath
+            }
+        ]);
+
+        assert.equal(await store.hasArtifactFilepath(storedPath), true);
+        assert.equal(await store.hasArtifactFilepath(`${storedPath}.other`), false);
+        assert.equal(await store.hasArtifactFilepath("' OR '1'='1"), false);
+    });
 });
 
 function buildArtifact(input: { id: string; requestId: string; filename: string }): AgentArtifactRecord {
