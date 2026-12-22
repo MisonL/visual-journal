@@ -8,6 +8,7 @@ import {
 } from './webui-image-cleanup';
 import { withWebuiImageFilenameLock } from './webui-image-retention-lock';
 import {
+    WEBUI_IMAGE_CLEANUP_SCHEDULER_FAILURE_MESSAGE,
     getWebuiImageRetentionStore,
     resolveWebuiImageRetentionDatabasePath,
     WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE
@@ -89,18 +90,33 @@ export async function startWebuiImageCleanupScheduler(
             firstRunError = error;
             firstRunFailed = true;
         }
+        let handle: CleanupTimerHandle | undefined;
         try {
-            const handle = registerInterval(() => {
+            handle = registerInterval(() => {
                 void executeCleanup(runCleanup, logger, env).catch(() => {});
             }, config.intervalMs);
-            handle.unref?.();
+            // 先把句柄登记进 timerRegistration：否则 unref 抛错时没人能把它
+            // 清掉，重试一次就多漏一个定时器，多个 tick 并发进同一轮清理。
             timerRegistration = {
                 handle,
                 clearInterval: clearRegisteredInterval
             };
+            handle.unref?.();
         } catch (error) {
             logger.error('WebUI 图片自动清理调度启动失败。', error);
-            await persistCleanupFailure(env, logger);
+            const registered = handle;
+            if (registered) {
+                try {
+                    clearRegisteredInterval(registered);
+                } catch (clearError) {
+                    logger.error('WebUI 图片自动清理定时器回收失败。', clearError);
+                }
+                timerRegistration = undefined;
+            }
+            await persistSchedulerFailure(env, logger).catch((persistError) => {
+                logger.error('WebUI 图片自动清理调度启动失败。', persistError);
+            });
+            if (firstRunFailed) throw firstRunError;
             throw error;
         }
         logger.info('WebUI 图片自动清理调度已启动。', {
@@ -186,24 +202,25 @@ async function executeCleanup(
 ): Promise<WebuiImageCleanupRun | undefined> {
     // 定时器、启动首跑和手动触发可能重叠：同一时间只跑一轮，后来者共用
     // 这一轮的结果。并发跑会让第二个删除撞上 ENOENT、把状态写乱。
+    // 本进程只服务一套产物目录与一个状态库，所以共用是安全的；换 env
+    // 并发调用（只有测试会这么做）会拿到同一轮结果。
     if (activeCleanup) return await activeCleanup;
-    const promise = runCleanupGuarded(runCleanup, logger, env);
-    activeCleanup = promise;
-    try {
-        return await promise;
-    } finally {
+    running = true;
+    const promise = runCleanupOnce(runCleanup, logger, env).finally(() => {
+        running = false;
         if (activeCleanup === promise) activeCleanup = undefined;
-    }
+    });
+    activeCleanup = promise;
+    return await promise;
 }
 
-async function runCleanupGuarded(
+async function runCleanupOnce(
     runCleanup: () => Promise<WebuiImageCleanupRun | undefined>,
     logger: CleanupLogger,
     env: Record<string, string | undefined>
 ): Promise<WebuiImageCleanupRun | undefined> {
-    const databasePath = resolveWebuiImageRetentionDatabasePath(env);
-    running = true;
     try {
+        const databasePath = resolveWebuiImageRetentionDatabasePath(env);
         const result = await runCleanup();
         if (!result) return undefined;
         const publicRun = toPublicRun(result);
@@ -225,29 +242,42 @@ async function runCleanupGuarded(
         return result;
     } catch (error) {
         logger.error(WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE, error);
-        await persistCleanupFailure(env, logger);
+        // 状态写不进去也不能顶替真正的失败原因：原始错误必须原样抛给调用方。
+        await persistCleanupFailure(env, logger).catch((persistError) => {
+            logger.error(WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE, persistError);
+        });
         throw error;
-    } finally {
-        running = false;
     }
 }
 
 async function persistCleanupFailure(env: Record<string, string | undefined>, logger: CleanupLogger): Promise<void> {
+    await persistFailureStatus(env, logger, WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE);
+}
+
+async function persistSchedulerFailure(env: Record<string, string | undefined>, logger: CleanupLogger): Promise<void> {
+    await persistFailureStatus(env, logger, WEBUI_IMAGE_CLEANUP_SCHEDULER_FAILURE_MESSAGE);
+}
+
+async function persistFailureStatus(
+    env: Record<string, string | undefined>,
+    logger: CleanupLogger,
+    message: string
+): Promise<void> {
     const databasePath = resolveWebuiImageRetentionDatabasePath(env);
     const currentRun = runtimeStatusDatabasePath === databasePath ? lastRun : undefined;
     setRuntimeStatus(databasePath, {
         ...(currentRun ? { lastRun: currentRun } : {}),
-        lastError: WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE
+        lastError: message
     });
     try {
         const store = await getWebuiImageRetentionStore(env);
         const persistedStatus = await store.readCleanupStatus();
         await store.writeCleanupStatus({
             lastRun: currentRun ?? persistedStatus.lastRun,
-            lastError: WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE
+            lastError: message
         });
     } catch (error) {
-        logger.error(WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE, error);
+        logger.error(message, error);
         throw error;
     }
 }

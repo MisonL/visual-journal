@@ -191,11 +191,9 @@ export async function purgeExpiredImageSharesForStore(
         }
     });
     if (options.purgeOrphanFiles ?? true) {
-        await purgeOrphanedShareFiles(
-            await store.listImageShareRecords(),
-            now.getTime(),
-            options.orphanGraceMs ?? readShareOrphanGraceMs()
-        );
+        // 先列目录、后取记录：反过来的话，取完记录到列目录之间刚建好的分享
+        // 会「目录里有、记录里没有」，被当成孤儿删掉。
+        await purgeOrphanedShareFiles(() => store.listImageShareRecords(), now.getTime(), readShareOrphanGraceMs(options.orphanGraceMs));
     }
     return expiredRecords.length;
 }
@@ -204,19 +202,33 @@ export async function purgeExpiredImageSharesForStore(
  * 孤儿扫描的宽限窗口。
  *
  * 创建分享时先落文件、再写记录，中间有几毫秒的空窗。扫描如果按「不在记录里」
- * 就直接删，会误删刚写好的文件，所以只清理比宽限期更旧的。
+ * 就直接删，会误删刚写好的文件，所以只清理比宽限期更旧的。宽限期有下限：
+ * 配成 0 等于关掉保护，正在建的分享会被直接删掉，所以最低保留 60 秒。
  */
-function readShareOrphanGraceMs(env: Record<string, string | undefined> = process.env): number {
+const SHARE_ORPHAN_GRACE_MIN_MS = 60_000;
+const SHARE_ORPHAN_GRACE_DEFAULT_MS = 10 * 60_000;
+
+function readShareOrphanGraceMs(overrideMs?: number, env: Record<string, string | undefined> = process.env): number {
     const raw = env.SHARE_ORPHAN_GRACE_MS?.trim();
-    if (!raw) return 10 * 60_000;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 10 * 60_000;
+    let configured: number;
+    if (overrideMs !== undefined && Number.isFinite(overrideMs) && overrideMs >= 0) {
+        configured = overrideMs;
+    } else if (!raw) {
+        configured = SHARE_ORPHAN_GRACE_DEFAULT_MS;
+    } else {
+        const parsed = Number(raw);
+        configured = Number.isFinite(parsed) && parsed >= 0 ? parsed : SHARE_ORPHAN_GRACE_DEFAULT_MS;
+    }
+    return Math.max(configured, SHARE_ORPHAN_GRACE_MIN_MS);
 }
 
 export function verifyImageShareAccess(record: ImageShareRecord, accessCode?: string): boolean {
     const normalizedAccessCode = normalizeAccessCode(accessCode);
+    if (!record.accessCodeRequired) return true;
+    // 记录说需要访问码却拿不到哈希/盐（旧数据、半截序列化）：必须拒绝，
+    // 不能把「字段缺失」当成「不需要访问码」放行。
     if (!record.accessCodeHash || !record.accessCodeSalt) {
-        return true;
+        return false;
     }
     if (!normalizedAccessCode) return false;
     const candidateHash = hashAccessCode(normalizedAccessCode, record.accessCodeSalt);
@@ -266,15 +278,16 @@ function isImageShareCleanupStore(
 }
 
 async function purgeOrphanedShareFiles(
-    records: ImageShareRecord[],
+    listRecords: () => Promise<ImageShareRecord[]>,
     nowMs = Date.now(),
     graceMs = readShareOrphanGraceMs()
 ): Promise<void> {
-    const activeFilenames = new Set(records.map((record) => record.contentFilename));
     const entries = await fs.readdir(shareDir(), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
         throw error;
     });
+    const records = await listRecords();
+    const activeFilenames = new Set(records.map((record) => record.contentFilename));
     const candidates = entries.filter((entry) => entry.isFile() && !activeFilenames.has(entry.name));
     await Promise.allSettled(
         candidates.map(async (entry) => {

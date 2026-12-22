@@ -259,13 +259,53 @@ describe('webui image cleanup runtime', () => {
         await assert.rejects(() => startWebuiImageCleanupScheduler(options), /timer registration failed/);
 
         assert.equal(errorLogs.at(-1)?.message, 'WebUI 图片自动清理调度启动失败。');
-        assert.equal((await getWebuiImageCleanupSummary(options.env)).lastError, 'WebUI 图片自动清理执行失败。');
+        assert.equal((await getWebuiImageCleanupSummary(options.env)).lastError, 'WebUI 图片自动清理调度启动失败。');
 
         resetWebuiImageCleanupRuntimeForTests();
         resetWebuiImageRetentionStoresForTests();
         const persistedSummary = await getWebuiImageCleanupSummary(options.env);
         assert.deepEqual(persistedSummary.lastRun, createPublicCleanupRun());
+        // 持久化只存「上次清理未正常完成」这一种标记；区分调度/执行的精确文案
+        // 只在进程内的 summary 里给出。
         assert.equal(persistedSummary.lastError, 'WebUI 图片自动清理执行失败。');
+    });
+
+    it('clears a registered timer when unref fails', async () => {
+        const cleared: unknown[] = [];
+        const options = createSchedulerOptions({
+            env: {
+                WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: 'true'
+            },
+            runCleanup: async () => createCleanupRun(),
+            setInterval: () => ({
+                unref() {
+                    throw new Error('unref failed');
+                }
+            }),
+            clearInterval: (handle) => {
+                cleared.push(handle);
+            }
+        });
+
+        await assert.rejects(() => startWebuiImageCleanupScheduler(options), /unref failed/);
+        assert.equal(cleared.length, 1, '注册失败的定时器必须被回收，否则重试会漏定时器');
+        assert.equal((await getWebuiImageCleanupSummary(options.env)).lastError, 'WebUI 图片自动清理调度启动失败。');
+    });
+
+    it('keeps the original cleanup error when failure status cannot be persisted', async () => {
+        const blocker = path.join(testCwd, 'blocked-root');
+        await writeFile(blocker, 'not a directory');
+        const options = createSchedulerOptions({
+            env: {
+                WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: 'true',
+                WORKBENCH_ROOT: blocker
+            },
+            runCleanup: async () => {
+                throw new Error('primary cleanup failure');
+            }
+        });
+
+        await assert.rejects(() => startWebuiImageCleanupScheduler(options), /primary cleanup failure/);
     });
 
     it('reads a persisted cleanup summary after runtime memory is reset', async () => {

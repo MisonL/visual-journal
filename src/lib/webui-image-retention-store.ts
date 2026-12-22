@@ -8,6 +8,7 @@ import path from 'node:path';
 export const WEBUI_IMAGE_RETENTION_STATE_DIRECTORY = '.webui-state';
 export const WEBUI_IMAGE_RETENTION_DATABASE_FILENAME = 'webui-image-retention.sqlite';
 export const WEBUI_IMAGE_CLEANUP_FAILURE_MESSAGE = 'WebUI 图片自动清理执行失败。';
+export const WEBUI_IMAGE_CLEANUP_SCHEDULER_FAILURE_MESSAGE = 'WebUI 图片自动清理调度启动失败。';
 export const WEBUI_IMAGE_CLEANUP_FAILURE_STATUS = 'cleanup_failed';
 
 export const WEBUI_IMAGE_RETENTION_SCHEMA = `
