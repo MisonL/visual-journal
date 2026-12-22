@@ -205,6 +205,31 @@ describe('agent-state-runtime recovery scheduling', () => {
         await assert.rejects(() => ready, /startup recovery exploded/);
     });
 
+    it('does not hang test state reset when startup recovery is stuck', async () => {
+        const store = createFakeStore();
+        let releaseRecovery: (() => void) | undefined;
+        const recovery = new Promise<void>((resolve) => {
+            releaseRecovery = resolve;
+        });
+        store.recoverExpiredRequests = async () => {
+            store.recoveryCalls += 1;
+            await recovery;
+            return 0;
+        };
+        setAgentStateStoreFactoryForTests(() => store);
+        const env = { AGENT_STATE_BACKEND: 'sqlite', AGENT_SQLITE_PATH: 'agent.sqlite' };
+        setStartupRecoveryWaitMsForTests(10);
+        const startupRecovery = recoverAgentStateOnStartup(env);
+        await delay(10);
+
+        const reset = resetAgentStateStoreForTests();
+        const settledQuickly = await Promise.race([reset.then(() => true), delay(500).then(() => false)]);
+        assert.equal(settledQuickly, true, '启动恢复卡住时 reset 不能一直挂起');
+
+        releaseRecovery?.();
+        await startupRecovery.catch(() => undefined);
+    });
+
     it('rejects a configuration change instead of abandoning an active store', async () => {
         const store = createFakeStore();
         let closeCalls = 0;

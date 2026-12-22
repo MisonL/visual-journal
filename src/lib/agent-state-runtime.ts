@@ -79,10 +79,21 @@ async function disposeCachedStore(cached: CachedStore): Promise<void> {
             } catch {
                 // Recovery errors are owned by the request that started recovery.
             }
-            try {
-                await cached.startupRecoveryPromise;
-            } catch {
-                // Startup recovery errors are owned by server startup.
+            // 关闭流程也等启动恢复，但要有上限：恢复卡住时不能把关闭/重置
+            // 一起挂死，否则进程退不出去、测试 afterEach 也会卡住。
+            if (cached.startupRecoveryPromise) {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                await Promise.race([
+                    cached.startupRecoveryPromise.then(
+                        () => undefined,
+                        () => undefined
+                    ),
+                    new Promise<void>((resolve) => {
+                        timer = setTimeout(resolve, startupRecoveryWaitMs);
+                        timer.unref?.();
+                    })
+                ]);
+                if (timer) clearTimeout(timer);
             }
             await closeCachedStore(cached);
         })();
