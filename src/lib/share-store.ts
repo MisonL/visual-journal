@@ -113,9 +113,9 @@ export function scryptConcurrencyStatsForTests(): { active: number; peak: number
 }
 
 export function resetScryptConcurrencyStatsForTests(): void {
-    activeDerivations = 0;
-    peakDerivations = 0;
-    pendingDerivations.length = 0;
+    // 只把峰值归到当前活跃数：不能清空等待队列或把 active 归零，
+    // 否则还没跑完的派生永远不会被唤醒，归还槽位时计数还会变负。
+    peakDerivations = activeDerivations;
 }
 
 async function deriveAccessCode(raw: string, salt: string): Promise<Buffer> {
