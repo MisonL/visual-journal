@@ -1,6 +1,6 @@
 import { resetAgentStateStoreForTests } from './agent-state-runtime';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -248,8 +248,9 @@ describe('image share store', { concurrency: false }, () => {
 
         assert.ok(created.accessCodeHash?.startsWith('scrypt:'), '新分享必须用慢哈希');
         // 慢哈希必须走异步派生：同步版会把整个事件循环卡住几十毫秒。
-        assert.equal(typeof verifyImageShareAccess(created, '123456').then, 'function', '校验不能是同步派生');
-        await verifyImageShareAccess(created, '123456');
+        const pending = verifyImageShareAccess(created, '123456');
+        assert.equal(typeof pending.then, 'function', '校验不能是同步派生');
+        assert.equal(await pending, true);
         assert.equal(await verifyImageShareAccess(created, '123456'), true);
         assert.equal(await verifyImageShareAccess(created, '123457'), false);
 
@@ -267,6 +268,82 @@ describe('image share store', { concurrency: false }, () => {
         };
         assert.equal(await verifyImageShareAccess(legacy, '654321'), true, '旧记录不能因为升级而失效');
         assert.equal(await verifyImageShareAccess(legacy, '000000'), false);
+    });
+
+    it('keeps the file when the pre-delete recheck cannot read the record', async () => {
+        const { createImageShare, purgeExpiredImageSharesForStore } = await import('./share-store');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('flaky-store-share'),
+            sourceFilename: 'flaky.png',
+            mimeType: 'image/png',
+            expiresInMinutes: null
+        });
+        const shareDir = path.join(tempDir, 'generated-images', '.shares');
+        const contentPath = path.join(shareDir, created.contentFilename);
+        const old = new Date(Date.now() - 60 * 60_000);
+        await utimes(contentPath, old, old);
+        const store = {
+            deleteExpiredImageShareRecords: async () => [],
+            listImageShareRecords: async () => [],
+            // 复查时库读不到：必须当成记录还在，不能删。
+            readImageShareRecord: async () => {
+                throw new Error('database busy');
+            }
+        };
+
+        await purgeExpiredImageSharesForStore(store, new Date(), { orphanGraceMs: 0 });
+
+        await assert.doesNotReject(() => access(contentPath), '复查失败时必须跳过删除');
+    });
+
+    it('deletes aged files that cannot map back to a share token', async () => {
+        const { purgeExpiredImageSharesForStore } = await import('./share-store');
+        const shareDir = path.join(tempDir, 'generated-images', '.shares');
+        await mkdir(shareDir, { recursive: true });
+        const strayPath = path.join(shareDir, 'manual-upload.png');
+        await writeFile(strayPath, 'stray');
+        const old = new Date(Date.now() - 60 * 60_000);
+        await utimes(strayPath, old, old);
+        let reads = 0;
+        const store = {
+            deleteExpiredImageShareRecords: async () => [],
+            listImageShareRecords: async () => [],
+            readImageShareRecord: async () => {
+                reads += 1;
+                return undefined;
+            }
+        };
+
+        await purgeExpiredImageSharesForStore(store, new Date(), { orphanGraceMs: 0 });
+
+        await assert.rejects(() => access(strayPath));
+        assert.equal(reads, 0, '不像分享内容名的条目不该发无谓查询');
+    });
+
+    it('caps concurrent access-code derivations', async () => {
+        const {
+            createImageShare,
+            verifyImageShareAccess,
+            scryptConcurrencyStatsForTests,
+            resetScryptConcurrencyStatsForTests
+        } = await import('./share-store');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('throttle-image'),
+            sourceFilename: 'throttle.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        resetScryptConcurrencyStatsForTests();
+
+        await Promise.all(
+            Array.from({ length: 6 }, async () =>
+                verifyImageShareAccess({ ...created, accessCodeHash: 'scrypt:' + '0'.repeat(64) }, 'wrong-code')
+            )
+        );
+
+        assert.equal(scryptConcurrencyStatsForTests().peak <= 2, true, '并发派生必须有上限');
+        assert.equal(scryptConcurrencyStatsForTests().active, 0, '派生完成后槽位要还回去');
     });
 
     it('rechecks the record before deleting an aged orphan', async () => {

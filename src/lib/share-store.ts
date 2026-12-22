@@ -81,6 +81,51 @@ function normalizeAccessCode(accessCode: string | undefined): string | undefined
 }
 
 const ACCESS_CODE_SCYPHER_PREFIX = 'scrypt:';
+// 派生本身很贵（约 16MB / 几十毫秒），而限流是按「同一访问码键」算的：
+// 拿到大把 IP 的攻击者可以用错码把线程池占满，让全进程的 fs/crypto 排队。
+// 这里把并发派生压到固定上限，多出来的请求排队等待。
+const ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS = 2;
+let activeDerivations = 0;
+let peakDerivations = 0;
+const pendingDerivations: (() => void)[] = [];
+
+function acquireDerivationSlot(): Promise<void> {
+    if (activeDerivations < ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS) {
+        activeDerivations += 1;
+        peakDerivations = Math.max(peakDerivations, activeDerivations);
+        return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => pendingDerivations.push(resolve));
+}
+
+function releaseDerivationSlot(): void {
+    const next = pendingDerivations.shift();
+    if (next) {
+        next();
+        return;
+    }
+    activeDerivations -= 1;
+}
+
+/** 测试用：观察排队期间的峰值并发。 */
+export function scryptConcurrencyStatsForTests(): { active: number; peak: number } {
+    return { active: activeDerivations, peak: peakDerivations };
+}
+
+export function resetScryptConcurrencyStatsForTests(): void {
+    activeDerivations = 0;
+    peakDerivations = 0;
+    pendingDerivations.length = 0;
+}
+
+async function deriveAccessCode(raw: string, salt: string): Promise<Buffer> {
+    await acquireDerivationSlot();
+    try {
+        return await deriveScrypt(raw, salt, ACCESS_CODE_HASH_BYTES, ACCESS_CODE_SCYPHER_PARAMS);
+    } finally {
+        releaseDerivationSlot();
+    }
+}
 type ScryptParams = NonNullable<Parameters<typeof crypto.scrypt>[3]> & { N: number; r: number; p: number };
 const ACCESS_CODE_SCYPHER_PARAMS: ScryptParams = { N: 16384, r: 8, p: 1 };
 const ACCESS_CODE_HASH_BYTES = 32;
@@ -93,8 +138,8 @@ const ACCESS_CODE_HASH_BYTES = 32;
  * 老分享不会因为升级而失效。
  */
 async function hashAccessCode(accessCode: string, salt: string): Promise<string> {
-    const digest = await deriveScrypt(accessCode, salt, ACCESS_CODE_HASH_BYTES, ACCESS_CODE_SCYPHER_PARAMS);
-    return ACCESS_CODE_SCYPHER_PREFIX + Buffer.from(digest).toString('hex');
+    const digest = await deriveAccessCode(accessCode, salt);
+    return ACCESS_CODE_SCYPHER_PREFIX + digest.toString('hex');
 }
 
 function hashLegacyAccessCode(accessCode: string, salt: string): string {
@@ -254,13 +299,8 @@ export async function verifyImageShareAccess(record: ImageShareRecord, accessCod
         if (actual.length !== ACCESS_CODE_HASH_BYTES) return false;
         // 慢哈希要挪出事件循环：同步版每次校验会把整个进程卡住几十毫秒，
         // 并发访问同一个分享时后面的人只能排队。
-        const candidate = await deriveScrypt(
-            normalizedAccessCode,
-            record.accessCodeSalt,
-            ACCESS_CODE_HASH_BYTES,
-            ACCESS_CODE_SCYPHER_PARAMS
-        );
-        return crypto.timingSafeEqual(actual, Buffer.from(candidate));
+        const candidate = await deriveAccessCode(normalizedAccessCode, record.accessCodeSalt);
+        return crypto.timingSafeEqual(actual, candidate);
     }
     // 旧记录：单轮 sha256，只用于校验历史分享，新分享不再产生这种摘要。
     const actual = Buffer.from(record.accessCodeHash, 'hex');
@@ -314,14 +354,29 @@ function isImageShareCleanupStore(
  */
 function makeRecordRechecker(store: unknown): ((filename: string) => Promise<boolean>) | undefined {
     const candidate = store as Partial<ImageShareStateStore> | null;
-    if (!candidate || typeof candidate.readImageShareRecord !== 'function') return undefined;
+    if (!candidate || typeof candidate.readImageShareRecord !== 'function') {
+        if (!warnedRecheckerMissing) {
+            warnedRecheckerMissing = true;
+            appLogger.warn('分享状态库不支持按记录复查，孤儿扫描只能依赖宽限期。');
+        }
+        return undefined;
+    }
     const read = candidate.readImageShareRecord.bind(candidate);
     return async (filename) => {
         const token = filename.replace(/\.[a-z0-9]+$/i, '');
-        const record = await read(token).catch(() => undefined);
-        return Boolean(record);
+        // 不像分享内容名（旧数据、临时文件）：没有对应记录可查，也不必发无谓查询。
+        if (!isShareToken(token)) return false;
+        try {
+            return Boolean(await read(token));
+        } catch (error) {
+            // 读不动就当记录还在：漏删一轮下次还会扫到，误删则是用户内容直接没了。
+            appLogger.warn('孤儿扫描复查分享记录失败，本轮跳过该文件。', { filename, error });
+            return true;
+        }
     };
 }
+
+let warnedRecheckerMissing = false;
 
 async function purgeOrphanedShareFiles(
     records: ImageShareRecord[],
