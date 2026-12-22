@@ -212,6 +212,19 @@ export async function recoverAgentStateOnStartup(
     }
 }
 
+const STARTUP_RECOVERY_WAIT_MS = 5_000;
+let startupRecoveryWaitMs = STARTUP_RECOVERY_WAIT_MS;
+
+/** 测试用：缩短等待启动恢复的上限，避免用例真的等 5 秒。 */
+export function setStartupRecoveryWaitMsForTests(ms: number): void {
+    startupRecoveryWaitMs = ms;
+}
+
+/** 测试用：恢复默认等待上限。 */
+export function resetStartupRecoveryWaitMsForTests(): void {
+    startupRecoveryWaitMs = STARTUP_RECOVERY_WAIT_MS;
+}
+
 async function recoverAgentStateIfDue(
     cached: CachedStore,
     env: Record<string, string | undefined>,
@@ -225,7 +238,21 @@ async function recoverAgentStateIfDue(
     if (cached.startupRecoveryPromise) {
         // 启动恢复还在进行：等它做完即可，不再另起一轮；它失败就照常
         // 把错误抛给调用方（与定期恢复路径一致），不能静默放行。
-        await cached.startupRecoveryPromise;
+        // 但等待要有上限：启动恢复包含全量产物清理，卡住时不能把所有
+        // 走 ensure 的接口（含健康检查）一起挂死。
+        const startup = cached.startupRecoveryPromise;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = await Promise.race([
+            startup.then(() => false),
+            new Promise<boolean>((resolve) => {
+                timer = setTimeout(() => resolve(true), startupRecoveryWaitMs);
+                timer.unref?.();
+            })
+        ]);
+        if (timer) clearTimeout(timer);
+        if (timedOut) {
+            appLogger.warn('等待启动恢复超时，先按已就绪继续，恢复仍在后台进行。');
+        }
         return;
     }
     if (cached.recoveryPromise) {

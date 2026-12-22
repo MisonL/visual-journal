@@ -6,6 +6,8 @@ import {
     readAgentDatabaseUrl,
     recoverAgentStateOnStartup,
     resetAgentStateStoreForTests,
+    resetStartupRecoveryWaitMsForTests,
+    setStartupRecoveryWaitMsForTests,
     setAgentStateStoreFactoryForTests
 } from './agent-state-runtime';
 import type { AgentStateStore } from './agent-state-store';
@@ -15,6 +17,7 @@ import { afterEach, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 afterEach(async () => {
+    resetStartupRecoveryWaitMsForTests();
     setAgentStateStoreFactoryForTests(undefined);
     await resetAgentStateStoreForTests();
 });
@@ -154,6 +157,7 @@ describe('agent-state-runtime recovery scheduling', () => {
             AGENT_SQLITE_PATH: 'agent.sqlite',
             AGENT_RECOVERY_INTERVAL_MS: '1000'
         };
+        setStartupRecoveryWaitMsForTests(10);
         const startupRecovery = recoverAgentStateOnStartup(env);
         await delay(10);
         assert.equal(store.recoveryCalls, 1);
@@ -161,10 +165,10 @@ describe('agent-state-runtime recovery scheduling', () => {
         const ready = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z')).then(() => {
             readySettled = true;
         });
-        await delay(10);
-        // 启动恢复还没结束：定期恢复不能另起一轮，也不能提前返回。
-        assert.equal(store.recoveryCalls, 1);
-        assert.equal(readySettled, false);
+        await delay(40);
+        // 启动恢复一直不结束：就绪检查最多等上限，不能无限挂住。
+        assert.equal(store.recoveryCalls, 1, '定期恢复不能另起一轮');
+        assert.equal(readySettled, true, '等待要有上限');
         releaseRecovery?.();
         await Promise.all([startupRecovery, ready]);
         assert.equal(store.recoveryCalls, 1);

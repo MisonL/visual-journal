@@ -290,6 +290,19 @@ describe('webui image cleanup runtime', () => {
         await assert.rejects(() => startWebuiImageCleanupScheduler(options), /unref failed/);
         assert.equal(cleared.length, 1, '注册失败的定时器必须被回收，否则重试会漏定时器');
         assert.equal((await getWebuiImageCleanupSummary(options.env)).lastError, 'WebUI 图片自动清理调度启动失败。');
+
+        // 定时器槽位必须已经清空：用正常 setInterval 重试应当能装上。
+        let registered = 0;
+        const retry = createSchedulerOptions({
+            env: { WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: 'true' },
+            runCleanup: async () => createCleanupRun(),
+            setInterval: () => {
+                registered += 1;
+                return createTimerHandle();
+            }
+        });
+        await startWebuiImageCleanupScheduler(retry);
+        assert.equal(registered, 1, '失败后重试必须能重新注册定时器');
     });
 
     it('keeps the original cleanup error when failure status cannot be persisted', async () => {
