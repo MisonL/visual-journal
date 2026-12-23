@@ -596,7 +596,7 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(withCode.status, 200);
     });
 
-    it('does not count a whitespace-only access code as an attempt', async () => {
+    it('does not count whitespace-only or empty access codes as attempts', async () => {
         await withTempCwd();
         const record = await createImageShare({
             imageBuffer: Buffer.from('blank-code-share'),
@@ -607,12 +607,49 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         });
         const headers = { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.56' };
 
+        // 纯空白（含全角空格/不换行空格）和空串都不算「试过访问码」，不能把人锁在门外。
+        for (const blankCode of ['   \t ', '\u00a0\u3000', '']) {
+            for (let attempt = 0; attempt < 10; attempt += 1) {
+                const probe = await getShareContent(
+                    new Request(`http://localhost/api/shares/${record.token}/content`, {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({ accessCode: blankCode })
+                    }),
+                    params(record.token)
+                );
+                assert.equal(probe.status, 401);
+            }
+        }
+
+        const withCode = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ accessCode: '123456' })
+            }),
+            params(record.token)
+        );
+        assert.equal(withCode.status, 200);
+    });
+
+    it('does not count non-string access codes as attempts', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('non-string-code-share'),
+            sourceFilename: 'non-string.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        const headers = { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.57' };
+
         for (let attempt = 0; attempt < 10; attempt += 1) {
             const probe = await getShareContent(
                 new Request(`http://localhost/api/shares/${record.token}/content`, {
                     method: 'POST',
                     headers,
-                    body: JSON.stringify({ accessCode: '   \t ' })
+                    body: JSON.stringify({ accessCode: 123456 })
                 }),
                 params(record.token)
             );

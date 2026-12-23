@@ -3,6 +3,7 @@ import { accessFailureKey, clearAccessFailure, isAccessBlocked, recordAccessFail
 import {
     isAccessCodeDerivationBusy,
     isImageShareExpired,
+    normalizeAccessCode,
     readImageShare,
     resolveRealShareContentPath,
     verifyImageShareAccess
@@ -73,14 +74,16 @@ async function serveShareContent(
     const failureKey = accessFailureKey(request, token);
     const accessCodeResult = options.publicOnly ? {} : await readAccessCode(request);
     if (accessCodeResult.tooLarge) {
+        // body 大小判定不读状态库也不看分享是否存在，所以先于「分享不存在/已过期」的 404/410。
         // 已被限流的来源仍按 429 回答，别让超大 body 把状态码旁路成 413。
         if (isAccessBlocked(failureKey, token, now)) {
             return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
         }
         return jsonError('request_too_large', '请求正文过大。', 413);
     }
-    // 和 verifyImageShareAccess 同一口径：纯空白访问码等于没填，不能算作一次试码。
-    const accessCode = accessCodeResult.accessCode?.trim() || undefined;
+    // 计次判定必须和 verifyImageShareAccess 用同一个规范化口径，否则「算不算试过码」
+    // 会和「真的去没去比对访问码」分叉：纯空白码在 store 里等于没填，就不该计一次失败。
+    const accessCode = normalizeAccessCode(accessCodeResult.accessCode);
     const carriesAccessCode = accessCode !== undefined;
 
     // 带访问码的请求就是爆破入口，被封的来源不必再打状态库：判定放在读库之前，
@@ -97,7 +100,8 @@ async function serveShareContent(
     if (isImageShareExpired(record)) {
         return jsonError('share_expired', '分享已过期。', 410);
     }
-    if (!carriesAccessCode && isAccessBlocked(failureKey, token, now)) {
+    // 读库可能很慢：这里按当前时刻判定，别用进入路由时的快照。
+    if (!carriesAccessCode && isAccessBlocked(failureKey, token, Date.now())) {
         return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
     }
 

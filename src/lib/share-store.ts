@@ -75,7 +75,8 @@ function mimeTypeToExtension(mimeType: string): string {
     return '.png';
 }
 
-function normalizeAccessCode(accessCode: string | undefined): string | undefined {
+/** 访问码的统一口径：首尾空白等同于没填。路由的计次判定必须复用这里，别另写一份。 */
+export function normalizeAccessCode(accessCode: string | undefined): string | undefined {
     const normalized = accessCode?.trim();
     return normalized ? normalized : undefined;
 }
