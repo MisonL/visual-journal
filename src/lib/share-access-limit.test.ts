@@ -19,7 +19,7 @@ describe('share access failure buckets', () => {
         resetShareAccessFailuresForTests();
     });
 
-    it('keeps a still-blocked bucket when the table is full', () => {
+    it('keeps a still-blocked bucket and growing newcomers when the table is full', () => {
         const now = Date.now();
         const request = new Request('http://localhost/api/shares/token/content', {
             method: 'POST',
@@ -27,7 +27,7 @@ describe('share access failure buckets', () => {
         });
         const blockedKey = accessFailureKey(request, 'blocked-token');
 
-        // 最老的一条仍在封禁中，后面 999 条只是普通失败记录。
+        // 最老的一条仍在封禁中，后面 999 条是还在窗口内攒失败的新来源。
         primeAccessFailureForTests(blockedKey, { count: 10, firstFailedAt: now - 1000, blockedUntil: now + 60_000 });
         for (let index = 0; index < MAX_TRACKED - 1; index += 1) {
             primeAccessFailureForTests(`flood-${index}`, { count: 1, firstFailedAt: now });
@@ -35,11 +35,11 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('fresh-key', 'other-token', now);
 
-        assert.equal(accessFailureBucketCountForTests(), MAX_TRACKED, '表满时必须继续淘汰');
+        assert.equal(accessFailureBucketCountForTests(), MAX_TRACKED + 1, '窗口内的新来源不能被表满直接挤掉');
         assert.equal(
             isAccessBlocked(blockedKey, 'blocked-token', now),
             true,
-            '淘汰只能挤掉没在封禁的桶，否则洪水自己就把锁解开了'
+            '淘汰不能挤掉仍在封禁中的桶，否则洪水自己就把锁解开了'
         );
     });
 
@@ -101,7 +101,47 @@ describe('share access failure buckets', () => {
         assert.equal(accessFailureBucketCountForTests() >= 1000, true);
     });
 
-    it('caps the per-token failure buckets as well', () => {
+    it('evicts an old block, never the newcomer, once the table passes the hard cap', () => {
+        const now = Date.now();
+        for (let index = 0; index < 2000; index += 1) {
+            primeAccessFailureForTests(`blocked-${index}`, {
+                count: 10,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+
+        recordAccessFailure('newcomer', 'newcomer-token', now);
+
+        assert.equal(accessFailureBucketCountForTests(), 2000, '超两倍上限时要回到有界');
+        for (let attempt = 1; attempt < 10; attempt += 1) {
+            recordAccessFailure('newcomer', 'newcomer-token', now);
+        }
+        assert.equal(isAccessBlocked('newcomer', 'newcomer-token', now), true, '新来源不能被硬上限淘汰掉');
+    });
+
+    it('lets alternating new sources accumulate to a block when the table is full', () => {
+        const now = Date.now();
+        for (let index = 0; index < 1000; index += 1) {
+            primeAccessFailureForTests(`b-${index}`, {
+                count: 10,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+
+        // 两个新来源交替失败：各自计数都要保住，不能互相把对方淘汰回 0。
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+            recordAccessFailure('new-a', 'token-a', now);
+            recordAccessFailure('new-b', 'token-b', now);
+        }
+
+        assert.equal(accessFailureBucketCountForTests() <= 2000, true, '仍要有硬上限');
+        assert.equal(isAccessBlocked('new-a', 'token-a', now), true, 'A 攒满门槛后要封禁');
+        assert.equal(isAccessBlocked('new-b', 'token-b', now), true, 'B 攒满门槛后要封禁');
+    });
+
+    it('caps the per-token failure buckets and keeps counting a brand-new token', () => {
         const now = Date.now();
         primeTokenAccessFailureForTests('locked-token', {
             count: 100,
@@ -114,7 +154,11 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('any-key', 'brand-new-token', now);
 
-        assert.equal(tokenAccessFailureBucketCountForTests(), 1000, 'token 桶同样要有上限');
+        assert.equal(tokenAccessFailureBucketCountForTests() <= 2000, true, 'token 桶同样要有上限');
         assert.equal(isAccessBlocked('any-key', 'locked-token', now), true, '淘汰不能顺手解开还在封禁的 token');
+        for (let attempt = 1; attempt < 100; attempt += 1) {
+            recordAccessFailure(`any-key-${attempt}`, 'brand-new-token', now);
+        }
+        assert.equal(isAccessBlocked('any-key-99', 'brand-new-token', now), true, '新 token 要能攒到全局门槛');
     });
 });

@@ -46,28 +46,34 @@ function pruneExpiredAccessFailures(now: number, force = false) {
 
 function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
     while (bucket.size > limit) {
-        // 表满时只淘汰「没在封禁中」的其他桶（按插入顺序取最老的）：删还在封禁的
-        // 那条等于让洪水自己把锁解开。刚记下失败的 keepKey 不能动，否则表一满
-        // 新来源的失败次数就被直接丢掉，等于永远攒不到封禁门槛。整张表都在封禁
-        // 时临时放宽到两倍，再超出就放掉最老的一条，保证有硬上限。
+        // 表满时先放过还在窗口内的条目（新来源在攒计数），只清理已经无用的；
+        // 超过两倍上限再按插入顺序淘汰，只动没在封禁中的桶，整表都封禁时丢最老
+        // 的一条，保证表仍然有界。刚记下失败的 keepKey 永远不能动。
         let victim: string | undefined;
         for (const [key, state] of bucket) {
-            if (key === keepKey) continue;
-            if (!state.blockedUntil || state.blockedUntil <= now) {
+            if (!state.blockedUntil && now - state.firstFailedAt > ACCESS_FAILURE_WINDOW_MS) {
                 victim = key;
                 break;
             }
         }
-        if (victim === undefined) {
-            if (bucket.size <= limit * 2) return;
-            for (const key of bucket.keys()) {
-                if (key !== keepKey) {
+        if (victim === undefined && bucket.size > limit * 2) {
+            for (const [key, state] of bucket) {
+                if (key === keepKey) continue;
+                if (!state.blockedUntil || state.blockedUntil <= now) {
                     victim = key;
                     break;
                 }
             }
-            if (victim === undefined) return;
+            if (victim === undefined) {
+                for (const key of bucket.keys()) {
+                    if (key !== keepKey) {
+                        victim = key;
+                        break;
+                    }
+                }
+            }
         }
+        if (victim === undefined) return;
         bucket.delete(victim);
     }
 }
