@@ -70,13 +70,13 @@ async function serveShareContent(
     options: { publicOnly?: boolean } = {}
 ) {
     const { token } = await paramsPromise;
-    const now = Date.now();
     const failureKey = accessFailureKey(request, token);
     const accessCodeResult = options.publicOnly ? {} : await readAccessCode(request);
     if (accessCodeResult.tooLarge) {
         // body 大小判定不读状态库也不看分享是否存在，所以先于「分享不存在/已过期」的 404/410。
         // 已被限流的来源仍按 429 回答，别让超大 body 把状态码旁路成 413。
-        if (isAccessBlocked(failureKey, token, now)) {
+        // 读 body 也要时间：按判定当下的时刻算，别用进入路由时的快照。
+        if (isAccessBlocked(failureKey, token, Date.now())) {
             return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
         }
         return jsonError('request_too_large', '请求正文过大。', 413);
@@ -89,7 +89,7 @@ async function serveShareContent(
     // 带访问码的请求就是爆破入口，被封的来源不必再打状态库：判定放在读库之前，
     // 否则 429 洪水本身变成放大器。不带码的请求保留原有语义（分享不存在/已过期
     // 该返回 404/410，而不是把一个已经死掉的分享报成「尝试次数过多」）。
-    if (carriesAccessCode && isAccessBlocked(failureKey, token, now)) {
+    if (carriesAccessCode && isAccessBlocked(failureKey, token, Date.now())) {
         return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
     }
 
