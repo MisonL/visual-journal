@@ -43,6 +43,23 @@ describe('share access failure buckets', () => {
         );
     });
 
+    it('does not rescan the whole table inside the soft cap until the throttled prune runs', () => {
+        const now = Date.now();
+        // 先把节流计时器推到「刚刚扫过」，再让表涨到软上限之上。
+        isAccessBlocked('warm-key', 'warm-token', now);
+        for (let index = 0; index < 1000; index += 1) {
+            primeAccessFailureForTests(`fresh-${index}`, { count: 1, firstFailedAt: now });
+        }
+        primeAccessFailureForTests('stale-key', { count: 1, firstFailedAt: now - 2 * 60 * 60_000 });
+
+        recordAccessFailure('new-key', 'new-token', now);
+
+        // 1001 + 1 = 1002，仍在两倍硬上限内：不逐请求扫全表，过期条目留给节流的 prune。
+        assert.equal(accessFailureBucketCountForTests(), 1002, '两倍上限内不该每次失败都扫全表');
+        pruneAccessFailuresForTests(now);
+        assert.equal(accessFailureBucketCountForTests(), 1001, '节流 prune 仍要清掉过期桶');
+    });
+
     it('prunes stale buckets on a throttled interval, not on every request', () => {
         const now = Date.now();
         // 先把节流计时器推到「刚刚扫过」。

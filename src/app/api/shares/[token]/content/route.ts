@@ -44,7 +44,8 @@ type AccessCodeReadResult = { accessCode?: string; tooLarge?: boolean };
 
 async function readAccessCode(request: Request): Promise<AccessCodeReadResult> {
     const contentType = request.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return {};
+    // HTTP 媒体类型大小写不敏感：Application/JSON 也要按 JSON 解析。
+    if (!contentType.toLowerCase().includes('application/json')) return {};
     // 访问码 body 只有几十字节；无上限解析会让未鉴权的 POST 成为内存入口。
     const body = await readBoundedJsonBody(request, 4096);
     if (!body.ok) return body.reason === 'too_large' ? { tooLarge: true } : {};

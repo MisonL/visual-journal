@@ -702,6 +702,27 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(((await blank.json()) as { code?: string }).code, 'share_rate_limited');
     });
 
+    it('accepts a mixed-case JSON content type for access codes', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('mixed-case-json-share'),
+            sourceFilename: 'mixed-case.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+
+        const response = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers: { 'content-type': 'Application/JSON', 'x-forwarded-for': '203.0.113.59' },
+                body: JSON.stringify({ accessCode: '123456' })
+            }),
+            params(record.token)
+        );
+        assert.equal(response.status, 200);
+    });
+
     it('answers 429 when share creation cannot get a derivation slot', async () => {
         await withTempCwd();
         const { setAccessCodeDerivationLimitsForTests } = await import('@/lib/share-store');
