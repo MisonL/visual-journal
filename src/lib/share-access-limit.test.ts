@@ -161,4 +161,24 @@ describe('share access failure buckets', () => {
         }
         assert.equal(isAccessBlocked('any-key-99', 'brand-new-token', now), true, '新 token 要能攒到全局门槛');
     });
+
+    it('keeps the brand-new token while evicting an old token block at the hard cap', () => {
+        const now = Date.now();
+        for (let index = 0; index < 2000; index += 1) {
+            primeTokenAccessFailureForTests(`blocked-token-${index}`, {
+                count: 100,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+
+        recordAccessFailure('fresh-source', 'fresh-token', now);
+
+        assert.equal(tokenAccessFailureBucketCountForTests(), 2000, 'token 表超两倍上限后要回到有界');
+        assert.equal(isAccessBlocked('fresh-source', 'blocked-token-0', now), false, '最老的封禁要被淘汰');
+        for (let attempt = 1; attempt < 100; attempt += 1) {
+            recordAccessFailure(`fresh-source-${attempt}`, 'fresh-token', now);
+        }
+        assert.equal(isAccessBlocked('fresh-source-99', 'fresh-token', now), true, '新 token 不能被硬上限淘汰掉');
+    });
 });
