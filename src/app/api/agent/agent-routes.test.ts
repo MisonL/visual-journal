@@ -3960,6 +3960,43 @@ describe('Agent route integration', () => {
         }
     });
 
+    it('answers agent share creation with 429 when access-code derivation is backed up', async () => {
+        const { generateImage, createArtifactShare } = await loadAgentRoutes();
+        const { setAccessCodeDerivationLimitsForTests, resetAccessCodeDerivationLimitsForTests } =
+            await import('@/lib/share-store');
+        const upstream = await startImageUpstream(() => ({ data: [{ b64_json: PNG_BASE64 }] }));
+        process.env.OPENAI_API_KEY = 'test-key';
+        process.env.OPENAI_API_BASE_URL = upstream.baseUrl;
+        process.env.AGENT_API_TOKEN = 'busy-token';
+        resetShareCreationLimitsForTests();
+        try {
+            const generated = await generateImage(
+                agentJsonRequest('artifact-busy-key', { prompt: 'busy' }, { Authorization: 'Bearer busy-token' })
+            );
+            const artifactId = (await generated.json()).images[0].id;
+
+            setAccessCodeDerivationLimitsForTests({ concurrency: 0, queue: 0 });
+            const response = await createArtifactShare(
+                new Request(`http://localhost/api/agent/artifacts/${artifactId}/share`, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer busy-token', 'content-type': 'application/json' },
+                    body: JSON.stringify({ expires_in_minutes: 60, access_code: 'busy-access-code' })
+                }),
+                { params: Promise.resolve({ id: artifactId }) }
+            );
+
+            assert.equal(response.status, 429);
+            const body = await response.json();
+            assert.equal(body.error.code, 'rate_limited');
+            assert.equal(body.error.retryable, true);
+            assert.ok(body.error.retry_after_seconds >= 1);
+        } finally {
+            resetAccessCodeDerivationLimitsForTests();
+            resetShareCreationLimitsForTests();
+            await upstream.close();
+        }
+    });
+
     it('requires artifact content authorization and returns image bytes when authorized', async () => {
         const { generateImage, getArtifact, getArtifactContent, createArtifactShare, getShareContent, deleteArtifact } =
             await loadAgentRoutes();

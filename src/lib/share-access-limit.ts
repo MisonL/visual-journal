@@ -44,24 +44,28 @@ function pruneExpiredAccessFailures(now: number, force = false) {
     }
 }
 
-function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number) {
+function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
     while (bucket.size > limit) {
-        // 表满时只淘汰「没在封禁中」的桶（按插入顺序取最老的）：删还在封禁的那条
-        // 等于让洪水自己把锁解开。整张表都在封禁时宁可临时超一点上限，等封禁到期
-        // 由 prune 回收——每条封禁都要先攒满 10 次失败才会出现，增长是有界的。
+        // 表满时只淘汰「没在封禁中」的其他桶（按插入顺序取最老的）：删还在封禁的
+        // 那条等于让洪水自己把锁解开。刚记下失败的 keepKey 不能动，否则表一满
+        // 新来源的失败次数就被直接丢掉，等于永远攒不到封禁门槛。整张表都在封禁
+        // 时临时放宽到两倍，再超出就放掉最老的一条，保证有硬上限。
         let victim: string | undefined;
         for (const [key, state] of bucket) {
+            if (key === keepKey) continue;
             if (!state.blockedUntil || state.blockedUntil <= now) {
                 victim = key;
                 break;
             }
         }
         if (victim === undefined) {
-            // 整张表都在封禁中：没有「安全的」可淘汰项了。为了硬上限不破，
-            // 只在超过两倍时按插入顺序放掉最老的封禁——攻击者要维持这样的
-            // 规模得先烧掉 thousands × 10 次失败，而 token 全局桶仍兜底。
             if (bucket.size <= limit * 2) return;
-            victim = bucket.keys().next().value;
+            for (const key of bucket.keys()) {
+                if (key !== keepKey) {
+                    victim = key;
+                    break;
+                }
+            }
             if (victim === undefined) return;
         }
         bucket.delete(victim);
@@ -109,10 +113,10 @@ function bumpFailureBucket(
 export function recordAccessFailure(failureKey: string, token: string, now: number) {
     pruneExpiredAccessFailures(now);
     bumpFailureBucket(accessFailures, failureKey, now, MAX_ACCESS_FAILURES, () =>
-        trimBucket(accessFailures, MAX_TRACKED_ACCESS_FAILURE_TOKENS, now)
+        trimBucket(accessFailures, MAX_TRACKED_ACCESS_FAILURE_TOKENS, now, failureKey)
     );
     bumpFailureBucket(tokenAccessFailures, token, now, MAX_ACCESS_FAILURES_PER_TOKEN, () =>
-        trimBucket(tokenAccessFailures, MAX_TRACKED_FAILED_TOKENS, now)
+        trimBucket(tokenAccessFailures, MAX_TRACKED_FAILED_TOKENS, now, token)
     );
 }
 

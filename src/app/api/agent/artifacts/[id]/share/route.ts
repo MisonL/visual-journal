@@ -237,7 +237,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                 code: 'rate_limited',
                 message: '服务繁忙，请稍后重试。',
                 status: 429,
-                retryable: true
+                retryable: true,
+                retryAfterSeconds: 5
             });
         }
         return NextResponse.json(

@@ -520,6 +520,26 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(((await response.json()) as { code?: string }).code, 'share_rate_limited');
     });
 
+    it('keeps answering 429 for a blocked client even with an oversized body', async () => {
+        await withTempCwd();
+        const token = 'e'.repeat(24);
+        const request = new Request(`http://localhost/api/shares/${token}/content`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.89' },
+            body: JSON.stringify({ accessCode: '123456', padding: 'x'.repeat(70_000) })
+        });
+        primeAccessFailureForTests(accessFailureKey(request, token), {
+            count: 10,
+            firstFailedAt: Date.now() - 1000,
+            blockedUntil: Date.now() + 60_000
+        });
+
+        const response = await getShareContent(request, params(token));
+
+        assert.equal(response.status, 429);
+        assert.equal(((await response.json()) as { code?: string }).code, 'share_rate_limited');
+    });
+
     it('keeps the accurate status for a blocked client that sends no access code', async () => {
         await withTempCwd();
         const token = 'f'.repeat(24);

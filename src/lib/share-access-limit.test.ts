@@ -56,7 +56,7 @@ describe('share access failure buckets', () => {
         assert.equal(accessFailureBucketCountForTests(), 0, '到点必须把过期桶清掉');
     });
 
-    it('keeps every active block by dropping the newcomer when the table is full', () => {
+    it('still tracks a newcomer when the table is full of active blocks', () => {
         const now = Date.now();
         for (let index = 0; index < 1000; index += 1) {
             primeAccessFailureForTests(`b-${index}`, {
@@ -68,10 +68,12 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('b-newcomer', 'fresh-token', now);
 
-        assert.equal(accessFailureBucketCountForTests(), 1000, '表满必须继续有界');
+        assert.equal(accessFailureBucketCountForTests() > 1000, true, '新来源的失败必须留下来累计');
         assert.equal(isAccessBlocked('b-0', 'token-b-0', now), true, '活跃封禁不能被挤掉');
-        assert.equal(isAccessBlocked('b-999', 'token-b-999', now), true, '最后一条封禁也要留着');
-        assert.equal(isAccessBlocked('b-newcomer', 'fresh-token', now), false, '没到门槛的新桶才是被丢的那个');
+        for (let attempt = 1; attempt < 10; attempt += 1) {
+            recordAccessFailure('b-newcomer', 'fresh-token', now);
+        }
+        assert.equal(isAccessBlocked('b-newcomer', 'fresh-token', now), true, '攒满门槛后要能封禁');
     });
 
     it('still bounds the table when every bucket stays blocked', () => {
@@ -95,6 +97,8 @@ describe('share access failure buckets', () => {
         recordAccessFailure('any-key', 'any-token', now);
 
         assert.equal(accessFailureBucketCountForTests() <= 2000, true, '全封禁时也要有硬上限');
+        assert.equal(isAccessBlocked('any-key', 'any-token', now), false);
+        assert.equal(accessFailureBucketCountForTests() >= 1000, true);
     });
 
     it('caps the per-token failure buckets as well', () => {

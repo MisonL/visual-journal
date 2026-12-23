@@ -73,6 +73,10 @@ async function serveShareContent(
     const failureKey = accessFailureKey(request, token);
     const accessCodeResult = options.publicOnly ? {} : await readAccessCode(request);
     if (accessCodeResult.tooLarge) {
+        // 已被限流的来源仍按 429 回答，别让超大 body 把状态码旁路成 413。
+        if (isAccessBlocked(failureKey, token, now)) {
+            return jsonError('share_rate_limited', '访问码尝试次数过多。', 429);
+        }
         return jsonError('request_too_large', '请求正文过大。', 413);
     }
     const accessCode = accessCodeResult.accessCode;
