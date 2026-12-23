@@ -4,8 +4,14 @@ import { POST } from './route';
 import { resetAgentStateStoreForTests } from '@/lib/agent-state-runtime';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { createAccessToken } from '@/lib/server-runtime';
+import {
+    accessFailureKey,
+    accessFailureBucketCountForTests,
+    primeAccessFailureForTests,
+    resetShareAccessFailuresForTests
+} from '@/lib/share-access-limit';
 import { resetShareCreationLimitsForTests } from '@/lib/share-creation-limit';
-import { createImageShare } from '@/lib/share-store';
+import { createImageShare, resetAccessCodeDerivationLimitsForTests } from '@/lib/share-store';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -31,6 +37,8 @@ async function withTempCwd() {
 afterEach(async () => {
     await resetAgentStateStoreForTests();
     resetShareCreationLimitsForTests();
+    resetShareAccessFailuresForTests();
+    resetAccessCodeDerivationLimitsForTests();
     delete process.env.VJ_SHARE_CREATION_MAX;
     if (previousCwd) process.chdir(previousCwd);
     if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
@@ -486,6 +494,89 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(response.status, 410);
         const body = (await response.json()) as { code?: string };
         assert.equal(body.code, 'share_content_missing');
+    });
+
+    it('answers 429 for a blocked client without touching the share record', async () => {
+        await withTempCwd();
+        const token = 'e'.repeat(24);
+        const request = new Request(`http://localhost/api/shares/${token}/content`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                'x-forwarded-for': '203.0.113.77'
+            },
+            body: JSON.stringify({ accessCode: '111111' })
+        });
+        primeAccessFailureForTests(accessFailureKey(request, token), {
+            count: 10,
+            firstFailedAt: Date.now() - 1000,
+            blockedUntil: Date.now() + 60_000
+        });
+
+        const response = await getShareContent(request, params(token));
+
+        // 记录根本不存在：限流判定排在读库前面时，这里应该是 429 而不是 404。
+        assert.equal(response.status, 429);
+        assert.equal(((await response.json()) as { code?: string }).code, 'share_rate_limited');
+    });
+
+    it('keeps the accurate status for a blocked client that sends no access code', async () => {
+        await withTempCwd();
+        const token = 'f'.repeat(24);
+        const request = new Request(`http://localhost/api/shares/${token}/content`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.88' },
+            body: JSON.stringify({})
+        });
+        primeAccessFailureForTests(accessFailureKey(request, token), {
+            count: 10,
+            firstFailedAt: Date.now() - 1000,
+            blockedUntil: Date.now() + 60_000
+        });
+
+        const response = await getShareContent(request, params(token));
+
+        // 没带访问码的请求不走爆破路径：分享不存在就该是 404，而不是 429。
+        assert.equal(response.status, 404);
+        assert.equal(((await response.json()) as { code?: string }).code, 'share_not_found');
+    });
+
+    it('answers 429 without counting a failure when access-code derivation is backed up', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('busy-image'),
+            sourceFilename: 'busy.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        const { setAccessCodeDerivationLimitsForTests } = await import('@/lib/share-store');
+        setAccessCodeDerivationLimitsForTests({ concurrency: 0, queue: 0 });
+
+        const response = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ accessCode: 'wrong-code' })
+            }),
+            params(record.token)
+        );
+
+        assert.equal(response.status, 429);
+        assert.equal(((await response.json()) as { code?: string }).code, 'share_busy');
+        // 「服务忙」不是「码错了」：不能记失败次数，否则合法访客会被别人的洪水锁在门外。
+        assert.equal(accessFailureBucketCountForTests(), 0);
+
+        resetAccessCodeDerivationLimitsForTests();
+        const retry = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ accessCode: '123456' })
+            }),
+            params(record.token)
+        );
+        assert.equal(retry.status, 200);
     });
 
     it('refuses to stream a non-file that squats the share content name', async () => {

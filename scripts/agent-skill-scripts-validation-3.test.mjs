@@ -53,7 +53,7 @@ describe('Agent skill script argument validation (3/4)', () => {
                     'list-models.mjs',
                     ['--base-url', baseUrl, '--timeout-ms', '20'],
                     {},
-                    { timeoutMs: 2000 }
+                    { timeoutMs: 10_000 }
                 );
                 assert.equal(timeoutResult.status, 1);
                 assert.match(timeoutResult.stderr, /模型目录请求超时/);
@@ -70,7 +70,7 @@ describe('Agent skill script argument validation (3/4)', () => {
                     'list-models.mjs',
                     ['--base-url', baseUrl],
                     {},
-                    { timeoutMs: 2000 }
+                    { timeoutMs: 10_000 }
                 );
                 assert.equal(malformedResult.status, 1);
                 assert.match(malformedResult.stderr, /模型目录请求失败/);

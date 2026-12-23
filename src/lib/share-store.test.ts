@@ -1,4 +1,5 @@
 import { resetAgentStateStoreForTests } from './agent-state-runtime';
+import { clearAppLogEntriesForTest, readAppLogEntries } from './app-logger';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -411,5 +412,92 @@ describe('image share store', { concurrency: false }, () => {
             true,
             '公开分享不需要访问码'
         );
+    });
+
+    it('warns once per store when the pre-delete recheck is unavailable', async () => {
+        const { purgeExpiredImageSharesForStore } = await import('./share-store');
+        clearAppLogEntriesForTest();
+        const makeStore = () => ({
+            deleteExpiredImageShareRecords: async () => [],
+            listImageShareRecords: async () => []
+        });
+        const first = makeStore();
+        const second = makeStore();
+
+        await purgeExpiredImageSharesForStore(first, new Date());
+        await purgeExpiredImageSharesForStore(first, new Date());
+        await purgeExpiredImageSharesForStore(second, new Date());
+
+        const warnings = readAppLogEntries().filter((entry) => String(entry.message).includes('不支持按记录复查'));
+        assert.equal(warnings.length, 2, '同一个 store 只报一次，换 store 要能再报');
+    });
+
+    it('rejects instead of queueing forever when access-code derivations are backed up', async () => {
+        const {
+            createImageShare,
+            isAccessCodeDerivationBusy,
+            resetAccessCodeDerivationLimitsForTests,
+            setAccessCodeDerivationLimitsForTests,
+            verifyImageShareAccess
+        } = await import('./share-store');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('busy-share'),
+            sourceFilename: 'busy.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        const { setTimeout: delay } = await import('node:timers/promises');
+        let holderSettled = false;
+        try {
+            // 一个槽、零排队：占着槽的请求还没结束，后来的必须当场拿到「忙」。
+            setAccessCodeDerivationLimitsForTests({ concurrency: 1, queue: 0 });
+            const holder = verifyImageShareAccess(created, '123456').finally(() => {
+                holderSettled = true;
+            });
+            await delay(5);
+            await assert.rejects(
+                () => verifyImageShareAccess(created, '123456'),
+                (error) => isAccessCodeDerivationBusy(error),
+                '队满必须按忙拒绝，不能无声等待'
+            );
+            assert.equal(holderSettled, false, '拒绝要立刻发生，不是等前一个做完');
+            await holder;
+        } finally {
+            resetAccessCodeDerivationLimitsForTests();
+        }
+        assert.equal(await verifyImageShareAccess(created, '123456'), true);
+    });
+
+    it('gives up queued derivations once the wait deadline passes', async () => {
+        const {
+            createImageShare,
+            isAccessCodeDerivationBusy,
+            resetAccessCodeDerivationLimitsForTests,
+            setAccessCodeDerivationLimitsForTests,
+            verifyImageShareAccess
+        } = await import('./share-store');
+        const { setTimeout: delay } = await import('node:timers/promises');
+        const created = await createImageShare({
+            imageBuffer: Buffer.from('deadline-share'),
+            sourceFilename: 'deadline.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        try {
+            // 只留一个槽、排队上限 10 个但 20ms 就到期：第二个请求必须自己退出队列。
+            setAccessCodeDerivationLimitsForTests({ concurrency: 1, queue: 10, waitMs: 20 });
+            const first = verifyImageShareAccess(created, '123456');
+            await delay(5);
+            const rejected = await verifyImageShareAccess(created, '123456').then(
+                () => false,
+                (error) => isAccessCodeDerivationBusy(error)
+            );
+            assert.equal(rejected, true, '排队超时必须按忙返回');
+            assert.equal(await first, true);
+        } finally {
+            resetAccessCodeDerivationLimitsForTests();
+        }
     });
 });

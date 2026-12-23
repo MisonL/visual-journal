@@ -85,23 +85,76 @@ const ACCESS_CODE_SCYPHER_PREFIX = 'scrypt:';
 // 拿到大把 IP 的攻击者可以用错码把线程池占满，让全进程的 fs/crypto 排队。
 // 这里把并发派生压到固定上限，多出来的请求排队等待。
 const ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS = 2;
+// 排队也必须封顶：不设上限时，一波错码请求会把 Promise（连同整条请求上下文）
+// 全挂在队列里，排空要几十秒，客户端只看到请求挂死。队满直接拒绝，让调用方
+// 立刻拿到「忙」，而不是继续堆积。
+const ACCESS_CODE_MAX_QUEUED_DERIVATIONS = 32;
+let maxConcurrentDerivations = ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS;
+let maxQueuedDerivations = ACCESS_CODE_MAX_QUEUED_DERIVATIONS;
+// 单个请求最多排队等待派生的时长，超时按忙处理，避免客户端已断开还占着队列。
+let maxQueuedDerivationWaitMs = 2_000;
 let activeDerivations = 0;
 let peakDerivations = 0;
-const pendingDerivations: (() => void)[] = [];
+type DerivationWaiter = { resolve: () => void; timer: ReturnType<typeof setTimeout> };
+const pendingDerivations: DerivationWaiter[] = [];
 
-function acquireDerivationSlot(): Promise<void> {
-    if (activeDerivations < ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS) {
+/** 派生排队已满：调用方应当按「暂时不可用」处理，而不是当成访问码错误。 */
+export class AccessCodeDerivationBusyError extends Error {
+    constructor() {
+        super('访问码校验排队已满。');
+        this.name = 'AccessCodeDerivationBusyError';
+    }
+}
+
+export function isAccessCodeDerivationBusy(error: unknown): boolean {
+    return error instanceof AccessCodeDerivationBusyError;
+}
+
+function acquireDerivationSlot(): Promise<void> | undefined {
+    if (activeDerivations < maxConcurrentDerivations) {
         activeDerivations += 1;
         peakDerivations = Math.max(peakDerivations, activeDerivations);
         return Promise.resolve();
     }
-    return new Promise<void>((resolve) => pendingDerivations.push(resolve));
+    if (pendingDerivations.length >= maxQueuedDerivations) return undefined;
+    // 排队有截止：超时就从队列里摘掉并按「忙」拒绝，别让断掉的请求占位。
+    return new Promise<void>((resolve, reject) => {
+        const waiter: DerivationWaiter = {
+            resolve,
+            timer: setTimeout(() => {
+                const index = pendingDerivations.indexOf(waiter);
+                if (index >= 0) pendingDerivations.splice(index, 1);
+                reject(new AccessCodeDerivationBusyError());
+            }, maxQueuedDerivationWaitMs)
+        };
+        waiter.timer.unref?.();
+        pendingDerivations.push(waiter);
+    });
+}
+
+/** 测试用：把派生上限压到指定值，验证队满拒绝路径。 */
+export function setAccessCodeDerivationLimitsForTests(limits: {
+    concurrency: number;
+    queue: number;
+    waitMs?: number;
+}): void {
+    maxConcurrentDerivations = limits.concurrency;
+    maxQueuedDerivations = limits.queue;
+    if (limits.waitMs !== undefined) maxQueuedDerivationWaitMs = limits.waitMs;
+}
+
+export function resetAccessCodeDerivationLimitsForTests(): void {
+    maxConcurrentDerivations = ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS;
+    maxQueuedDerivations = ACCESS_CODE_MAX_QUEUED_DERIVATIONS;
+    maxQueuedDerivationWaitMs = 2_000;
 }
 
 function releaseDerivationSlot(): void {
     const next = pendingDerivations.shift();
     if (next) {
-        next();
+        // 槽位直接转交给等待者：计数不变，等待者自己负责超时退出。
+        clearTimeout(next.timer);
+        next.resolve();
         return;
     }
     activeDerivations -= 1;
@@ -119,7 +172,9 @@ export function resetScryptConcurrencyStatsForTests(): void {
 }
 
 async function deriveAccessCode(raw: string, salt: string): Promise<Buffer> {
-    await acquireDerivationSlot();
+    const slot = acquireDerivationSlot();
+    if (!slot) throw new AccessCodeDerivationBusyError();
+    await slot;
     try {
         return await deriveScrypt(raw, salt, ACCESS_CODE_HASH_BYTES, ACCESS_CODE_SCYPHER_PARAMS);
     } finally {
@@ -355,8 +410,8 @@ function isImageShareCleanupStore(
 function makeRecordRechecker(store: unknown): ((filename: string) => Promise<boolean>) | undefined {
     const candidate = store as Partial<ImageShareStateStore> | null;
     if (!candidate || typeof candidate.readImageShareRecord !== 'function') {
-        if (!warnedRecheckerMissing) {
-            warnedRecheckerMissing = true;
+        if (candidate && !warnedRecheckerMissing.has(candidate)) {
+            warnedRecheckerMissing.add(candidate);
             appLogger.warn('分享状态库不支持按记录复查，孤儿扫描只能依赖宽限期。');
         }
         return undefined;
@@ -376,7 +431,8 @@ function makeRecordRechecker(store: unknown): ((filename: string) => Promise<boo
     };
 }
 
-let warnedRecheckerMissing = false;
+// 按 store 实例记录：换一个状态库时还要能再告一次警。
+const warnedRecheckerMissing = new WeakSet<object>();
 
 async function purgeOrphanedShareFiles(
     records: ImageShareRecord[],

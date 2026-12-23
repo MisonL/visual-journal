@@ -1,0 +1,93 @@
+import {
+    accessFailureBucketCountForTests,
+    accessFailureKey,
+    isAccessBlocked,
+    primeAccessFailureForTests,
+    primeTokenAccessFailureForTests,
+    pruneAccessFailuresForTests,
+    recordAccessFailure,
+    resetShareAccessFailuresForTests,
+    tokenAccessFailureBucketCountForTests
+} from './share-access-limit';
+import assert from 'node:assert/strict';
+import { afterEach, describe, it } from 'node:test';
+
+const MAX_TRACKED = 1000;
+
+describe('share access failure buckets', () => {
+    afterEach(() => {
+        resetShareAccessFailuresForTests();
+    });
+
+    it('keeps a still-blocked bucket when the table is full', () => {
+        const now = Date.now();
+        const request = new Request('http://localhost/api/shares/token/content', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.7' }
+        });
+        const blockedKey = accessFailureKey(request, 'blocked-token');
+
+        // 最老的一条仍在封禁中，后面 999 条只是普通失败记录。
+        primeAccessFailureForTests(blockedKey, { count: 10, firstFailedAt: now - 1000, blockedUntil: now + 60_000 });
+        for (let index = 0; index < MAX_TRACKED - 1; index += 1) {
+            primeAccessFailureForTests(`flood-${index}`, { count: 1, firstFailedAt: now });
+        }
+
+        recordAccessFailure('fresh-key', 'other-token', now);
+
+        assert.equal(accessFailureBucketCountForTests(), MAX_TRACKED, '表满时必须继续淘汰');
+        assert.equal(
+            isAccessBlocked(blockedKey, 'blocked-token', now),
+            true,
+            '淘汰只能挤掉没在封禁的桶，否则洪水自己就把锁解开了'
+        );
+    });
+
+    it('prunes stale buckets on a throttled interval, not on every request', () => {
+        const now = Date.now();
+        // 先把节流计时器推到「刚刚扫过」。
+        isAccessBlocked('warm-key', 'warm-token', now);
+        primeAccessFailureForTests('stale-key', { count: 1, firstFailedAt: now - 2 * 60 * 60_000 });
+
+        isAccessBlocked('other-key', 'other-token', now);
+        assert.equal(accessFailureBucketCountForTests(), 1, '一分钟内不该每请求都全表扫描');
+
+        pruneAccessFailuresForTests(now + 61_000);
+        assert.equal(accessFailureBucketCountForTests(), 0, '到点必须把过期桶清掉');
+    });
+
+    it('keeps every active block by dropping the newcomer when the table is full', () => {
+        const now = Date.now();
+        for (let index = 0; index < 1000; index += 1) {
+            primeAccessFailureForTests(`b-${index}`, {
+                count: 10,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+
+        recordAccessFailure('b-newcomer', 'fresh-token', now);
+
+        assert.equal(accessFailureBucketCountForTests(), 1000, '表满必须继续有界');
+        assert.equal(isAccessBlocked('b-0', 'token-b-0', now), true, '活跃封禁不能被挤掉');
+        assert.equal(isAccessBlocked('b-999', 'token-b-999', now), true, '最后一条封禁也要留着');
+        assert.equal(isAccessBlocked('b-newcomer', 'fresh-token', now), false, '没到门槛的新桶才是被丢的那个');
+    });
+
+    it('caps the per-token failure buckets as well', () => {
+        const now = Date.now();
+        primeTokenAccessFailureForTests('locked-token', {
+            count: 100,
+            firstFailedAt: now - 1000,
+            blockedUntil: now + 60_000
+        });
+        for (let index = 0; index < 1000; index += 1) {
+            primeTokenAccessFailureForTests(`flood-${index}`, { count: 1, firstFailedAt: now });
+        }
+
+        recordAccessFailure('any-key', 'brand-new-token', now);
+
+        assert.equal(tokenAccessFailureBucketCountForTests(), 1000, 'token 桶同样要有上限');
+        assert.equal(isAccessBlocked('any-key', 'locked-token', now), true, '淘汰不能顺手解开还在封禁的 token');
+    });
+});
