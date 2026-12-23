@@ -667,6 +667,41 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(withCode.status, 200);
     });
 
+    it('still answers 429 for a blocked client that hides behind a blank access code', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('blocked-blank-share'),
+            sourceFilename: 'blocked-blank.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        const headers = { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.58' };
+        // 先让真实错码把来源打进封禁，再改用空白码继续打。
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+            const probe = await getShareContent(
+                new Request(`http://localhost/api/shares/${record.token}/content`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ accessCode: 'wrong-code' })
+                }),
+                params(record.token)
+            );
+            assert.equal(probe.status, 401);
+        }
+
+        const blank = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ accessCode: '  ' })
+            }),
+            params(record.token)
+        );
+        assert.equal(blank.status, 429);
+        assert.equal(((await blank.json()) as { code?: string }).code, 'share_rate_limited');
+    });
+
     it('answers 429 when share creation cannot get a derivation slot', async () => {
         await withTempCwd();
         const { setAccessCodeDerivationLimitsForTests } = await import('@/lib/share-store');
