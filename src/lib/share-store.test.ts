@@ -490,6 +490,9 @@ describe('image share store', { concurrency: false }, () => {
             accessCode: '123456',
             expiresInMinutes: null
         });
+        // 等待者的计时器是 unref 的（不拖住服务进程退出）：测试里得自己保活，
+        // 否则 event loop 先空掉，node:test 会报 pending promise 而不是断言失败。
+        const keepAlive = setInterval(() => {}, 1000);
         try {
             // 零槽位：没有任何派生会完成、也没有人会 release，请求只能从队列里
             // 靠自己的等待上限退出。这样断言不依赖单次 scrypt 到底跑多快。
@@ -503,6 +506,7 @@ describe('image share store', { concurrency: false }, () => {
 
             assert.deepEqual(await Promise.all(queued), ['busy', 'busy', 'busy', 'busy', 'busy']);
         } finally {
+            clearInterval(keepAlive);
             resetAccessCodeDerivationLimitsForTests();
         }
     });
