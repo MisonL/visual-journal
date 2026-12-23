@@ -74,6 +74,29 @@ describe('share access failure buckets', () => {
         assert.equal(isAccessBlocked('b-newcomer', 'fresh-token', now), false, '没到门槛的新桶才是被丢的那个');
     });
 
+    it('still bounds the table when every bucket stays blocked', () => {
+        const now = Date.now();
+        for (let index = 0; index < 1000; index += 1) {
+            primeAccessFailureForTests(`b-${index}`, {
+                count: 10,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+        // 再灌 1500 个同样封禁中的桶：没有可淘汰项时也不能无限长。
+        for (let index = 0; index < 1500; index += 1) {
+            primeAccessFailureForTests(`flood-${index}`, {
+                count: 10,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+
+        recordAccessFailure('any-key', 'any-token', now);
+
+        assert.equal(accessFailureBucketCountForTests() <= 2000, true, '全封禁时也要有硬上限');
+    });
+
     it('caps the per-token failure buckets as well', () => {
         const now = Date.now();
         primeTokenAccessFailureForTests('locked-token', {

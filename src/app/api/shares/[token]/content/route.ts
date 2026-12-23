@@ -109,9 +109,12 @@ async function serveShareContent(
         return jsonError('share_busy', '服务繁忙，请稍后重试。', 429);
     }
     if (!allowed) {
-        // 排队可能占用数秒甚至更久：封禁窗口要按「判定完成」的时刻算，
-        // 用到达时刻会让拥塞最重的时候限流提前失效。
-        recordAccessFailure(failureKey, token, Date.now());
+        // 只有真的试过访问码才计数。空 body、漏填访问码的普通请求也算失败的话，
+        // 任何拿到 token 的人用空 POST 就能把全部合法访客锁在门外 15 分钟。
+        // 排队可能占用数秒甚至更久：封禁窗口要按「判定完成」的时刻算。
+        if (carriesAccessCode) {
+            recordAccessFailure(failureKey, token, Date.now());
+        }
         return jsonError('share_access_denied', '访问码无效。', 401);
     }
     clearAccessFailure(failureKey);

@@ -49,8 +49,21 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
         // 表满时只淘汰「没在封禁中」的桶（按插入顺序取最老的）：删还在封禁的那条
         // 等于让洪水自己把锁解开。整张表都在封禁时宁可临时超一点上限，等封禁到期
         // 由 prune 回收——每条封禁都要先攒满 10 次失败才会出现，增长是有界的。
-        const victim = [...bucket.entries()].find(([, state]) => !state.blockedUntil || state.blockedUntil <= now)?.[0];
-        if (victim === undefined) return;
+        let victim: string | undefined;
+        for (const [key, state] of bucket) {
+            if (!state.blockedUntil || state.blockedUntil <= now) {
+                victim = key;
+                break;
+            }
+        }
+        if (victim === undefined) {
+            // 整张表都在封禁中：没有「安全的」可淘汰项了。为了硬上限不破，
+            // 只在超过两倍时按插入顺序放掉最老的封禁——攻击者要维持这样的
+            // 规模得先烧掉 thousands × 10 次失败，而 token 全局桶仍兜底。
+            if (bucket.size <= limit * 2) return;
+            victim = bucket.keys().next().value;
+            if (victim === undefined) return;
+        }
         bucket.delete(victim);
     }
 }

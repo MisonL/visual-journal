@@ -326,7 +326,9 @@ describe('image share store', { concurrency: false }, () => {
             createImageShare,
             verifyImageShareAccess,
             scryptConcurrencyStatsForTests,
-            resetScryptConcurrencyStatsForTests
+            resetScryptConcurrencyStatsForTests,
+            resetAccessCodeDerivationLimitsForTests,
+            setAccessCodeDerivationLimitsForTests
         } = await import('./share-store');
         const created = await createImageShare({
             imageBuffer: Buffer.from('throttle-image'),
@@ -336,12 +338,17 @@ describe('image share store', { concurrency: false }, () => {
             expiresInMinutes: null
         });
         resetScryptConcurrencyStatsForTests();
-
-        await Promise.all(
-            Array.from({ length: 6 }, async () =>
-                verifyImageShareAccess({ ...created, accessCodeHash: 'scrypt:' + '0'.repeat(64) }, 'wrong-code')
-            )
-        );
+        try {
+            // 排队预算给足：这条只验证并发上限，不能因为机器慢、单次派生耗时就变成「忙」。
+            setAccessCodeDerivationLimitsForTests({ concurrency: 2, queue: 32, waitMs: 30_000 });
+            await Promise.all(
+                Array.from({ length: 6 }, async () =>
+                    verifyImageShareAccess({ ...created, accessCodeHash: 'scrypt:' + '0'.repeat(64) }, 'wrong-code')
+                )
+            );
+        } finally {
+            resetAccessCodeDerivationLimitsForTests();
+        }
 
         assert.equal(scryptConcurrencyStatsForTests().peak <= 2, true, '并发派生必须有上限');
         assert.equal(scryptConcurrencyStatsForTests().active, 0, '派生完成后槽位要还回去');
@@ -447,15 +454,14 @@ describe('image share store', { concurrency: false }, () => {
             accessCode: '123456',
             expiresInMinutes: null
         });
-        const { setTimeout: delay } = await import('node:timers/promises');
         let holderSettled = false;
         try {
-            // 一个槽、零排队：占着槽的请求还没结束，后来的必须当场拿到「忙」。
+            // 一个槽、零排队：槽是被同步占住的，所以第二个请求当场就该拿到「忙」，
+            // 不依赖任何真实等待。
             setAccessCodeDerivationLimitsForTests({ concurrency: 1, queue: 0 });
             const holder = verifyImageShareAccess(created, '123456').finally(() => {
                 holderSettled = true;
             });
-            await delay(5);
             await assert.rejects(
                 () => verifyImageShareAccess(created, '123456'),
                 (error) => isAccessCodeDerivationBusy(error),
@@ -477,7 +483,6 @@ describe('image share store', { concurrency: false }, () => {
             setAccessCodeDerivationLimitsForTests,
             verifyImageShareAccess
         } = await import('./share-store');
-        const { setTimeout: delay } = await import('node:timers/promises');
         const created = await createImageShare({
             imageBuffer: Buffer.from('deadline-share'),
             sourceFilename: 'deadline.png',
@@ -486,16 +491,19 @@ describe('image share store', { concurrency: false }, () => {
             expiresInMinutes: null
         });
         try {
-            // 只留一个槽、排队上限 10 个但 20ms 就到期：第二个请求必须自己退出队列。
-            setAccessCodeDerivationLimitsForTests({ concurrency: 1, queue: 10, waitMs: 20 });
-            const first = verifyImageShareAccess(created, '123456');
-            await delay(5);
-            const rejected = await verifyImageShareAccess(created, '123456').then(
-                () => false,
-                (error) => isAccessCodeDerivationBusy(error)
+            // 一个槽 + 前面已经排了 4 个：轮到自己的最快也要 4 次派生之后，
+            // 所以 5ms 的排队上限必然先到期，不依赖单次派生到底有多快。
+            setAccessCodeDerivationLimitsForTests({ concurrency: 1, queue: 10, waitMs: 5 });
+            const holder = verifyImageShareAccess(created, '123456');
+            const queued = [1, 2, 3, 4, 5].map(() =>
+                verifyImageShareAccess(created, '123456').then(
+                    () => 'resolved',
+                    (error) => (isAccessCodeDerivationBusy(error) ? 'busy' : 'other')
+                )
             );
-            assert.equal(rejected, true, '排队超时必须按忙返回');
-            assert.equal(await first, true);
+
+            assert.deepEqual(await Promise.all(queued), ['busy', 'busy', 'busy', 'busy', 'busy']);
+            assert.equal(await holder, true);
         } finally {
             resetAccessCodeDerivationLimitsForTests();
         }

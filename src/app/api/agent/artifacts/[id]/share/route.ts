@@ -11,7 +11,7 @@ import {
 } from '@/lib/api-error-response';
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
-import { createImageShare } from '@/lib/share-store';
+import { createImageShare, isAccessCodeDerivationBusy } from '@/lib/share-store';
 import { NextRequest, NextResponse } from 'next/server';
 
 const DEFAULT_EXPIRES_MINUTES = 7 * 24 * 60;
@@ -221,13 +221,25 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             }
             throw error;
         }
-        const share = await createImageShare({
-            imageBuffer,
-            sourceFilename: artifact.filename,
-            mimeType: artifact.mimeType,
-            accessCode: parseAccessCode(body.access_code),
-            expiresInMinutes: parseExpiresInMinutes(body.expires_in_minutes)
-        });
+        let share;
+        try {
+            share = await createImageShare({
+                imageBuffer,
+                sourceFilename: artifact.filename,
+                mimeType: artifact.mimeType,
+                accessCode: parseAccessCode(body.access_code),
+                expiresInMinutes: parseExpiresInMinutes(body.expires_in_minutes)
+            });
+        } catch (error) {
+            if (!isAccessCodeDerivationBusy(error)) throw error;
+            // 访问码派生排队已满：告诉调用方稍后重试，而不是报服务端故障。
+            throw new AgentApiError({
+                code: 'rate_limited',
+                message: '服务繁忙，请稍后重试。',
+                status: 429,
+                retryable: true
+            });
+        }
         return NextResponse.json(
             {
                 artifact_id: artifact.id,

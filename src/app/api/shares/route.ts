@@ -4,7 +4,7 @@ import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { verifyAccessToken } from '@/lib/server-runtime';
 import { shareCreationQuotaExceeded, tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
-import { createImageShare } from '@/lib/share-store';
+import { createImageShare, isAccessCodeDerivationBusy } from '@/lib/share-store';
 import { NextRequest, NextResponse } from 'next/server';
 
 const MAX_SHARE_IMAGE_BYTES = 30 * 1024 * 1024;
@@ -163,13 +163,20 @@ export async function POST(request: NextRequest) {
         return jsonError('invalid_image_content', '分享图片内容不是有效的 PNG、JPEG 或 WebP 文件。', 400);
     }
 
-    const record = await createImageShare({
-        imageBuffer,
-        sourceFilename,
-        mimeType: detectedMimeType,
-        accessCode,
-        expiresInMinutes
-    });
+    let record;
+    try {
+        record = await createImageShare({
+            imageBuffer,
+            sourceFilename,
+            mimeType: detectedMimeType,
+            accessCode,
+            expiresInMinutes
+        });
+    } catch (error) {
+        if (!isAccessCodeDerivationBusy(error)) throw error;
+        // 慢哈希排队已满：这是「现在太忙，稍后再试」，不是服务端故障。
+        return jsonError('share_busy', '服务繁忙，请稍后重试。', 429, 5);
+    }
     return NextResponse.json(
         {
             token: record.token,

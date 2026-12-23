@@ -541,6 +541,64 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(((await response.json()) as { code?: string }).code, 'share_not_found');
     });
 
+    it('does not lock a protected share out for visitors when nobody submits a code', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('empty-post-share'),
+            sourceFilename: 'empty.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        const headers = { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.55' };
+
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+            const probe = await getShareContent(
+                new Request(`http://localhost/api/shares/${record.token}/content`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({})
+                }),
+                params(record.token)
+            );
+            assert.equal(probe.status, 401);
+        }
+
+        // 空 body 不是「试错访问码」：不能因为有人对着 token 空 POST 就把拿得码的访客锁在门外。
+        const withCode = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ accessCode: '123456' })
+            }),
+            params(record.token)
+        );
+        assert.equal(withCode.status, 200);
+    });
+
+    it('answers 429 when share creation cannot get a derivation slot', async () => {
+        await withTempCwd();
+        const { setAccessCodeDerivationLimitsForTests } = await import('@/lib/share-store');
+        setAccessCodeDerivationLimitsForTests({ concurrency: 0, queue: 0 });
+
+        const response = await POST(
+            new NextRequest('http://localhost/api/shares', {
+                method: 'POST',
+                headers: { origin: 'http://localhost' },
+                body: (() => {
+                    const form = new FormData();
+                    form.set('image', new File([VALID_PNG_BYTES], 'busy.png', { type: 'image/png' }));
+                    form.set('accessCode', '12345678');
+                    form.set('expiresInMinutes', '60');
+                    return form;
+                })()
+            })
+        );
+
+        assert.equal(response.status, 429);
+        assert.equal(((await response.json()) as { code?: string }).code, 'share_busy');
+    });
+
     it('answers 429 without counting a failure when access-code derivation is backed up', async () => {
         await withTempCwd();
         const record = await createImageShare({

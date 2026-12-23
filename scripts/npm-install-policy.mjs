@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 export const STRICT_ALLOW_SCRIPTS_CONFIG_KEY = 'strict-allow-scripts';
 export const NPM_INSTALL_POLICY_CHECK_COMMAND = 'npm run npm-install-policy:check';
-const NPM_HELP_TIMEOUT_MS = 10_000;
+// `npm ci --help` 本身要启动一次 npm：本机空闲实测 5.3s，和测试套件并行时能超过 10s。
+// 这项检查只需要跑完，不需要快，预算给足才不会被机器负载偶发打成 ETIMEDOUT。
+const NPM_HELP_TIMEOUT_MS = 30_000;
 
 function npmCommand(platform = process.platform) {
     return platform === 'win32' ? 'npm.cmd' : 'npm';

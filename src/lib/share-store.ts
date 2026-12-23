@@ -92,7 +92,8 @@ const ACCESS_CODE_MAX_QUEUED_DERIVATIONS = 32;
 let maxConcurrentDerivations = ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS;
 let maxQueuedDerivations = ACCESS_CODE_MAX_QUEUED_DERIVATIONS;
 // 单个请求最多排队等待派生的时长，超时按忙处理，避免客户端已断开还占着队列。
-let maxQueuedDerivationWaitMs = 2_000;
+const ACCESS_CODE_QUEUED_WAIT_MS = 2_000;
+let maxQueuedDerivationWaitMs = ACCESS_CODE_QUEUED_WAIT_MS;
 let activeDerivations = 0;
 let peakDerivations = 0;
 type DerivationWaiter = { resolve: () => void; timer: ReturnType<typeof setTimeout> };
@@ -146,7 +147,7 @@ export function setAccessCodeDerivationLimitsForTests(limits: {
 export function resetAccessCodeDerivationLimitsForTests(): void {
     maxConcurrentDerivations = ACCESS_CODE_MAX_CONCURRENT_DERIVATIONS;
     maxQueuedDerivations = ACCESS_CODE_MAX_QUEUED_DERIVATIONS;
-    maxQueuedDerivationWaitMs = 2_000;
+    maxQueuedDerivationWaitMs = ACCESS_CODE_QUEUED_WAIT_MS;
 }
 
 function releaseDerivationSlot(): void {
