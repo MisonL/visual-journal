@@ -45,10 +45,10 @@ function pruneExpiredAccessFailures(now: number, force = false) {
 }
 
 function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
-    // 两倍硬上限内不做淘汰扫描：过期条目的清理交给 60 秒节流的全表 prune，
+    // 只在超过两倍硬上限时淘汰：两倍以内的过期条目交给 60 秒节流的全表 prune，
     // 否则桶条数一过 1000，每次失败尝试都要扫上千项（与「别每请求扫两千项」的设计相反）。
-    if (bucket.size <= limit * 2) return;
-    while (bucket.size > limit) {
+    // 淘汰也只削到两倍上限，不再继续往 1× 削——每削一条都会再全表扫一遍。
+    while (bucket.size > limit * 2) {
         // 表满时先放过还在窗口内的条目（新来源在攒计数），只清理已经无用的；
         // 超过两倍上限再按插入顺序淘汰，只动没在封禁中的桶，整表都封禁时丢最老
         // 的一条，保证表仍然有界。刚记下失败的 keepKey 永远不能动。
@@ -59,7 +59,7 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
                 break;
             }
         }
-        if (victim === undefined && bucket.size > limit * 2) {
+        if (victim === undefined) {
             for (const [key, state] of bucket) {
                 if (key === keepKey) continue;
                 if (!state.blockedUntil || state.blockedUntil <= now) {

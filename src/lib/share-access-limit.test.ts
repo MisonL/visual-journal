@@ -1,5 +1,6 @@
 import {
     accessFailureBucketCountForTests,
+    clearAccessFailure,
     accessFailureKey,
     isAccessBlocked,
     primeAccessFailureForTests,
@@ -156,6 +157,65 @@ describe('share access failure buckets', () => {
         assert.equal(accessFailureBucketCountForTests() <= 2000, true, '仍要有硬上限');
         assert.equal(isAccessBlocked('new-a', 'token-a', now), true, 'A 攒满门槛后要封禁');
         assert.equal(isAccessBlocked('new-b', 'token-b', now), true, 'B 攒满门槛后要封禁');
+    });
+
+    it('blocks exactly at the source threshold and keeps the 9th attempt unblocked', () => {
+        const now = Date.now();
+        for (let attempt = 1; attempt <= 9; attempt += 1) {
+            recordAccessFailure('edge-key', 'edge-token', now);
+        }
+        assert.equal(isAccessBlocked('edge-key', 'edge-token', now), false, '第 9 次还不到门槛');
+
+        recordAccessFailure('edge-key', 'edge-token', now);
+        assert.equal(isAccessBlocked('edge-key', 'edge-token', now), true, '第 10 次必须封禁');
+    });
+
+    it('blocks a token exactly at its global threshold', () => {
+        const now = Date.now();
+        for (let attempt = 1; attempt <= 99; attempt += 1) {
+            recordAccessFailure(`edge-source-${attempt}`, 'edge-global-token', now);
+        }
+        assert.equal(isAccessBlocked('edge-source-0', 'edge-global-token', now), false, '第 99 次还不到 token 门槛');
+
+        recordAccessFailure('edge-source-99', 'edge-global-token', now);
+        assert.equal(isAccessBlocked('edge-source-0', 'edge-global-token', now), true, '第 100 次必须封禁 token');
+    });
+
+    it('clears only the source bucket on a successful visit', () => {
+        const now = Date.now();
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+            recordAccessFailure('clear-key', 'clear-token', now);
+        }
+
+        clearAccessFailure('clear-key');
+
+        assert.equal(accessFailureBucketCountForTests(), 0, '成功访问要清掉来源桶');
+        assert.equal(tokenAccessFailureBucketCountForTests(), 1, '不能顺手清掉 token 全局桶');
+    });
+
+    it('lets a block expire once its window has passed', () => {
+        const now = Date.now();
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+            recordAccessFailure('expire-key', 'expire-token', now);
+        }
+        assert.equal(isAccessBlocked('expire-key', 'expire-token', now), true);
+
+        const later = now + 15 * 60_000 + 1;
+        assert.equal(isAccessBlocked('expire-key', 'expire-token', later), false, '封禁窗口过后必须解封');
+        assert.equal(accessFailureBucketCountForTests(), 0, '过期桶要顺手删掉');
+        assert.equal(tokenAccessFailureBucketCountForTests(), 0, 'token 桶也要顺手删掉');
+    });
+
+    it('keeps a stale bucket until the 60s prune interval actually elapses', () => {
+        const now = Date.now();
+        isAccessBlocked('warm-key', 'warm-token', now);
+        primeAccessFailureForTests('stale-key', { count: 1, firstFailedAt: now - 2 * 60 * 60_000 });
+
+        isAccessBlocked('other-key', 'other-token', now + 59_000);
+        assert.equal(accessFailureBucketCountForTests(), 1, '不到 60 秒不能清');
+
+        isAccessBlocked('later-key', 'later-token', now + 61_000);
+        assert.equal(accessFailureBucketCountForTests(), 0, '过了 60 秒必须清');
     });
 
     it('caps the per-token failure buckets and keeps counting a brand-new token', () => {
