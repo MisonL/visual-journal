@@ -596,6 +596,40 @@ describe('share metadata and content routes', { concurrency: false }, () => {
         assert.equal(withCode.status, 200);
     });
 
+    it('does not count a whitespace-only access code as an attempt', async () => {
+        await withTempCwd();
+        const record = await createImageShare({
+            imageBuffer: Buffer.from('blank-code-share'),
+            sourceFilename: 'blank.png',
+            mimeType: 'image/png',
+            accessCode: '123456',
+            expiresInMinutes: null
+        });
+        const headers = { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.56' };
+
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+            const probe = await getShareContent(
+                new Request(`http://localhost/api/shares/${record.token}/content`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ accessCode: '   \t ' })
+                }),
+                params(record.token)
+            );
+            assert.equal(probe.status, 401);
+        }
+
+        const withCode = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ accessCode: '123456' })
+            }),
+            params(record.token)
+        );
+        assert.equal(withCode.status, 200);
+    });
+
     it('answers 429 when share creation cannot get a derivation slot', async () => {
         await withTempCwd();
         const { setAccessCodeDerivationLimitsForTests } = await import('@/lib/share-store');

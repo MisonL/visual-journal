@@ -79,8 +79,9 @@ async function serveShareContent(
         }
         return jsonError('request_too_large', '请求正文过大。', 413);
     }
-    const accessCode = accessCodeResult.accessCode;
-    const carriesAccessCode = accessCode !== undefined && accessCode !== '';
+    // 和 verifyImageShareAccess 同一口径：纯空白访问码等于没填，不能算作一次试码。
+    const accessCode = accessCodeResult.accessCode?.trim() || undefined;
+    const carriesAccessCode = accessCode !== undefined;
 
     // 带访问码的请求就是爆破入口，被封的来源不必再打状态库：判定放在读库之前，
     // 否则 429 洪水本身变成放大器。不带码的请求保留原有语义（分享不存在/已过期
