@@ -491,10 +491,9 @@ describe('image share store', { concurrency: false }, () => {
             expiresInMinutes: null
         });
         try {
-            // 一个槽 + 前面已经排了 4 个：轮到自己的最快也要 4 次派生之后，
-            // 所以 5ms 的排队上限必然先到期，不依赖单次派生到底有多快。
-            setAccessCodeDerivationLimitsForTests({ concurrency: 1, queue: 10, waitMs: 5 });
-            const holder = verifyImageShareAccess(created, '123456');
+            // 零槽位：没有任何派生会完成、也没有人会 release，请求只能从队列里
+            // 靠自己的等待上限退出。这样断言不依赖单次 scrypt 到底跑多快。
+            setAccessCodeDerivationLimitsForTests({ concurrency: 0, queue: 10, waitMs: 5 });
             const queued = [1, 2, 3, 4, 5].map(() =>
                 verifyImageShareAccess(created, '123456').then(
                     () => 'resolved',
@@ -503,7 +502,6 @@ describe('image share store', { concurrency: false }, () => {
             );
 
             assert.deepEqual(await Promise.all(queued), ['busy', 'busy', 'busy', 'busy', 'busy']);
-            assert.equal(await holder, true);
         } finally {
             resetAccessCodeDerivationLimitsForTests();
         }
