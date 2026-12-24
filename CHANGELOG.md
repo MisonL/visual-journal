@@ -54,6 +54,7 @@
 - 内存态后端的 feedback 表没有独立上界（`agent-state-memory.ts` 的 `feedbackByTarget` 只随所属请求/产物级联清理，直接写入的孤儿键不出表）；无期限分享在内存后端也永不回收（`expiresAt` 缺省即跳过清理）。默认后端是 SQLite，这两条只在显式 `AGENT_STATE_BACKEND=memory` 时成立，收口要先定「反馈的保留策略」，不属本轮主题。
 - `/api/logs`、`/api/auth-verify`、`/api/image-delete` 共用的 `passwordHash` Bearer 凭据是「口令的无盐单轮 SHA-256 摘要」：一旦泄露即可长期重放（无签发时间、无过期，唯一撤销手段是改 `APP_PASSWORD`），口令熵低时摘要泄露≈口令泄露。同文件的 cookie token 已改为带 HMAC 与过期，这条旧路径要一起换代需要单独的迁移设计。
 - 分享访问码的历史记录（不带 `scrypt:` 前缀、`sha256(salt:code)` 单轮快哈希）只在校验分支保留、新记录不再产出，但校验它不经过派生闸门：库里若仍有旧格式记录，在线猜测成本低到限流是唯一防线（现按 token+来源计数）。补 rehash-on-verify 升级要写库、且要与并发清理协调，本轮未动。
+- 撞库锁定的 `Retry-After` 在两个桶都挡着时取较长的那个（此前全局桶命中就直接用全局的剩余时间，客户端按较短的提示回来照样 429）。
 - 仍记为已知限制：`scripts/smoke-hf-space-memory.mjs:86`（顶层 `cleanup()` + `docker build`）与 `scripts/test-postgres-live.mjs:77`（顶层起库跑测试）没有入口守卫，两者都无人 import、只被 npm script 当命令跑，测试也是以子进程跑它们；收口要把整段脚本体包进 `main()`，与本轮主题不同。`scripts/check-node-syntax.mjs` 本轮已加守卫（它顶层扫全仓并可能 `process.exit(1)`，被 import 等于掐死宿主测试进程；实测 `npm run lint:scripts` 仍正常执行、import 后静默）。
 - 交换账本按 `名字|inode` 记名：只凭名字不算数——任何人都能在产物目录旁写一本形状合法的账本，让清扫按名字把用户自己的目录 rm -rf。号对不上时不再「永久跳过」，而是退回一天年龄闸并把那行账划掉（否则同名重建的残骸与整本账互相钉死）；记过的对象如果被换成文件，不删别人的文件，只划账放行。中转账本与旧版共用账本同样按号判定：号已失效的行不再把账本钉在盘上。
 - 装出去的树里**每一层目录**都保住属主读写位（根目录按 `(源 mode) | 0o700`，子目录在拷完后逐层补位）：只读化过的源（tar/rsync 还原、`chmod -R a-w` 的资产目录）会让装出去的树不可 unlink，下一次交换删不掉旧的那棵，残骸连账本一起永久留下，连 `npm run build` 的递归删也挡不住（unlink 子项需要父目录写位）。

@@ -156,7 +156,17 @@ export function enforceAuthAttemptLimitForHeaders(
     const window = getAuthAttemptWindow(env);
     if (!window) return null;
     const globalDecision = getGlobalAttemptWindow(env)?.wouldExceed(globalBucketKeyFor(scope));
-    const decision = globalDecision?.blocked ? globalDecision : window.wouldExceed(clientKeyOf(headers, env, scope));
+    const sourceDecision = window.wouldExceed(clientKeyOf(headers, env, scope));
+    // 两个桶都挡着时取更长的那个：按较短的提示重试回来还是 429，等于给了个假的退避时间。
+    const decision =
+        globalDecision?.blocked && sourceDecision.blocked
+            ? {
+                  blocked: true as const,
+                  retryAfterSeconds: Math.max(globalDecision.retryAfterSeconds, sourceDecision.retryAfterSeconds)
+              }
+            : globalDecision?.blocked
+              ? { blocked: true as const, retryAfterSeconds: globalDecision.retryAfterSeconds }
+              : sourceDecision;
     if (!decision.blocked) return null;
     // 日志只在这一处记（页面包装器不再重复记）：Agent 侧的 429 也要留痕。
     // 桶满后每个被拒请求都会走到这里，按 scope 降噪到每分钟一条，
