@@ -21,7 +21,7 @@ async function exists(filepath) {
 /** 同步完成哨兵的后缀，放在目标目录旁边（不进目标目录，免得被当成资源供出去）。 */
 const SYNC_STAMP_SUFFIX = '.synced';
 // 指纹要覆盖每个文件的路径 / 大小 / mtime，文件太多时扫描本身就成了启动开销；
-// 超过上限就放弃快路径、每次整棵重拷（正确性优先，快路径只是省时间）。
+// 达到上限（或某个子目录读不了）就放弃快路径、每次整棵重拷（正确性优先，快路径只是省时间）。
 const SYNC_SCAN_LIMIT = 5000;
 
 /**
@@ -79,7 +79,8 @@ function isPidAlive(pid) {
 }
 
 async function isRealDirectory(target) {
-    // 用 lstat：符号链接目录不算数，否则整体替换会把用户的链接目标写穿或悄悄毁掉链接。
+    // 用 lstat：指向目录的符号链接不算「目标已经在位」，否则快路径会跳过、把链接留着，
+    // 而慢路径会把链接换成真目录，两条路的结论就不一致了。
     const info = await lstat(target).catch(() => null);
     return Boolean(info?.isDirectory());
 }
@@ -108,11 +109,13 @@ export async function copyIfPresent(source, destination) {
     // 「源跟上一次拷完时完全一样」时跳过。
     const stamp = `${destination}${SYNC_STAMP_SUFFIX}`;
     const fingerprint = await sourceFingerprint(source);
+    // 残骸清扫必须在快路径之前：源没变时每次启动都走快路径，放在后面就永远扫不到，
+    // 一份几十 MB 的 .old-* / .copying-* 会一直躺在产物树里。
+    await sweepLeftovers(destination);
     if (fingerprint && (await readStamp(stamp)) === fingerprint && (await isRealDirectory(destination))) return;
     // 先撤销「已同步」凭证再动手：拷贝失败或被信号打断时，下一次必须重拷，
     // 不能靠上一轮留下的哨兵走快路径，把那半份结果一直供下去。
     await rm(stamp, { force: true });
-    await sweepLeftovers(destination);
     // 每个进程一份临时目录：并发启动（e2e 用 freePort 起第二个实例、或两个终端同时
     // npm run start）共用同一路径时，一方会删掉另一方正在写的半成品，甚至把对方已经
     // 装好的目标树整棵 rm 掉，服务起来的 server.js 从此没有 public 与 static。
@@ -130,13 +133,22 @@ export async function copyIfPresent(source, destination) {
     // 整体替换：先挪开旧树再改名进来，而不是先删再拷。中途崩溃最多留下一个 .old-*
     // （下次启动扫掉），不会出现「目标整棵没了」那种要重跑一次才能恢复的窗口。
     await rm(retired, { recursive: true, force: true });
-    if (await isRealDirectory(destination)) {
-        await rename(destination, retired);
-    } else if (await lstat(destination).catch(() => null)) {
-        // 目标是个符号链接或别的怪东西：摘掉链接本身，不写穿到它指向的位置。
-        await rm(destination, { recursive: true, force: true });
+    try {
+        if (await isRealDirectory(destination)) {
+            await rename(destination, retired);
+        } else if (await lstat(destination).catch(() => null)) {
+            // 目标是个符号链接或别的怪东西：摘掉链接本身，不写穿到它指向的位置。
+            await rm(destination, { recursive: true, force: true });
+        }
+        await rename(staging, destination);
+    } catch (error) {
+        await rm(staging, { recursive: true, force: true }).catch(() => {});
+        await rm(retired, { recursive: true, force: true }).catch(() => {});
+        // 并发启动时另一个进程可能刚好把目标挪走（ENOENT）或已经换上了自己的镜像
+        // （EEXIST / ENOTEMPTY）：那份树是完整的，这里不写哨兵、下次启动重拷即可。
+        if (error?.code === 'ENOENT' || error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') return;
+        throw error;
     }
-    await rename(staging, destination);
     await rm(retired, { recursive: true, force: true }).catch(() => {});
     // 超大目录（指纹拿不到）不写哨兵：宁可每次重拷，也不留下「已经同步」的假凭证。
     if (fingerprint) await writeFile(stamp, fingerprint);
@@ -276,6 +288,7 @@ export function createSignalForwarder(target = process, options = {}) {
     }
     return {
         track(spawned) {
+            if (child) throw new Error('createSignalForwarder 只能接管一个子进程');
             child = spawned;
             spawned.once?.('exit', stopGrace);
             return spawned;

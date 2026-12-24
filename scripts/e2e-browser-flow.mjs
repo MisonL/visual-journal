@@ -128,8 +128,15 @@ async function main() {
     const before = await listImageFiles();
     let server;
     let stopOnSignal;
-    const stopServer = async () => {
-        if (!server || (server.exitCode !== null && server.signalCode !== null)) return;
+    let stopping = null;
+    const stopServer = () => {
+        if (stopping) return stopping;
+        stopping = stopServerOnce();
+        return stopping;
+    };
+    const stopServerOnce = async () => {
+        // exitCode 与 signalCode 只会有一个非 null：任一个非 null 就说明已经退了。
+        if (!server || server.exitCode !== null || server.signalCode !== null) return;
         // 逐个杀包装进程会把真 next-server 过继给 PID 1（继续占着 appPort），
         // 所以按进程组发信号；等不到退出就升级 SIGKILL，同样按组。
         const signalGroup = (signal) => {

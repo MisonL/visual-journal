@@ -346,18 +346,16 @@ describe('standalone 信号编排', () => {
 
     it('宽限期到点子进程还没退就强杀', () => {
         const target = fakeTarget();
-        let pending = null;
+        let fire = null;
+        let scheduledMs = 0;
         const forwarder = createSignalForwarder(target, {
-            graceMs: 1234,
-            schedule: () => {
-                pending = () => {
-                    pending = null;
-                    return true;
-                };
+            schedule: (fn, ms) => {
+                fire = fn;
+                scheduledMs = ms;
                 return 'timer';
             },
             cancel: () => {
-                pending = null;
+                fire = null;
             }
         });
         const child = fakeChild();
@@ -365,18 +363,32 @@ describe('standalone 信号编排', () => {
 
         target.emit('SIGTERM');
         assert.deepEqual(child.kills, ['SIGTERM'], '第一次先好声好气');
-        assert.notEqual(pending, null, '要挂一个兜底定时器，否则子进程装死就一直等');
+        assert.equal(scheduledMs, 10_000, 'CHANGELOG 承诺的 10 秒宽限期');
+        assert.notEqual(fire, null, '要挂一个兜底定时器，否则子进程装死就一直等');
 
-        // 把定时器当成已触发：真实现里到点会检查子进程是否还活着。
-        child.signalCode = 'SIGTERM';
-        pending();
-        assert.deepEqual(child.kills, ['SIGTERM'], '子进程已退就不该补刀');
+        // 跑实现自己交出来的回调：把定时器体删掉这里就会变红。
+        fire();
+        assert.deepEqual(child.kills, ['SIGTERM', 'SIGKILL'], '宽限期到点要强杀');
+    });
 
-        child.signalCode = null;
-        pending = () => child.kill('SIGKILL');
+    it('子进程已退出时宽限回调不再补刀', () => {
+        const target = fakeTarget();
+        let fire = null;
+        const forwarder = createSignalForwarder(target, {
+            schedule: (fn) => {
+                fire = fn;
+                return 'timer';
+            },
+            cancel: () => {}
+        });
+        const child = fakeChild();
+        forwarder.track(child);
+
         target.emit('SIGTERM');
-        target.emit('SIGINT');
-        assert.deepEqual(child.kills.slice(-2), ['SIGKILL', 'SIGKILL'], '第二次终止信号不必再等宽限期');
+        child.exitCode = 0;
+        fire();
+
+        assert.deepEqual(child.kills, ['SIGTERM'], '都退了就别再补一刀');
     });
 
     it('子进程退出时取消兜底定时器', () => {
@@ -397,7 +409,7 @@ describe('standalone 信号编排', () => {
 
     it('第一次把原信号转给子进程，再收到终止信号就升级强杀', () => {
         const target = fakeTarget();
-        const forwarder = createSignalForwarder(target);
+        const forwarder = createSignalForwarder(target, { schedule: () => 'timer', cancel: () => {} });
         const child = fakeChild();
         forwarder.track(child);
 
@@ -541,7 +553,7 @@ describe('standalone 资源同步', () => {
                 .then(() => true)
                 .catch(() => false);
             assert.equal(stampLeft, false, '没拷完就不能留着「已同步」的凭证');
-            const stagingLeft = await stat(`${destination}.copying`)
+            const stagingLeft = await stat(`${destination}.copying-${process.pid}`)
                 .then(() => true)
                 .catch(() => false);
             assert.equal(stagingLeft, false, '临时目录要在下一次拷贝前收掉');
@@ -568,11 +580,15 @@ describe('standalone 资源同步', () => {
             const destination = path.join(root, 'standalone', 'public');
             await mkdir(source, { recursive: true });
             await writeFile(path.join(source, 'a.txt'), 'v1');
+            // 先成功拷一轮，让哨兵就位：这样后面的调用走的是快路径，
+            // 才能钉住「清扫必须排在快路径之前」——源没变时也要把残骸扫掉。
+            await copyIfPresent(source, destination);
             const standaloneDir = path.join(root, 'standalone');
-            // 一个「别的活进程」正在用的临时目录（pid 1 一定活着），一个早就没主的残骸。
+            // 一个「别的活进程」正在用的临时目录（pid 1 一定活着），一个确定已经死掉的 pid。
+            const deadPid = await deadProcessPid();
             await mkdir(path.join(standaloneDir, 'public.copying-1'), { recursive: true });
-            await mkdir(path.join(standaloneDir, 'public.copying-999999'), { recursive: true });
-            await writeFile(path.join(standaloneDir, 'public.copying-999999', 'junk.txt'), 'junk');
+            await mkdir(path.join(standaloneDir, `public.copying-${deadPid}`), { recursive: true });
+            await writeFile(path.join(standaloneDir, `public.copying-${deadPid}`, 'junk.txt'), 'junk');
 
             await copyIfPresent(source, destination);
 
@@ -585,13 +601,74 @@ describe('standalone 资源同步', () => {
                 '别人正在拷的目录不许动'
             );
             assert.equal(
-                await stat(path.join(standaloneDir, 'public.copying-999999')).then(
+                await stat(path.join(standaloneDir, `public.copying-${deadPid}`)).then(
                     () => true,
                     () => false
                 ),
                 false,
                 '死进程留下的残骸要收掉，否则每次崩溃都在产物树里堆一份全量副本'
             );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('临时目录按进程隔离，不跟别的进程共用一份', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-own-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const ownStaging = path.join(root, 'standalone', `public.copying-${process.pid}`);
+            const sharedName = path.join(root, 'standalone', 'public.copying');
+            await mkdir(ownStaging, { recursive: true });
+            await writeFile(path.join(ownStaging, 'marker.txt'), 'from-previous-crash');
+            await mkdir(sharedName, { recursive: true });
+            await writeFile(path.join(sharedName, 'someone-elses.txt'), 'in-flight');
+
+            await copyIfPresent(source, destination);
+
+            // 自己这个 pid 的旧残骸要先收掉。
+            assert.equal(
+                await stat(path.join(ownStaging, 'marker.txt')).then(
+                    () => true,
+                    () => false
+                ),
+                false
+            );
+            // 不带 pid 后缀的共享名不许被当成临时目录用：谁动了它，谁就退回两个进程共用一份了。
+            assert.equal(
+                await stat(path.join(sharedName, 'someone-elses.txt')).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '临时目录必须带 pid 后缀，不能回到共享的 .copying'
+            );
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('哨兵命中但目标被换成符号链接时仍要重拷成真目录', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-relink-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            const elsewhere = path.join(root, 'standalone', 'elsewhere');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await copyIfPresent(source, destination);
+            await rename(destination, elsewhere);
+            await symlink(elsewhere, destination);
+
+            await copyIfPresent(source, destination);
+
+            // 用 stat 判「目标在不在」的实现会走快路径、把符号链接留着；lstat 才会重拷。
+            assert.equal((await lstat(destination)).isSymbolicLink(), false, '快路径不该把链接当成已同步');
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
         } finally {
             await rm(root, { recursive: true, force: true });
         }
@@ -652,6 +729,14 @@ async function killRecordedChild(pidMarker) {
             // 已经退出了
         }
     }
+}
+
+/** 造一个确定已经退出、不会被复用的 pid：起一个立刻退出的子进程再拿它的 pid。 */
+async function deadProcessPid() {
+    const child = spawn(process.execPath, ['-e', '']);
+    const pid = child.pid;
+    await new Promise((resolve) => child.once('exit', resolve));
+    return pid;
 }
 
 function isAlive(pid) {
