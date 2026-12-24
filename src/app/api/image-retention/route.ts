@@ -4,6 +4,7 @@ import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { isGeneratedImageFilename } from '@/lib/image-request-utils';
 import { createLogThrottle } from '@/lib/log-throttle';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { consumeWriteRateLimit } from '@/lib/request-rate-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyAccessToken, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLocks } from '@/lib/webui-image-retention-lock';
@@ -55,6 +56,17 @@ export async function POST(request: NextRequest) {
         }
         return NextResponse.json({ error: '未授权：不允许跨站来源发起的请求。' }, { status: 403 });
     }
+    // 写请求速率闸不分是否设了访问码：未配 APP_PASSWORD 时本接口对任何能连到端口的人
+    // 都是无鉴权的写入口（verifyRetentionWriter 在没有口令时直接放行），只挂失败次数
+    // 限流等于完全没有限流——成功路径一次都不计数，循环调用可以不限速地改保留策略。
+    const writeRate = consumeWriteRateLimit(request.headers, 'image-retention');
+    if (writeRate) {
+        return NextResponse.json(
+            { error: '请求过于频繁，请稍后再试。', retry_after_seconds: writeRate.retryAfterSeconds },
+            { status: 429, headers: { 'retry-after': String(writeRate.retryAfterSeconds) } }
+        );
+    }
+
     const parsedBody = await readBoundedJsonBody(request);
     if (!parsedBody.ok && parsedBody.reason === 'too_large') {
         return NextResponse.json({ error: '请求正文过大。' }, { status: 413 });

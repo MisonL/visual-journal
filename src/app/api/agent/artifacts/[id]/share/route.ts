@@ -10,6 +10,7 @@ import {
     AGENT_NO_STORE_CACHE_CONTROL
 } from '@/lib/api-error-response';
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
+import { consumeWriteRateLimit } from '@/lib/request-rate-limit';
 import { tryConsumeShareCreationQuota } from '@/lib/share-creation-quota';
 import { createImageShare, isAccessCodeDerivationBusy } from '@/lib/share-store';
 import { NextRequest, NextResponse } from 'next/server';
@@ -183,6 +184,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const requestId = createRequestId();
     try {
         assertAgentAuthorized(request);
+        // 这个入口每次调用都会新建一条分享记录并做一次 16MB 的 scrypt 派生：token 泄露或
+        // 调用方脚本失控时，分享记录与磁盘文件会无上限增长，还会长期占死全进程只有 2 个
+        // 槽的派生闸门，连带别的分享访客拿 503。此前这里只有鉴权，没有任何速率上限。
+        const writeRate = consumeWriteRateLimit(request.headers, 'artifact-share');
+        if (writeRate) {
+            return NextResponse.json(
+                { error: { code: 'rate_limited', message: '请求过于频繁，请稍后再试。' } },
+                { status: 429, headers: { 'retry-after': String(writeRate.retryAfterSeconds) } }
+            );
+        }
         const { id } = await params;
         const body = await readShareRequestBody(request);
         const store = await ensureAgentStateStoreReady();

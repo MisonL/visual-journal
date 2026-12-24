@@ -1,4 +1,5 @@
 import { GET, POST } from './route';
+import { resetWriteRateLimitWindowsForTests } from '@/lib/request-rate-limit';
 import { createAccessToken } from '@/lib/server-runtime';
 import { getWebuiImageRetentionStore, resetWebuiImageRetentionStoresForTests } from '@/lib/webui-image-retention-store';
 import { NextRequest } from 'next/server';
@@ -233,6 +234,45 @@ describe('GET and POST /api/image-retention', { concurrency: false }, () => {
         );
 
         assert.equal(response.status, 403);
+    });
+});
+
+describe('POST /api/image-retention 的写速率闸', () => {
+    it('未配 APP_PASSWORD 时同一来源超过额度也要按 429 拒绝', async () => {
+        // 没口令时这个写接口对任何能连到端口的人开放，此前的 enforceAuthAttemptLimit
+        // 只在配了口令时挂上，而且只记失败次数——成功一次都不计数，等于没有上限。
+        delete process.env.APP_PASSWORD;
+        process.env.VJ_RATE_LIMIT_MAX = '1';
+        process.env.VJ_RATE_LIMIT_WINDOW_MS = '60000';
+        resetWriteRateLimitWindowsForTests();
+
+        const first = await POST(jsonRequest({ filenames: ['1781567999000-aaaaaaaaaaaaaaaa-0.png'], preserve: true }));
+        assert.notEqual(first.status, 429, `第一次就被挡说明闸挂错了：${first.status}`);
+        const second = await POST(jsonRequest({ filenames: ['1781567999000-aaaaaaaaaaaaaaaa-0.png'], preserve: true }));
+        assert.equal(second.status, 429);
+        assert.ok(Number.parseInt(second.headers.get('retry-after') ?? '0', 10) >= 1);
+    });
+
+    it('跨站请求先被 403 挡下，不消耗调用方的额度', async () => {
+        process.env.VJ_RATE_LIMIT_MAX = '1';
+        process.env.VJ_RATE_LIMIT_WINDOW_MS = '60000';
+        resetWriteRateLimitWindowsForTests();
+        const cross = await POST(
+            new NextRequest('http://localhost/api/image-retention', {
+                method: 'POST',
+                // 与下面那条同源请求用同一个来源键，否则两边落在不同桶里，
+                // 「跨站请求先扣额度」这件事根本测不出来（上一版就是这么漏掉的）。
+                headers: {
+                    'Content-Type': 'application/json',
+                    host: 'localhost',
+                    origin: 'http://evil.example.com'
+                },
+                body: JSON.stringify({ filenames: ['a.png'], preserve: true })
+            })
+        );
+        assert.equal(cross.status, 403);
+        const sameOrigin = await POST(jsonRequest({ filenames: ['a.png'], preserve: true }));
+        assert.notEqual(sameOrigin.status, 429, '被同源守卫拒绝的跨站请求不该先扣掉受害者自己的额度');
     });
 });
 

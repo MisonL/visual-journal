@@ -35,6 +35,19 @@ describe('GET /api/logs', () => {
         assert.equal(response.status, 403);
     });
 
+    it('marks the log stream as private and non-storable', async () => {
+        process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
+        const request = new NextRequest('http://localhost/api/logs', {
+            headers: { authorization: `Bearer ${sha256(PAGE_PASSWORD_FIXTURE)}` }
+        });
+        const response = await GET(request);
+        assert.equal(response.status, 200);
+        // 与同文件 401/403 的口径一致：整段应用日志不该被共享代理或 CDN 缓存复用。
+        const cache = response.headers.get('cache-control') ?? '';
+        assert.match(cache, /no-store/, `日志流应当禁止缓存，实际：${cache}`);
+        assert.match(cache, /private/, `日志流应当只面向当前用户，实际：${cache}`);
+    });
+
     it('rejects access-code hashes sent in the query string', async () => {
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
         const request = new NextRequest(`http://localhost/api/logs?passwordHash=${sha256(PAGE_PASSWORD_FIXTURE)}`);

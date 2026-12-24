@@ -98,7 +98,7 @@ export async function GET(request: NextRequest) {
     return new Response(readableStream, {
         headers: {
             'Content-Type': 'text/event-stream',
-            'Cache-Control': 'no-cache, no-transform',
+            'Cache-Control': 'private, no-cache, no-store, no-transform',
             Connection: 'keep-alive'
         }
     });
