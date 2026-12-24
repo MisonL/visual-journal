@@ -9,7 +9,7 @@ import { readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
  */
 const MAX_ACCESS_FAILURES = 10;
 const ACCESS_FAILURE_WINDOW_MS = 15 * 60 * 1000;
-const MAX_TRACKED_ACCESS_FAILURE_TOKENS = 1000;
+const MAX_TRACKED_ACCESS_FAILURE_SOURCES = 1000;
 // token 全局桶：直连部署（无反代写 X-Forwarded-For）下客户端可以每请求换一个伪造 IP，
 // token|来源 桶拦不住；用 10 倍宽的全局上限兜底，同时把「锁死所有访问者」的
 // DoS 门槛从 10 次抬高到 100 次。
@@ -31,7 +31,8 @@ const accessFailures = new Map<string, AccessFailureState>();
 const tokenAccessFailures = new Map<string, AccessFailureState>();
 
 function pruneExpiredAccessFailures(now: number, force = false) {
-    if (!force && now - lastPruneAtMs < ACCESS_FAILURE_PRUNE_INTERVAL_MS) return;
+    // 时钟回拨时 lastPruneAtMs 在未来，也该允许清理，否则 prune 会停摆到回拨量 + 60s。
+    if (!force && now >= lastPruneAtMs && now - lastPruneAtMs < ACCESS_FAILURE_PRUNE_INTERVAL_MS) return;
     lastPruneAtMs = now;
     for (const bucket of [accessFailures, tokenAccessFailures]) {
         for (const [key, state] of bucket) {
@@ -47,7 +48,7 @@ function pruneExpiredAccessFailures(now: number, force = false) {
 function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
     // 只有超过两倍硬上限才做一次单遍裁剪，削回 limit（keepKey 另算，最多 limit+1）：
     // 这样洪水期每 1000 次插入才扫一次表，摊薄后是 O(1)，不会每请求扫两千项。
-    // 保留策略：过期未封禁与封禁到期的先清；活跃封禁最多占一半名额（丢最老），
+    // 一次遍历分类：过期桶不进名单直接丢弃；活跃封禁最多占一半名额（丢最老），
     // 至少一半名额留给窗口内未封禁的新来源（丢最老），刚记下失败的 keepKey 永远保留。
     if (bucket.size <= limit * 2) return;
     const inWindow: string[] = [];
@@ -94,7 +95,7 @@ function bumpFailureBucket(
     key: string,
     now: number,
     maxFailures: number,
-    evictOldest?: () => void
+    trimIfOverCap?: () => void
 ) {
     const current = bucket.get(key);
     // 封禁仍有效时不能因为计数窗口滚过去就重置状态，否则活跃封禁会被提前解除。
@@ -109,13 +110,13 @@ function bumpFailureBucket(
     }
     bucket.delete(key);
     bucket.set(key, state);
-    evictOldest?.();
+    trimIfOverCap?.();
 }
 
 export function recordAccessFailure(failureKey: string, token: string, now: number) {
     pruneExpiredAccessFailures(now);
     bumpFailureBucket(accessFailures, failureKey, now, MAX_ACCESS_FAILURES, () =>
-        trimBucket(accessFailures, MAX_TRACKED_ACCESS_FAILURE_TOKENS, now, failureKey)
+        trimBucket(accessFailures, MAX_TRACKED_ACCESS_FAILURE_SOURCES, now, failureKey)
     );
     bumpFailureBucket(tokenAccessFailures, token, now, MAX_ACCESS_FAILURES_PER_TOKEN, () =>
         trimBucket(tokenAccessFailures, MAX_TRACKED_FAILED_TOKENS, now, token)
@@ -148,6 +149,11 @@ export function primeTokenAccessFailureForTests(token: string, state: AccessFail
 /** 测试用：token 桶数量。 */
 export function tokenAccessFailureBucketCountForTests(): number {
     return tokenAccessFailures.size;
+}
+
+/** 测试用：桶里是否还留着某个 key（不看封禁状态）。 */
+export function accessFailureHasKeyForTests(key: string): boolean {
+    return accessFailures.has(key);
 }
 
 /** 测试用：预置一个桶，模拟「已经攒了很多不同来源」的压力。 */

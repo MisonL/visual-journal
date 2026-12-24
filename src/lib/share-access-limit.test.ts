@@ -1,5 +1,6 @@
 import {
     accessFailureBucketCountForTests,
+    accessFailureHasKeyForTests,
     clearAccessFailure,
     accessFailureKey,
     isAccessBlocked,
@@ -86,8 +87,8 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('b-newcomer', 'fresh-token', now);
 
-        assert.equal(accessFailureBucketCountForTests() > 1000, true, '新来源的失败必须留下来累计');
-        assert.equal(isAccessBlocked('b-0', 'token-b-0', now), true, '活跃封禁不能被挤掉');
+        assert.equal(accessFailureBucketCountForTests(), 1001, '新来源的失败必须留下来累计');
+        assert.equal(isAccessBlocked('b-0', 'b-0', now), true, '活跃封禁不能被挤掉');
         for (let attempt = 1; attempt < 10; attempt += 1) {
             recordAccessFailure('b-newcomer', 'fresh-token', now);
         }
@@ -231,6 +232,37 @@ describe('share access failure buckets', () => {
 
         assert.equal(accessFailureBucketCountForTests(), 501, '裁剪后只留一半活跃封禁加 keepKey');
         assert.equal(isAccessBlocked('hot-key', 'hot-token', now), true, '活跃封禁的 keepKey 不能被裁掉');
+    });
+
+    it('drops expired buckets during a single trim pass above the hard cap', () => {
+        const now = Date.now();
+        // 先把节流计时器推到刚刚扫过，确保触发裁剪时过期桶仍在表里。
+        isAccessBlocked('warm-key', 'warm-token', now);
+        for (let index = 0; index < 2000; index += 1) {
+            primeAccessFailureForTests(`fresh-${index}`, { count: 1, firstFailedAt: now });
+        }
+        primeAccessFailureForTests('stale-unblocked', { count: 1, firstFailedAt: now - 2 * 60 * 60_000 });
+        primeAccessFailureForTests('expired-block', {
+            count: 10,
+            firstFailedAt: now - 20 * 60_000,
+            blockedUntil: now - 1000
+        });
+
+        recordAccessFailure('new-key', 'new-token', now);
+
+        assert.equal(accessFailureBucketCountForTests(), 1001, '裁剪后回到 limit + keepKey');
+        assert.equal(accessFailureHasKeyForTests('stale-unblocked'), false, '过期未封禁桶要被清掉');
+        assert.equal(accessFailureHasKeyForTests('expired-block'), false, '封禁到期的桶要被清掉');
+        assert.equal(accessFailureHasKeyForTests('fresh-1999'), true, '窗口内最新的桶要留下');
+    });
+
+    it('prunes again after a clock rollback instead of stalling', () => {
+        const now = Date.now();
+        isAccessBlocked('warm-key', 'warm-token', now);
+        primeAccessFailureForTests('stale-key', { count: 1, firstFailedAt: now - 2 * 60 * 60_000 });
+
+        isAccessBlocked('backward-key', 'backward-token', now - 60_000);
+        assert.equal(accessFailureBucketCountForTests(), 0, '时钟回拨也应触发清理');
     });
 
     it('keeps an active block even when the counting window has moved on', () => {
