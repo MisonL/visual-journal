@@ -131,6 +131,8 @@ async function main() {
         server = spawn(process.execPath, ['scripts/start-standalone.mjs'], {
             cwd: REPO_ROOT,
             stdio: 'ignore',
+            // 自成进程组：收尾时按组发信号，包装进程万一没转发出去，也能直接把 next-server 一起收掉。
+            detached: true,
             env: {
                 ...process.env,
                 NODE_ENV: '',
@@ -212,9 +214,17 @@ async function main() {
         if (problems.length > 0) process.exitCode = 1;
     } finally {
         if (server && server.exitCode === null && server.signalCode === null) {
-            // SIGKILL 不可捕获：直接杀会把真 next-server 过继给 PID 1，继续占着 appPort。
-            // 先发可转发的 SIGTERM，等不到退出再兜底 SIGKILL。
-            server.kill('SIGTERM');
+            // 逐个杀包装进程会把真 next-server 过继给 PID 1（继续占着 appPort），
+            // 所以按进程组发信号；等不到退出就升级 SIGKILL，同样按组。
+            const signalGroup = (signal) => {
+                try {
+                    process.kill(-server.pid, signal);
+                    return true;
+                } catch {
+                    return false;
+                }
+            };
+            if (!signalGroup('SIGTERM')) server.kill('SIGTERM');
             const exited = await new Promise((resolve) => {
                 const timer = setTimeout(() => resolve(false), 5000);
                 timer.unref();
@@ -223,7 +233,7 @@ async function main() {
                     resolve(true);
                 });
             });
-            if (!exited) server.kill('SIGKILL');
+            if (!exited && !signalGroup('SIGKILL')) server.kill('SIGKILL');
         }
         await new Promise((resolve) => fixture.close(resolve));
     }

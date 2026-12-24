@@ -2,7 +2,7 @@ import { copyIfPresent, createSignalForwarder } from './start-standalone.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -302,35 +302,78 @@ describe('standalone 信号编排', () => {
         return target;
     }
 
-    it('子进程还没起来时按信号原样退出，不留着监听空等', () => {
+    function fakeChild() {
+        return {
+            kills: [],
+            exitCode: null,
+            signalCode: null,
+            kill(signal) {
+                this.kills.push(signal);
+                return true;
+            }
+        };
+    }
+
+    it('子进程还没起来时按信号原样退出，且只摘自己的监听', () => {
         const target = fakeTarget();
-        createSignalForwarder(target);
+        const foreign = () => {};
+        target.on('SIGTERM', foreign);
+        const forwarder = createSignalForwarder(target);
 
         target.emit('SIGTERM');
 
         assert.deepEqual(target.kills, ['SIGTERM'], '要把信号按默认语义抛回给自己');
-        assert.equal(target.listenerCount('SIGTERM'), 0, '抛回去之前必须先摘掉自己的监听');
+        assert.ok(target.listeners('SIGTERM').includes(foreign), '别人的监听不该被顺手摘掉');
+        assert.equal(target.listenerCount('SIGTERM'), 1, '自己那一个监听要摘掉，否则信号会被吞掉');
     });
 
-    it('子进程起来后把信号原样转给它', () => {
+    it('第一次把原信号转给子进程，再收到终止信号就升级强杀', () => {
         const target = fakeTarget();
         const forwarder = createSignalForwarder(target);
-        const kills = [];
-        forwarder.track({ killed: false, kill: (signal) => kills.push(signal) });
+        const child = fakeChild();
+        forwarder.track(child);
 
         target.emit('SIGINT');
         target.emit('SIGTERM');
+        target.emit('SIGHUP');
 
-        assert.deepEqual(kills, ['SIGINT', 'SIGTERM'], '终止信号要转给子进程');
+        // child.killed 一旦置位就不复位，拿它当判据会让第二个信号彻底失效，
+        // 用户只能 kill -9 包装进程，把真 next-server 过继给 PID 1 占着端口。
+        assert.deepEqual(child.kills, ['SIGINT', 'SIGKILL', 'SIGKILL'], '第二个终止信号要升级成强杀');
         assert.deepEqual(target.kills, [], '已经有子进程了，包装进程不该自尽');
     });
 
-    it('监听在拿到子进程之前就装好', () => {
+    it('子进程已经退出时不再转发', () => {
+        const target = fakeTarget();
+        const forwarder = createSignalForwarder(target);
+        const child = fakeChild();
+        child.exitCode = 0;
+        forwarder.track(child);
+
+        target.emit('SIGTERM');
+
+        assert.deepEqual(child.kills, [], '死了就别再发信号');
+    });
+
+    it('三类终止信号在拿到子进程之前就已经挂好', () => {
         const target = fakeTarget();
         createSignalForwarder(target);
 
-        assert.equal(target.listenerCount('SIGTERM'), 1);
-        assert.equal(target.listenerCount('SIGINT'), 1);
+        // SIGHUP 也要接：关终端时默认处置会让包装进程先死，真 server.js 又被过继给 PID 1。
+        assert.deepEqual(
+            ['SIGTERM', 'SIGINT', 'SIGHUP'].map((signal) => target.listenerCount(signal)),
+            [1, 1, 1]
+        );
+    });
+
+    it('uninstall 之后信号回到默认处置', () => {
+        const target = fakeTarget();
+        const forwarder = createSignalForwarder(target);
+        forwarder.uninstall();
+
+        target.emit('SIGTERM');
+
+        assert.deepEqual(target.kills, [], '摘干净之后不该再有任何编排逻辑跑');
     });
 });
 
@@ -348,7 +391,7 @@ describe('standalone 资源同步', () => {
             // 第二次调用必须走快路径（不重拷），否则冷启动又回到整棵拷贝的老开销。
             await writeFile(path.join(destination, 'logo.txt'), 'cached');
             await copyIfPresent(source, destination);
-            assert.equal(await readFile(path.join(destination, 'logo.txt'), 'utf8'), 'cached', '没变化时应跳过');
+            assert.equal(await readFile(path.join(destination, 'logo.txt'), 'utf8'), 'cached', '源没变时应跳过');
 
             // 改写内容只动文件 mtime，不动父目录 mtime：只看顶层 mtime 的判据会永远跳过。
             const future = new Date(Date.now() + 60_000);
@@ -361,25 +404,98 @@ describe('standalone 资源同步', () => {
         }
     });
 
-    it('缺哨兵时重拷，被中断的半棵树不会被当成最新', async () => {
-        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-half-'));
+    it('源里改名或删除后，目标不会留着旧文件', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-rename-'));
         try {
             const source = path.join(root, 'public');
             const destination = path.join(root, 'standalone', 'public');
             await mkdir(source, { recursive: true });
-            await writeFile(path.join(source, 'a.txt'), 'a');
-            await writeFile(path.join(source, 'b.txt'), 'b');
+            await writeFile(path.join(source, 'old-name.txt'), 'same-bytes');
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'old-name.txt'), 'utf8'), 'same-bytes');
+
+            // 改名：文件数与内容都不变，只有路径变了。按「文件数 + mtime」判等会跳过，
+            // 结果是新名字一直 404、旧名字一直供着。
+            await rename(path.join(source, 'old-name.txt'), path.join(source, 'new-name.txt'));
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'new-name.txt'), 'utf8'), 'same-bytes');
+            assert.equal(
+                await stat(path.join(destination, 'old-name.txt')).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '旧文件要跟着消失'
+            );
+
+            // 删除：目标里也不该继续供。
+            await rm(path.join(source, 'new-name.txt'), { force: true });
+            await copyIfPresent(source, destination);
+            assert.equal(
+                await stat(path.join(destination, 'new-name.txt')).then(
+                    () => true,
+                    () => false
+                ),
+                false
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('拷贝失败时不留哨兵，下一次会重拷', async (t) => {
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+            t.skip('root 下 chmod 挡不住读，这条注入不成立');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-fail-'));
+        const source = path.join(root, 'public');
+        const destination = path.join(root, 'standalone', 'public');
+        const unreadable = path.join(source, 'a.txt');
+        try {
+            await mkdir(source, { recursive: true });
+            await writeFile(unreadable, 'v1');
+            await writeFile(path.join(source, 'b.txt'), 'v1');
             await copyIfPresent(source, destination);
             assert.equal(await stat(`${destination}.synced`).then(() => true), true, '拷完要有哨兵');
 
-            // 模拟中断：目标文件数与源一致、mtime 比源还新，但没有哨兵（拷贝没跑完）。
-            await rm(`${destination}.synced`, { force: true });
-            await writeFile(path.join(destination, 'a.txt'), 'truncated');
-            const future = new Date(Date.now() + 60_000);
-            await utimes(path.join(destination, 'a.txt'), future, future);
-            await utimes(path.join(destination, 'b.txt'), future, future);
+            // 确定性失败注入：让 cp 读某个源文件时被权限挡掉。它先拷 a 还是先拷 b 不重要，
+            // 要看的是「失败之后不许留下已同步的凭证，也不许把目标改成半成品」。
+            await chmod(unreadable, 0o000);
+            await writeFile(path.join(source, 'b.txt'), 'v2');
+            await assert.rejects(() => copyIfPresent(source, destination), /EACCES|EPERM/i);
+            const stampLeft = await stat(`${destination}.synced`)
+                .then(() => true)
+                .catch(() => false);
+            assert.equal(stampLeft, false, '没拷完就不能留着「已同步」的凭证');
+            const stagingLeft = await stat(`${destination}.copying`)
+                .then(() => true)
+                .catch(() => false);
+            assert.equal(stagingLeft, false, '临时目录要在下一次拷贝前收掉');
+            assert.equal(await readFile(path.join(destination, 'b.txt'), 'utf8'), 'v1', '失败不能污染目标');
+
+            await chmod(unreadable, 0o644);
             await copyIfPresent(source, destination);
-            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'a', '半棵树必须重拷');
+            assert.equal(await readFile(path.join(destination, 'b.txt'), 'utf8'), 'v2', '恢复后要重拷');
+            assert.equal(await stat(`${destination}.synced`).then(() => true), true);
+        } finally {
+            await chmod(unreadable, 0o644).catch(() => {});
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('哨兵还在但目标被删了也要重拷', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-gone-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await copyIfPresent(source, destination);
+            await rm(destination, { recursive: true, force: true });
+
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
         } finally {
             await rm(root, { recursive: true, force: true });
         }

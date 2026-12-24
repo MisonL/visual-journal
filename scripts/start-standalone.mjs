@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import nextEnv from '@next/env';
 import { spawn } from 'node:child_process';
-import { cp, readdir, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,17 +19,22 @@ async function exists(filepath) {
 
 /** 同步完成哨兵的后缀，放在目标目录旁边（不进目标目录，免得被当成资源供出去）。 */
 const SYNC_STAMP_SUFFIX = '.synced';
-// 递归数文件已经够便宜（本仓库三棵源目录合计不到 100 个文件），但要给异常大的
-// public 目录留个出口：超过上限就放弃判据、老老实实重拷，别把启动卡在扫描上。
-const SYNC_SCAN_LIMIT = 20_000;
+// 指纹要覆盖每个文件的路径 / 大小 / mtime，文件太多时扫描本身就成了启动开销；
+// 超过上限就放弃快路径、每次整棵重拷（正确性优先，快路径只是省时间）。
+const SYNC_SCAN_LIMIT = 5000;
 
-/** 目录指纹：文件数 + 最新 mtime；读不到（目录不存在或超过上限）返回 null。 */
-async function treeSignature(root) {
-    let files = 0;
-    let newest = 0;
-    const pending = [root];
+/**
+ * 源目录指纹：相对路径 + 大小 + mtime 的摘要。
+ *
+ * 记进哨兵、跟「上一次拷完时的源」比，而不是跟目标当前的 mtime 比：目标 mtime 是拷贝时刻，
+ * 源里出现未来时间（还原备份、构建机时钟超前）或 rsync -a 保留旧时间，都会让「比 mtime」失真。
+ * 只数文件个数也不行：源里改个名个数不变，目标就永远缺新文件名、还留着旧的。
+ */
+async function sourceFingerprint(root) {
+    const lines = [];
+    const pending = [{ dir: root, prefix: '' }];
     while (pending.length > 0) {
-        const dir = pending.pop();
+        const { dir, prefix } = pending.pop();
         let entries;
         try {
             entries = await readdir(dir, { withFileTypes: true });
@@ -37,44 +43,62 @@ async function treeSignature(root) {
         }
         for (const entry of entries) {
             const full = path.join(dir, entry.name);
+            const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
             if (entry.isDirectory()) {
-                pending.push(full);
+                pending.push({ dir: full, prefix: relative });
                 continue;
             }
-            files += 1;
-            if (files > SYNC_SCAN_LIMIT) return null;
-            const mtimeMs = (await stat(full).catch(() => null))?.mtimeMs ?? 0;
-            if (mtimeMs > newest) newest = mtimeMs;
+            if (lines.length >= SYNC_SCAN_LIMIT) return null;
+            // 用 lstat：指向目录的符号链接走的是「拷链接本身」这条路（cp 默认不解引用），
+            // 按链接记账才不会把链接目标的内容变化误当成没变。
+            const info = await lstat(full).catch(() => null);
+            if (!info) continue;
+            lines.push(`${relative}\t${info.size}\t${Math.round(info.mtimeMs)}\t${entry.isSymbolicLink() ? 'l' : 'f'}`);
         }
     }
-    return { files, newest };
+    lines.sort();
+    return createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
+async function readStamp(stamp) {
+    return readFile(stamp, 'utf8').catch(() => null);
+}
+
+async function isDirectory(target) {
+    const info = await stat(target).catch(() => null);
+    return Boolean(info?.isDirectory());
 }
 
 export async function copyIfPresent(source, destination) {
     if (!(await exists(source))) return;
     // 每次启动都整棵拷贝（next-server 84MB/74 文件 ~6s）会把冷启动拖到 15 秒，所以只在
-    // 源确实没变时跳过。判据不能只看顶层目录 mtime：改一个已存在文件的内容不会动父目录
-    // 的 mtime，旧资源会一路供下去；被信号打断留下的半棵树 mtime 反而比源新，会被误判成
-    // 「已是最新」再也修不好。所以比文件数 + 最新 mtime，并且只认拷贝完成后写的哨兵。
-    const signature = await treeSignature(source);
+    // 「源跟上一次拷完时完全一样」时跳过。
     const stamp = `${destination}${SYNC_STAMP_SUFFIX}`;
-    if (signature) {
-        const [destinationSignature, stampStat] = await Promise.all([
-            treeSignature(destination),
-            stat(stamp).catch(() => null)
-        ]);
-        if (
-            stampStat &&
-            destinationSignature &&
-            destinationSignature.files === signature.files &&
-            destinationSignature.newest >= signature.newest
-        ) {
-            return;
-        }
+    const fingerprint = await sourceFingerprint(source);
+    if (fingerprint && (await readStamp(stamp)) === fingerprint && (await isDirectory(destination))) return;
+    // 先撤销「已同步」凭证再动手：拷贝失败或被信号打断时，下一次必须重拷，
+    // 不能靠上一轮留下的哨兵走快路径，把那半份结果一直供下去。
+    await rm(stamp, { force: true });
+    if (!fingerprint) {
+        // 超大目录：放弃快路径，只做覆盖式增量拷贝（不删目标里的旧文件）。
+        await cp(source, destination, { recursive: true, force: true });
+        return;
     }
-    await cp(source, destination, { recursive: true, force: true });
-    // 哨兵必须在 cp 全部完成之后写：中断时它不存在，下一次启动就会重拷。
-    await writeFile(stamp, '');
+    // 拷到旁边再整体替换：cp 只覆盖不删除，源里改名或删文件会在目标里留下旧文件，
+    // 既多供了资源，又让下一轮判不等、每次启动都全量重拷。
+    const staging = `${destination}.copying`;
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(path.dirname(destination), { recursive: true });
+    try {
+        await cp(source, staging, { recursive: true, force: true, preserveTimestamps: true });
+    } catch (error) {
+        // 失败就把自己摊开的半成品收掉：目标没被碰过，下次启动重拷即可。
+        await rm(staging, { recursive: true, force: true }).catch(() => {});
+        throw error;
+    }
+    await rm(destination, { recursive: true, force: true });
+    await rename(staging, destination);
+    await writeFile(stamp, fingerprint);
 }
 
 /** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */
@@ -133,14 +157,12 @@ function isLoopbackHost(value) {
 export function resolveBindHost(env = process.env) {
     const requested = env.HOSTNAME?.trim() || '127.0.0.1';
     if (!isLoopbackHost(requested) && !env.APP_PASSWORD?.trim()) {
-        throw new Error(
-            `拒绝以非回环地址 ${requested} 启动：请先设置 APP_PASSWORD，或保持 HOSTNAME=127.0.0.1。`
-        );
+        throw new Error(`拒绝以非回环地址 ${requested} 启动：请先设置 APP_PASSWORD，或保持 HOSTNAME=127.0.0.1。`);
     }
     return requested;
 }
 
-const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT'];
+const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 
 /**
  * 终止信号编排。
@@ -152,20 +174,40 @@ const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT'];
  */
 export function createSignalForwarder(target = process) {
     let child = null;
+    let forwarded = false;
+    const handlers = new Map();
     const forwardSignal = (signal) => {
         if (!child) {
-            // 子进程还没起来，没有要收尾的东西：恢复默认语义，按信号原样退出。
-            target.removeAllListeners(signal);
+            // 子进程还没起来，没有要收尾的东西：只摘掉自己这一个监听
+            // （别人挂在同一信号上的留着），再按默认语义原样退出。
+            const own = handlers.get(signal);
+            if (own) target.removeListener(signal, own);
             target.kill(target.pid, signal);
             return;
         }
-        if (!child.killed) child.kill(signal);
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        if (forwarded) {
+            // 第二次终止信号就升级强杀：真 next-server 卡在长连接上不退时，本机
+            // npm run start 没有 supervisor 兜底，不能一直干等（child.killed 一旦置位
+            // 就不会复位，拿它当判据会让第二个信号彻底失效）。
+            child.kill('SIGKILL');
+            return;
+        }
+        forwarded = true;
+        child.kill(signal);
     };
-    for (const signal of HANDLED_SIGNALS) target.on(signal, () => forwardSignal(signal));
+    for (const signal of HANDLED_SIGNALS) {
+        const handler = () => forwardSignal(signal);
+        handlers.set(signal, handler);
+        target.on(signal, handler);
+    }
     return {
         track(spawned) {
             child = spawned;
             return spawned;
+        },
+        uninstall() {
+            for (const [signal, handler] of handlers) target.removeListener(signal, handler);
         }
     };
 }
@@ -174,13 +216,10 @@ async function main() {
     const forwarder = createSignalForwarder();
 
     const onChildExit = (code, signal) => {
+        // 先摘掉自己的监听再原样抛回去：留着监听的话 Node 会把这个信号交给 forwardSignal，
+        // 什么都不做 → 包装进程以 0 退出，systemd / docker / $? 看不到子进程是被信号杀掉的。
+        forwarder.uninstall();
         if (signal) {
-            // 先摘掉自己的监听再原样抛回去：留着监听的话 Node 会把这个信号交给
-            // forwardSignal，而 child.killed 已经是 true，什么都不做 → 包装进程以 0 退出，
-            // systemd / docker / $? 都看不到「子进程是被信号杀掉的」这件事。
-            // 没有兜底超时是刻意的：子进程吞掉终止信号时，靠 supervisor 的
-            // TimeoutStopSec / docker stop 宽限期发 SIGKILL 收尾。
-            process.removeAllListeners(signal);
             process.kill(process.pid, signal);
             return;
         }
@@ -190,7 +229,15 @@ async function main() {
     try {
         await startStandalone(process.cwd(), (spawned) => {
             // 一 spawn 就接管：转发要认得它，退出状态也得从这一刻起接得住。
-            forwarder.track(spawned).on('exit', onChildExit);
+            forwarder
+                .track(spawned)
+                .on('exit', onChildExit)
+                .on('error', (error) => {
+                    // spawn 失败（可执行文件被删等）只会以 error 事件报出来，
+                    // 不接住就是一条未捕获异常堆栈。
+                    console.error(`[ERROR] standalone 子进程异常：${error.message}`);
+                    process.exit(1);
+                });
         });
     } catch (error) {
         console.error(`[ERROR] ${error instanceof Error ? error.message : String(error)}`);
