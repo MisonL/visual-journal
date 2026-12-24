@@ -2414,18 +2414,31 @@ describe('entry guard wiring', () => {
 
     for (const [rel, expect] of [
         ['scripts/smoke-image-upstream-real.mjs', 'IMAGE_REAL_SMOKE'],
-        ['scripts/smoke-image-upstream-compat.mjs', null]
+        // 这个脚本按 package.json 的形态跑（--import tsx）：裸 node 连它自己要 import 的
+        // `@/lib` 别名都解不开，那种失败挡在守卫之前，证明不了入口有没有执行。
+        ['scripts/smoke-image-upstream-compat.mjs', 'tsx']
     ]) {
         it(`作为命令跑 ${rel} 必须真的动起来`, async () => {
             // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
-            const args = expect
-                ? [path.join(repoRoot, rel.replace('scripts/', 'scripts/')), '--help']
-                : [path.join(repoRoot, rel)];
-            const result = await runNode(args, repoRoot, { timeoutMs: 120_000 });
+            const script = path.join(repoRoot, rel);
+            const args = expect === 'tsx' ? ['--import', 'tsx', script] : expect ? [script, '--help'] : [script];
+            const result = await runNode(args, repoRoot, { timeoutMs: expect === 'tsx' ? 45_000 : 120_000 });
             const output = (result.stdout + result.stderr).trim();
 
-            assert.ok(output.length > 0, `作为命令跑 ${rel} 一个字都没打，等于入口被静默跳过`);
-            if (expect) assert.match(output, new RegExp(expect), 'usage 该点名可配的环境变量');
+            // 要挡的形状是「守卫判假 → 零输出、退出码 0」：门禁会把它读成通过。
+            assert.ok(output.length > 0, `作为命令跑 ${rel} 一个字都没打（退出码 ${result.code}），等于入口被静默跳过`);
+            if (expect === 'tsx') {
+                // 夹具整套要跑一两分钟，超时被杀掉也算它确实进了口：只要有它自己的输出行。
+                assert.match(
+                    output,
+                    /\[pass\]|smoke passed|smoke-image-upstream-compat\.mjs/,
+                    `跑了却没进夹具（code ${result.code}）：${output.slice(0, 160)}`
+                );
+            }
+            if (expect && expect !== 'tsx') {
+                assert.notEqual(result.code, -2, `作为命令跑 ${rel} 被超时杀掉，不是自己跑完`);
+                assert.match(output, new RegExp(expect), 'usage 该点名可配的环境变量');
+            }
         });
     }
 
