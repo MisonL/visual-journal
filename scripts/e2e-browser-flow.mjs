@@ -127,6 +127,40 @@ async function main() {
 
     const before = await listImageFiles();
     let server;
+    let stopOnSignal;
+    const stopServer = async () => {
+        if (!server || (server.exitCode !== null && server.signalCode !== null)) return;
+        // 逐个杀包装进程会把真 next-server 过继给 PID 1（继续占着 appPort），
+        // 所以按进程组发信号；等不到退出就升级 SIGKILL，同样按组。
+        const signalGroup = (signal) => {
+            try {
+                process.kill(-server.pid, signal);
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        if (!signalGroup('SIGTERM')) server.kill('SIGTERM');
+        const exited = await new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(false), 5000);
+            timer.unref();
+            server.once('exit', () => {
+                clearTimeout(timer);
+                resolve(true);
+            });
+        });
+        if (exited) return;
+        if (!signalGroup('SIGKILL')) server.kill('SIGKILL');
+        await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 3000);
+            timer.unref();
+            server.once('close', () => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
+    };
+
     try {
         server = spawn(process.execPath, ['scripts/start-standalone.mjs'], {
             cwd: REPO_ROOT,
@@ -149,6 +183,14 @@ async function main() {
                 WEBUI_IMAGE_AUTO_CLEANUP_ENABLED: ''
             }
         });
+
+        // 这个脚本自己被 Ctrl-C 打掉时，detached 出去的包装进程收不到任何信号，
+        // 真 next-server 还是会留在端口上，所以先按组收尾再退。
+        stopOnSignal = () => {
+            void stopServer().finally(() => process.exit(130));
+        };
+        process.once('SIGINT', stopOnSignal);
+        process.once('SIGTERM', stopOnSignal);
 
         if (!(await waitForHttp(`${appBaseUrl}/`, 120_000))) {
             printJson({ ok: false, phase: 'start-server', reason: '本地服务未在超时内就绪。' });
@@ -213,28 +255,11 @@ async function main() {
         });
         if (problems.length > 0) process.exitCode = 1;
     } finally {
-        if (server && server.exitCode === null && server.signalCode === null) {
-            // 逐个杀包装进程会把真 next-server 过继给 PID 1（继续占着 appPort），
-            // 所以按进程组发信号；等不到退出就升级 SIGKILL，同样按组。
-            const signalGroup = (signal) => {
-                try {
-                    process.kill(-server.pid, signal);
-                    return true;
-                } catch {
-                    return false;
-                }
-            };
-            if (!signalGroup('SIGTERM')) server.kill('SIGTERM');
-            const exited = await new Promise((resolve) => {
-                const timer = setTimeout(() => resolve(false), 5000);
-                timer.unref();
-                server.once('exit', () => {
-                    clearTimeout(timer);
-                    resolve(true);
-                });
-            });
-            if (!exited && !signalGroup('SIGKILL')) server.kill('SIGKILL');
+        if (stopOnSignal) {
+            process.removeListener('SIGINT', stopOnSignal);
+            process.removeListener('SIGTERM', stopOnSignal);
         }
+        await stopServer();
         await new Promise((resolve) => fixture.close(resolve));
     }
 }

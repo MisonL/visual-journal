@@ -3,6 +3,7 @@ import nextEnv from '@next/env';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +30,9 @@ const SYNC_SCAN_LIMIT = 5000;
  * 记进哨兵、跟「上一次拷完时的源」比，而不是跟目标当前的 mtime 比：目标 mtime 是拷贝时刻，
  * 源里出现未来时间（还原备份、构建机时钟超前）或 rsync -a 保留旧时间，都会让「比 mtime」失真。
  * 只数文件个数也不行：源里改个名个数不变，目标就永远缺新文件名、还留着旧的。
+ * 已知边界：指纹是元数据摘要，不做内容哈希 —— 路径 / 大小 / mtime 三者都不变的原地改写
+ * （`rsync --checksum -t`、备份还原）判不出来；要覆盖它就得每轮启动读回整棵树，
+ * 而省掉的正是这份读盘开销。删掉 `.next/standalone` 或重跑 `npm run build` 一定能纠回来。
  */
 async function sourceFingerprint(root) {
     const lines = [];
@@ -64,9 +68,38 @@ async function readStamp(stamp) {
     return readFile(stamp, 'utf8').catch(() => null);
 }
 
-async function isDirectory(target) {
-    const info = await stat(target).catch(() => null);
+function isPidAlive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        // EPERM 说明进程在、只是不归我们碰；ESRCH 才是真没了。
+        return error?.code === 'EPERM';
+    }
+}
+
+async function isRealDirectory(target) {
+    // 用 lstat：符号链接目录不算数，否则整体替换会把用户的链接目标写穿或悄悄毁掉链接。
+    const info = await lstat(target).catch(() => null);
     return Boolean(info?.isDirectory());
+}
+
+/** 收掉崩溃 / 并发启动留下的临时目录，但绝不碰还活着的进程正在用的那一份。 */
+async function sweepLeftovers(destination) {
+    const parent = path.dirname(destination);
+    const base = path.basename(destination);
+    let entries;
+    try {
+        entries = await readdir(parent);
+    } catch {
+        return;
+    }
+    for (const name of entries) {
+        if (!name.startsWith(`${base}.copying-`) && !name.startsWith(`${base}.old-`)) continue;
+        const owner = Number(name.slice(name.lastIndexOf('-') + 1));
+        if (Number.isInteger(owner) && owner > 0 && owner !== process.pid && isPidAlive(owner)) continue;
+        await rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {});
+    }
 }
 
 export async function copyIfPresent(source, destination) {
@@ -75,30 +108,38 @@ export async function copyIfPresent(source, destination) {
     // 「源跟上一次拷完时完全一样」时跳过。
     const stamp = `${destination}${SYNC_STAMP_SUFFIX}`;
     const fingerprint = await sourceFingerprint(source);
-    if (fingerprint && (await readStamp(stamp)) === fingerprint && (await isDirectory(destination))) return;
+    if (fingerprint && (await readStamp(stamp)) === fingerprint && (await isRealDirectory(destination))) return;
     // 先撤销「已同步」凭证再动手：拷贝失败或被信号打断时，下一次必须重拷，
     // 不能靠上一轮留下的哨兵走快路径，把那半份结果一直供下去。
     await rm(stamp, { force: true });
-    if (!fingerprint) {
-        // 超大目录：放弃快路径，只做覆盖式增量拷贝（不删目标里的旧文件）。
-        await cp(source, destination, { recursive: true, force: true });
-        return;
-    }
-    // 拷到旁边再整体替换：cp 只覆盖不删除，源里改名或删文件会在目标里留下旧文件，
-    // 既多供了资源，又让下一轮判不等、每次启动都全量重拷。
-    const staging = `${destination}.copying`;
+    await sweepLeftovers(destination);
+    // 每个进程一份临时目录：并发启动（e2e 用 freePort 起第二个实例、或两个终端同时
+    // npm run start）共用同一路径时，一方会删掉另一方正在写的半成品，甚至把对方已经
+    // 装好的目标树整棵 rm 掉，服务起来的 server.js 从此没有 public 与 static。
+    const staging = `${destination}.copying-${process.pid}`;
+    const retired = `${destination}.old-${process.pid}`;
     await rm(staging, { recursive: true, force: true });
     await mkdir(path.dirname(destination), { recursive: true });
     try {
         await cp(source, staging, { recursive: true, force: true, preserveTimestamps: true });
     } catch (error) {
-        // 失败就把自己摊开的半成品收掉：目标没被碰过，下次启动重拷即可。
+        // 失败就把自己摊开的半成品收掉：目标还没被碰过，下次启动重拷即可。
         await rm(staging, { recursive: true, force: true }).catch(() => {});
         throw error;
     }
-    await rm(destination, { recursive: true, force: true });
+    // 整体替换：先挪开旧树再改名进来，而不是先删再拷。中途崩溃最多留下一个 .old-*
+    // （下次启动扫掉），不会出现「目标整棵没了」那种要重跑一次才能恢复的窗口。
+    await rm(retired, { recursive: true, force: true });
+    if (await isRealDirectory(destination)) {
+        await rename(destination, retired);
+    } else if (await lstat(destination).catch(() => null)) {
+        // 目标是个符号链接或别的怪东西：摘掉链接本身，不写穿到它指向的位置。
+        await rm(destination, { recursive: true, force: true });
+    }
     await rename(staging, destination);
-    await writeFile(stamp, fingerprint);
+    await rm(retired, { recursive: true, force: true }).catch(() => {});
+    // 超大目录（指纹拿不到）不写哨兵：宁可每次重拷，也不留下「已经同步」的假凭证。
+    if (fingerprint) await writeFile(stamp, fingerprint);
 }
 
 /** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */
@@ -172,30 +213,62 @@ const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
  * 监听在构造时就装好，必须赶在 spawn 之前：Node 在没有 JS 监听时按默认行为立刻终止进程，
  * 先 spawn 再装监听的话，中间那一拍收到的信号会让包装进程直接没了，留下子进程占端口。
  */
-export function createSignalForwarder(target = process) {
+export function createSignalForwarder(target = process, options = {}) {
+    const {
+        graceMs = 10_000,
+        schedule = (fn, ms) => setTimeout(fn, ms),
+        cancel = (timer) => clearTimeout(timer)
+    } = options;
     let child = null;
-    let forwarded = false;
+    let killTimer = null;
+    let forwardedOnce = false;
     const handlers = new Map();
-    const forwardSignal = (signal) => {
-        if (!child) {
-            // 子进程还没起来，没有要收尾的东西：只摘掉自己这一个监听
-            // （别人挂在同一信号上的留着），再按默认语义原样退出。
-            const own = handlers.get(signal);
-            if (own) target.removeListener(signal, own);
-            target.kill(target.pid, signal);
+
+    // 按默认语义退出：只摘自己这一个监听（别人挂在同一信号上的留着）。但只要还有任何
+    // 监听在，Node 就不会走默认处置，所以那时改成自己把退出状态补上（128 + 信号号，
+    // 也就是 shell 约定的 143 / 130 / 129）。
+    const exitBySignal = (signal) => {
+        const own = handlers.get(signal);
+        if (own) target.removeListener(signal, own);
+        if (target.listenerCount(signal) > 0) {
+            const number = os.constants.signals?.[signal];
+            target.exit(number ? 128 + number : 1);
             return;
         }
-        if (child.exitCode !== null || child.signalCode !== null) return;
-        if (forwarded) {
-            // 第二次终止信号就升级强杀：真 next-server 卡在长连接上不退时，本机
-            // npm run start 没有 supervisor 兜底，不能一直干等（child.killed 一旦置位
-            // 就不会复位，拿它当判据会让第二个信号彻底失效）。
+        target.kill(target.pid, signal);
+    };
+
+    const stopGrace = () => {
+        if (killTimer !== null) {
+            cancel(killTimer);
+            killTimer = null;
+        }
+    };
+    const isChildAlive = () => child && child.exitCode === null && child.signalCode === null;
+
+    const forwardSignal = (signal) => {
+        if (!child) {
+            // 子进程还没起来，没有要收尾的东西：直接按信号原样退出。
+            exitBySignal(signal);
+            return;
+        }
+        if (!isChildAlive()) return;
+        if (forwardedOnce) {
+            // 已经催过一次还不退：第二个终止信号不必再等宽限期。
+            stopGrace();
             child.kill('SIGKILL');
             return;
         }
-        forwarded = true;
+        forwardedOnce = true;
         child.kill(signal);
+        // 子进程吞掉终止信号（卡在长连接上）时自己升级强杀：本机 npm run start
+        // 常常没有 supervisor 兜底，不能一直干等把端口占着。
+        killTimer = schedule(() => {
+            killTimer = null;
+            if (isChildAlive()) child.kill('SIGKILL');
+        }, graceMs);
     };
+
     for (const signal of HANDLED_SIGNALS) {
         const handler = () => forwardSignal(signal);
         handlers.set(signal, handler);
@@ -204,11 +277,13 @@ export function createSignalForwarder(target = process) {
     return {
         track(spawned) {
             child = spawned;
+            spawned.once?.('exit', stopGrace);
             return spawned;
         },
         uninstall() {
             for (const [signal, handler] of handlers) target.removeListener(signal, handler);
-        }
+        },
+        exitBySignal
     };
 }
 
@@ -218,11 +293,11 @@ async function main() {
     const onChildExit = (code, signal) => {
         // 先摘掉自己的监听再原样抛回去：留着监听的话 Node 会把这个信号交给 forwardSignal，
         // 什么都不做 → 包装进程以 0 退出，systemd / docker / $? 看不到子进程是被信号杀掉的。
-        forwarder.uninstall();
         if (signal) {
-            process.kill(process.pid, signal);
+            forwarder.exitBySignal(signal);
             return;
         }
+        forwarder.uninstall();
         process.exit(code ?? 0);
     };
 

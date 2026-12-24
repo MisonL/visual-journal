@@ -2,7 +2,7 @@ import { copyIfPresent, createSignalForwarder } from './start-standalone.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -295,36 +295,104 @@ describe('standalone 信号编排', () => {
         const target = new EventEmitter();
         target.pid = 4242;
         target.kills = [];
+        target.exits = [];
         target.kill = (_pid, signal) => {
             target.kills.push(signal);
             return true;
+        };
+        target.exit = (code) => {
+            target.exits.push(code);
         };
         return target;
     }
 
     function fakeChild() {
-        return {
-            kills: [],
-            exitCode: null,
-            signalCode: null,
-            kill(signal) {
-                this.kills.push(signal);
-                return true;
-            }
+        const child = new EventEmitter();
+        child.kills = [];
+        child.exitCode = null;
+        child.signalCode = null;
+        child.kill = (signal) => {
+            child.kills.push(signal);
+            return true;
         };
+        return child;
     }
 
-    it('子进程还没起来时按信号原样退出，且只摘自己的监听', () => {
+    it('子进程还没起来时按默认处置退出', () => {
+        const target = fakeTarget();
+        createSignalForwarder(target);
+
+        target.emit('SIGTERM');
+
+        assert.deepEqual(target.kills, ['SIGTERM'], '要把信号按默认语义抛回给自己');
+        assert.deepEqual(target.exits, [], '没有别人在听，就该走默认处置而不是自己编退出码');
+    });
+
+    it('别人还在听同一个信号时，自己补上 128+信号号 的退出状态', () => {
         const target = fakeTarget();
         const foreign = () => {};
         target.on('SIGTERM', foreign);
         const forwarder = createSignalForwarder(target);
 
-        target.emit('SIGTERM');
+        forwarder.exitBySignal('SIGTERM');
 
-        assert.deepEqual(target.kills, ['SIGTERM'], '要把信号按默认语义抛回给自己');
+        // 只要还有一个监听在，Node 就不会走默认处置：这时再 process.kill 等于自欺，
+        // 包装进程会好好活着，把端口继续占着。
+        assert.deepEqual(target.exits, [143], '143 = 128 + SIGTERM');
+        assert.deepEqual(target.kills, [], '别指望信号还能按默认语义打死自己');
         assert.ok(target.listeners('SIGTERM').includes(foreign), '别人的监听不该被顺手摘掉');
-        assert.equal(target.listenerCount('SIGTERM'), 1, '自己那一个监听要摘掉，否则信号会被吞掉');
+        assert.equal(target.listenerCount('SIGTERM'), 1, '自己那一个监听要摘掉');
+    });
+
+    it('宽限期到点子进程还没退就强杀', () => {
+        const target = fakeTarget();
+        let pending = null;
+        const forwarder = createSignalForwarder(target, {
+            graceMs: 1234,
+            schedule: () => {
+                pending = () => {
+                    pending = null;
+                    return true;
+                };
+                return 'timer';
+            },
+            cancel: () => {
+                pending = null;
+            }
+        });
+        const child = fakeChild();
+        forwarder.track(child);
+
+        target.emit('SIGTERM');
+        assert.deepEqual(child.kills, ['SIGTERM'], '第一次先好声好气');
+        assert.notEqual(pending, null, '要挂一个兜底定时器，否则子进程装死就一直等');
+
+        // 把定时器当成已触发：真实现里到点会检查子进程是否还活着。
+        child.signalCode = 'SIGTERM';
+        pending();
+        assert.deepEqual(child.kills, ['SIGTERM'], '子进程已退就不该补刀');
+
+        child.signalCode = null;
+        pending = () => child.kill('SIGKILL');
+        target.emit('SIGTERM');
+        target.emit('SIGINT');
+        assert.deepEqual(child.kills.slice(-2), ['SIGKILL', 'SIGKILL'], '第二次终止信号不必再等宽限期');
+    });
+
+    it('子进程退出时取消兜底定时器', () => {
+        const target = fakeTarget();
+        const cancelled = [];
+        const forwarder = createSignalForwarder(target, {
+            schedule: () => 'timer',
+            cancel: (timer) => cancelled.push(timer)
+        });
+        const child = fakeChild();
+        forwarder.track(child);
+
+        target.emit('SIGTERM');
+        child.emit('exit', 0, null);
+
+        assert.deepEqual(cancelled, ['timer'], '退出之后兜底定时器要收掉');
     });
 
     it('第一次把原信号转给子进程，再收到终止信号就升级强杀', () => {
@@ -353,6 +421,7 @@ describe('standalone 信号编排', () => {
         target.emit('SIGTERM');
 
         assert.deepEqual(child.kills, [], '死了就别再发信号');
+        assert.equal(target.listenerCount('SIGTERM'), 1, '顺手摘监听会把后面的停机变成默认退出');
     });
 
     it('三类终止信号在拿到子进程之前就已经挂好', () => {
@@ -444,6 +513,10 @@ describe('standalone 资源同步', () => {
     });
 
     it('拷贝失败时不留哨兵，下一次会重拷', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('Windows 的 chmod 只动写权限，造不出读拒绝');
+            return;
+        }
         if (typeof process.getuid === 'function' && process.getuid() === 0) {
             t.skip('root 下 chmod 挡不住读，这条注入不成立');
             return;
@@ -484,6 +557,73 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('只收掉死进程留下的临时目录，不碰别人正在写的那一份', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('按 pid 判活是 POSIX 语义');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-sweep-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const standaloneDir = path.join(root, 'standalone');
+            // 一个「别的活进程」正在用的临时目录（pid 1 一定活着），一个早就没主的残骸。
+            await mkdir(path.join(standaloneDir, 'public.copying-1'), { recursive: true });
+            await mkdir(path.join(standaloneDir, 'public.copying-999999'), { recursive: true });
+            await writeFile(path.join(standaloneDir, 'public.copying-999999', 'junk.txt'), 'junk');
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(path.join(standaloneDir, 'public.copying-1')).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '别人正在拷的目录不许动'
+            );
+            assert.equal(
+                await stat(path.join(standaloneDir, 'public.copying-999999')).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '死进程留下的残骸要收掉，否则每次崩溃都在产物树里堆一份全量副本'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('目标是符号链接时不写穿到链接目标', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-link-'));
+        try {
+            const source = path.join(root, 'public');
+            const outside = path.join(root, 'user-assets');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await mkdir(outside, { recursive: true });
+            await writeFile(path.join(outside, 'keep.txt'), 'precious');
+            await mkdir(path.dirname(destination), { recursive: true });
+            await symlink(outside, destination);
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await readFile(path.join(outside, 'keep.txt'), 'utf8'),
+                'precious',
+                '链接目标里的文件不能被覆盖'
+            );
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+            assert.equal((await lstat(destination)).isSymbolicLink(), false, '产物位置应该落成真目录');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('哨兵还在但目标被删了也要重拷', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-gone-'));
         try {
@@ -518,8 +658,8 @@ function isAlive(pid) {
     try {
         process.kill(pid, 0);
         return true;
-    } catch {
-        return false;
+    } catch (error) {
+        return error?.code === 'EPERM';
     }
 }
 
