@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { createSignalForwarder } from './child-signal-forwarder.mjs';
+import { isMainModule } from './command-center-utils.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_TEST_TIMEOUT_MS = 60_000;
 export const DEFAULT_TEST_CONCURRENCY = 2;
@@ -228,6 +228,6 @@ function main() {
     attachChildTermination(child, { forwarder, target: process });
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url, process.argv[1])) {
     main();
 }

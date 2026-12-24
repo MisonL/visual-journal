@@ -14,19 +14,19 @@ const RUN_LOCAL_FINAL_GATE = process.env.GPT_IMAGE_RUN_LOCAL_FINAL_GATE === '1';
 
 describe('local gate command runner shutdown', () => {
     it('子进程吞掉 SIGTERM 时超时收尾升级强杀', async () => {
-        // 3 秒后自己退出：拿不到 SIGKILL 时这条用例最多等 3 秒就会红，不会拖满测试超时。
+        // 12 秒后自己退出：拿不到 SIGKILL 时这条用例会等 12 秒再红，但仍远短于测试超时。
         const result = await runCommandAsync(
             process.execPath,
-            ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 3000)"],
-            // 超时给到 1.5 秒：并发跑测试时子进程启动可能就要几百毫秒，
-            // 太紧会在「还没装好 SIGTERM 处理器」之前就把信号发出去，测不到升级路径。
-            { timeoutMs: 1500, killGraceMs: 500 }
+            ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 12000)"],
+            // 超时给到 4 秒：满载时 `node -e` 冷启动可能就要一秒以上，窗口太窄会在
+            // 「还没装好 SIGTERM 处理器」之前就把信号发出去，测不到升级路径。
+            { timeoutMs: 4000, killGraceMs: 1000 }
         );
 
         assert.equal(result.ok, false);
         assert.equal(result.signal, 'SIGKILL', '只发 SIGTERM 的话这条 gate 会一直挂着');
         assert.ok(result.elapsed_ms < 10_000, `超时收尾没有封顶，实际耗时 ${result.elapsed_ms}ms`);
-        assert.ok(result.elapsed_ms >= 1500, `没等满超时就被提前结束：${result.elapsed_ms}ms`);
+        assert.ok(result.elapsed_ms >= 4000, `没等满超时就被提前结束：${result.elapsed_ms}ms`);
     });
 });
 

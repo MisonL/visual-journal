@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -6,7 +7,17 @@ const DEFAULT_MAX_BUFFER = 20 * 1024 * 1024;
 const DEFAULT_FETCH_TIMEOUT_MS = 5000;
 
 export function isMainModule(moduleUrl, argvPath) {
-    return Boolean(argvPath) && moduleUrl === pathToFileURL(resolve(argvPath)).href;
+    if (!argvPath) return false;
+    const invoked = resolve(argvPath);
+    if (moduleUrl === pathToFileURL(invoked).href) return true;
+    // 路径里只要有一截符号链接（macOS 的 /tmp、~/code -> /Volumes/...、外挂卷别名），
+    // Node 就会把模块 URL 规范成真实路径，而 argv[1] 不会。只比原始路径的话，入口守卫
+    // 判假、脚本什么都不做就以 0 退出——门禁会「通过」，部署/诊断会静默空跑。
+    try {
+        return moduleUrl === pathToFileURL(realpathSync(invoked)).href;
+    } catch {
+        return false;
+    }
 }
 
 export function runCommand(command, args = [], options = {}) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { commandFailureMessage, parseJsonPayload, printJson } from './command-center-utils.mjs';
+import { isMainModule } from './command-center-utils.mjs';
 import { createFixtureServer } from './local-image-upstream-fixture.mjs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -282,7 +283,7 @@ function readHost(value) {
 
 // 只有被当成脚本跑时才启动整条 gate：模块一被 import 就打出几十秒的真实流程，
 // 会让任何想复用它的调用（包括测试）都变成一次隐式冒烟。
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url, process.argv[1])) {
     main().catch((error) => {
         printJson({ ok: false, error: error instanceof Error ? error.message : String(error) });
         process.exit(1);

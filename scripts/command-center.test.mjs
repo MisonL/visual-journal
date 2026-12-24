@@ -6,7 +6,13 @@ import {
     parseDockerInspectContainer,
     summarizeDockerMounts
 } from './cleanup-docker-fixtures.mjs';
-import { fetchJsonWithTimeout, parseJsonPayload, pickFailureOutput, runCommand } from './command-center-utils.mjs';
+import {
+    fetchJsonWithTimeout,
+    isMainModule,
+    parseJsonPayload,
+    pickFailureOutput,
+    runCommand
+} from './command-center-utils.mjs';
 import {
     assertDeploymentImageIdentity,
     assertComposeImageAutoCleanupDeploymentAllowed,
@@ -35,14 +41,37 @@ import { buildVerifyPlan } from './verify.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const deployLocalScriptPath = fileURLToPath(new URL('./deploy-local.mjs', import.meta.url));
+
+describe('entry point guard', () => {
+    it('符号链接路径也要认得出自己是被直接执行的', async () => {
+        const root = await mkdtemp(path.join(os.tmpdir(), 'gate-entry-'));
+        try {
+            const realDir = path.join(root, 'real');
+            await mkdir(realDir, { recursive: true });
+            const script = path.join(realDir, 'probe.mjs');
+            await writeFile(script, 'export const ok = 1;\n');
+            const linkDir = path.join(root, 'link');
+            await symlink(realDir, linkDir);
+            const linked = path.join(linkDir, 'probe.mjs');
+            const moduleUrl = pathToFileURL(await realpath(linked)).href;
+
+            // argv[1] 是走符号链接给出的路径，模块 URL 已被 Node 规范成真实路径。
+            assert.equal(isMainModule(moduleUrl, linked), true, '符号链接下守卫必须仍然成立');
+            assert.equal(isMainModule(moduleUrl, path.join(root, 'missing.mjs')), false, '别的脚本不该被认领');
+            assert.equal(isMainModule(moduleUrl, undefined), false);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('Command center scripts', () => {
     it('exposes a small stable administrator command set', () => {
