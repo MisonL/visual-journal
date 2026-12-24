@@ -2418,13 +2418,18 @@ describe('entry guard wiring', () => {
         ['scripts/smoke-image-upstream-real.mjs', 'IMAGE_REAL_SMOKE'],
         // 这个脚本按 package.json 的形态跑（--import tsx）：裸 node 连它自己要 import 的
         // `@/lib` 别名都解不开，那种失败挡在守卫之前，证明不了入口有没有执行。
-        ['scripts/smoke-image-upstream-compat.mjs', 'tsx']
+        ['scripts/smoke-image-upstream-compat.mjs', 'tsx'],
+        // 它成功时过去一个字都不打，跟「守卫判假」的形状一模一样，ci.yml 的 lint:scripts
+        // 会静默变绿；现在它会打一行汇总，正半按这行钉。
+        ['scripts/check-node-syntax.mjs', 'Syntax check finished']
     ]) {
-        it(`作为命令跑 ${rel} 必须真的动起来`, async () => {
+        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 55_000 }, async () => {
             // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
             const script = path.join(repoRoot, rel);
             const args = expect === 'tsx' ? ['--import', 'tsx', script] : [script, '--help'];
-            const result = await runNode(args, repoRoot, { timeoutMs: 120_000 });
+            // 子进程预算必须明显小于 CI 的 --test-timeout=60000：外层先到会做成一条
+            // 「test timed out」的红，断言根本没机会说话。实测这个冒烟只要 1.2 秒。
+            const result = await runNode(args, repoRoot, { timeoutMs: 30_000 });
             const output = (result.stdout + result.stderr).trim();
 
             // 要挡的形状是「守卫判假 → 零输出、退出码 0」：门禁会把它读成通过。
@@ -2439,9 +2444,14 @@ describe('entry guard wiring', () => {
                 );
                 assert.equal(result.code, 0, `作为命令跑 ${rel} 退出码 ${result.code}：${output.slice(0, 200)}`);
             }
-            if (expect === 'IMAGE_REAL_SMOKE') {
+            if (expect && expect !== 'tsx') {
                 assert.notEqual(result.code, -2, `作为命令跑 ${rel} 被超时杀掉，不是自己跑完`);
-                assert.match(output, new RegExp(expect), 'usage 该点名可配的环境变量');
+                assert.equal(result.code, 0, `作为命令跑 ${rel} 退出码 ${result.code}：${output.slice(0, 200)}`);
+                assert.match(
+                    output,
+                    new RegExp(expect),
+                    `作为命令跑 ${rel} 没打出它跑完的标记：${output.slice(0, 160)}`
+                );
             }
         });
     }

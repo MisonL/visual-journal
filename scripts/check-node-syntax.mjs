@@ -31,16 +31,20 @@ function listScriptFilesUnder(dir) {
 // 守卫：这段会扫全仓并可能 process.exit(1)，被 import 一次就把宿主测试进程掐死。
 if (isMainModule(import.meta.url, process.argv[1])) {
     let failed = false;
+    let checked = 0;
     for (const file of listScriptFiles()) {
         const result = spawnSync(process.execPath, ['--check', file.path], {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe']
         });
+        checked += 1;
         if (result.status === 0) continue;
         failed = true;
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
         console.error(output || `Syntax check failed: ${file.label}`);
     }
 
+    // 全过时也要留一行：守卫判假同样是「零输出、退出码 0」，没有这行门禁分不出两者。
+    console.log(`Syntax check finished: ${checked} file(s), ${failed ? 'failures reported' : 'all passed'}`);
     if (failed) process.exit(1);
 }

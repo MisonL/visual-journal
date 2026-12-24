@@ -161,11 +161,10 @@ async function readSseImages(response, expectedTypes) {
     // 字节整等，那是去重之前写的断言，实测恒红（而它不在 CI 覆盖里，一直没人看见）。
     // done 里各字段该按什么契约校验登记为待决项，不凭猜补。
     const completed = events.filter((event) => event.type === 'completed');
-    // 服务的 completed 事件是把图片字段平铺在事件上（image-stream-service.ts:307-315），
-    // 上游透传形状又可能是 images 数组，两种都收。
-    const payloads = completed.flatMap((event) =>
-        Array.isArray(event.images) ? event.images : event.image ? [event.image] : event.b64_json ? [event] : []
-    );
+    // 服务的 completed 事件把图片字段平铺在事件本身上（src/lib/image-stream-service.ts:306-315，
+    // b64_json 在 309）；带 images[] 的是 done，而 done 按契约不带负载（:438 起的说明），
+    // 所以这里只认平铺那一种，不去猜不存在的形状。
+    const payloads = completed.filter((event) => typeof event.b64_json === 'string' && event.b64_json);
     assert.ok(payloads.length > 0, '流里没有带图片负载的 completed 事件');
     assertPngPayload(payloads[0].b64_json, 'SSE completed 事件');
     return events;
