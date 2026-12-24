@@ -2298,3 +2298,66 @@ function readRequestText(request) {
         request.on('error', reject);
     });
 }
+
+describe('entry guard wiring', () => {
+    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const runNode = (args, cwd) =>
+        new Promise((resolve) => {
+            const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+            let stdout = '';
+            let stderr = '';
+            child.stdout.on('data', (chunk) => {
+                stdout += chunk;
+            });
+            child.stderr.on('data', (chunk) => {
+                stderr += chunk;
+            });
+            child.on('error', () => resolve({ code: -1, stdout: '', stderr: '' }));
+            child.on('close', (code) => resolve({ code, stdout, stderr }));
+        });
+    const moduleUrl = (file) => `file://${file}`;
+
+    // 守卫的两半都要钉住：被 import 时不许执行（否则测试一 import 就打线上接口），
+    // 被当成命令跑时必须要真的执行（否则符号链接路径下又是「什么都不做但以 0 退出」）。
+    const silentOnImport = [
+        'scripts/check-install-script-policy.mjs',
+        'scripts/npm-install-policy.mjs',
+        'scripts/dependency-installation.mjs',
+        'scripts/keepalive-hf-space.mjs',
+        'scripts/docker-entrypoint.mjs'
+    ];
+    for (const rel of silentOnImport) {
+        it(`只 import ${rel} 不该执行入口`, async () => {
+            const file = path.join(repoRoot, rel);
+            const result = await runNode(
+                ['--input-type=module', '-e', `await import(${JSON.stringify(moduleUrl(file))});`],
+                repoRoot
+            );
+
+            assert.equal(
+                `${result.stdout}${result.stderr}`.trim(),
+                '',
+                `import ${rel} 产生了输出或报错，说明入口被执行了`
+            );
+        });
+    }
+
+    it('作为命令跑 check-install-script-policy 必须真出报告', async () => {
+        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot);
+
+        assert.match(result.stdout, /"ok"/, '守卫判假时这里一个字都不会打，退出码却还是 0');
+    });
+
+    it('符号链接路径下作为命令跑 npm-install-policy 也要真出报告', async () => {
+        const dir = await mkdtemp(path.join(os.tmpdir(), 'gipc-guard-symlink-'));
+        try {
+            const link = path.join(dir, 'repo');
+            await symlink(repoRoot, link, 'dir');
+            const result = await runNode(['scripts/npm-install-policy.mjs'], link);
+
+            assert.match(result.stdout, /"ok"/, '旧写法在这里输出 0 行、退出码 0，看着像检查通过');
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+});

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { isMainModule } from './command-center-utils.mjs';
 import { readPositiveIntegerEnv } from './env-utils.mjs';
 import { validateSpaceUrl } from './hf-space-doctor-utils.mjs';
+import { isMainModule } from './command-center-utils.mjs';
 
 const DEFAULT_SPACE_URL = 'https://misonl-visual-journal.hf.space';
 const KEEPALIVE_USER_AGENT = 'visual-journal-keepalive/1.0';

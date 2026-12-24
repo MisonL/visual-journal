@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { isMainModule } from './command-center-utils.mjs';
 import { spawnSync } from 'node:child_process';
+import { isMainModule } from './command-center-utils.mjs';
 
 export const STRICT_ALLOW_SCRIPTS_CONFIG_KEY = 'strict-allow-scripts';
 export const NPM_INSTALL_POLICY_CHECK_COMMAND = 'npm run npm-install-policy:check';

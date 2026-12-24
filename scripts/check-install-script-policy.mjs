@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-import { isMainModule } from './command-center-utils.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainModule } from './command-center-utils.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { isMainModule } from './command-center-utils.mjs';
 import http from 'node:http';
+import { isMainModule } from './command-center-utils.mjs';
 
 export const FIXTURE_IMAGE_BASE64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
