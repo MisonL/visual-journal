@@ -33,8 +33,9 @@ const tokenAccessFailures = new Map<string, AccessFailureState>();
 
 function pruneExpiredAccessFailures(now: number, force = false) {
     // 时钟回拨时 lastPruneAtMs 在未来，也该允许清理，否则 prune 会停摆到回拨量 + 60s。
-    // 顺带说明残留：blockedUntil 是绝对时间戳，回拨会顺带拉长已经生效的封禁、前跳会提前解封；
-    // 判定本身（blockedUntil > now）不受影响，这里不为时钟抖动再加一层折算。
+    // 已知残留（记录，不修）：blockedUntil 与 firstFailedAt 都是绝对时间戳，整机时钟回拨会把
+    // 已生效的封禁和计数窗口一起拉长，前跳则会提前解封、并把窗口内计数当过期清掉（等于送一轮
+    // 新预算）。这里不加折算：判定本身始终自洽，而能任意调系统时钟的本来就是本机管理员。
     if (!force && now >= lastPruneAtMs && now - lastPruneAtMs < ACCESS_FAILURE_PRUNE_INTERVAL_MS) return;
     lastPruneAtMs = now;
     for (const bucket of [accessFailures, tokenAccessFailures]) {
@@ -61,9 +62,11 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
     // token 全局桶在 100 次就锁死该 token，每个 token 最多贡献 10 个封禁键，背后至少 51 个
     // 真实存在、设了访问码的 token。把表填过触发线（2*limit）还得再 ~1500 个「只失败一次」
     // 的键，同一 token 锁死前能贡献约 100 个，再加 ~15 个 token。
-    // 合计 ≥6510 次失败、≥66 个真实 token；失败可以摊到前后各一个窗口（≈30 分钟）里，
-    // 最低速率 ~3.6 次/秒，比「洪水即可解锁」高约三个量级。伪造 XFF 只让来源维度变便宜，
-    // token 数才是瓶颈。属可接受的残留。
+    // 合计 ≥6510 次失败、≥66 个真实 token；填充键与封禁都得在裁剪那一刻还活着，所以整场洪水
+    // 要挤进一个 15 分钟窗口，最低速率 ≈7.2 次/秒。对照：若没有「活跃封禁占一半」这条预留，
+    // 灌满 1001 个一次性键（≈1001 次失败、≈11 个 token）就能挤掉最老的封禁，现在成本约是它的
+    // 6.5 倍——不是数量级差，真正的门槛是必须有 ~66 个真实存在、设了访问码的分享被逐个打到锁定。
+    // 伪造 XFF 只让来源维度变便宜，token 数才是瓶颈。属可接受的残留。
     if (bucket.size <= limit * 2) return;
     const inWindow: string[] = [];
     const activeBlocks: string[] = [];

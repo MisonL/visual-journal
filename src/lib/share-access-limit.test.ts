@@ -15,7 +15,7 @@ import {
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 
-const MAX_TRACKED = 1000;
+const MAX_TRACKED = MAX_TRACKED_ACCESS_FAILURE_KEYS_FOR_TESTS;
 
 describe('share access failure buckets', () => {
     afterEach(() => {
@@ -170,19 +170,19 @@ describe('share access failure buckets', () => {
         // 先把节流计时器推到「刚刚扫过」，让 prune 不插手，只看裁剪自己的上界。
         primeAccessFailureForTests('warm-key', { count: 1, firstFailedAt: now });
         isAccessBlocked('warm-key', 'warm-token', now);
+        const limit = MAX_TRACKED;
         let peak = 0;
-        for (let index = 0; index < 5000; index += 1) {
+        // 次数跟着常量走：常量调大也一定能撞到触发线，不会出现「循环没跑够所以没裁」的静默失效。
+        for (let index = 0; index < limit * 5; index += 1) {
             recordAccessFailure(`flood-key-${index}`, `flood-token-${index}`, now);
             peak = Math.max(peak, accessFailureBucketCountForTests());
         }
 
-        // 触发线是 2*limit，插入后立刻裁回 limit+1：任何时刻表都不该越过触发线，
-        // 把触发线放宽（例如 3*limit）这里就会顶到新的峰值而变红。
-        const limit = MAX_TRACKED_ACCESS_FAILURE_KEYS_FOR_TESTS;
-        // 上界：任何时刻都不许越过触发线（2*limit），放宽触发线就直接顶到这里。
+        // 每次调用返回后的可观测峰值（调用内部插入先于裁剪，瞬时能到 2*limit+1）：
+        // 触发线是 2*limit，插入后立刻裁回 limit+1。放宽触发线到 3*limit 这里就会顶到 3*limit 而变红。
         assert.ok(peak <= limit * 2, `表大小峰值 ${peak} 越过了触发线`);
-        // 下界：证明这条洪水确实裁过（裁完是 limit+1），否则上面的上界可能被「根本没长起来」蒙过去。
-        assert.ok(peak >= limit + 1, `峰值 ${peak} 连裁剪目标都没到，这条断言就失去意义了`);
+        // 结尾必须真的裁过：没裁的话表会一直长到 limit*5，这里和上面的上界都会红。
+        assert.equal(accessFailureBucketCountForTests(), limit + 1, '洪水结束时表应正好在裁剪目标上');
     });
 
     it('reserves capacity for in-window sources when active blocks fill the table', () => {
