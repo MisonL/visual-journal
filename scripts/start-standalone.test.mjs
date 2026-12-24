@@ -1,6 +1,8 @@
+import { copyIfPresent, createSignalForwarder } from './start-standalone.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -112,25 +114,22 @@ describe('standalone 监听地址', () => {
 });
 
 describe('standalone 终止信号', () => {
-    it('启动阶段的 SIGTERM 不会留下占端口的子进程', async () => {
+    it('启动早期收到 SIGTERM 不会留下活着的 server.js 子进程', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-early-'));
         const pidMarker = path.join(root, 'child-pid.txt');
         const standaloneDir = path.join(root, '.next', 'standalone');
         try {
             await mkdir(standaloneDir, { recursive: true });
-            await mkdir(path.join(root, 'public'), { recursive: true });
-            await mkdir(path.join(root, '.next', 'static'), { recursive: true });
-            // 稀疏大文件：拷贝要真读写，够把信号塞进「已装监听、尚未 spawn」的那一拍。
-            await writeFile(path.join(root, 'public', 'bulk.bin'), '');
-            await truncate(path.join(root, 'public', 'bulk.bin'), 128 * 1024 * 1024);
-            await writeFile(path.join(root, '.next', 'static', 'bulk.bin'), '');
-            await truncate(path.join(root, '.next', 'static', 'bulk.bin'), 128 * 1024 * 1024);
+            // 假 server.js：只报自己的 pid，不装任何信号监听（真 next-server 也一样，
+            // 收到 SIGTERM 走默认处置直接死）。
             await writeFile(
                 path.join(standaloneDir, 'server.js'),
                 `import { writeFileSync } from 'node:fs';
                  writeFileSync(process.env.CHILD_PID_MARKER, String(process.pid));
                  setInterval(() => {}, 1000);`
             );
+            await mkdir(path.join(root, 'public'), { recursive: true });
+            await writeFile(path.join(root, 'public', 'bulk.bin'), '');
 
             const wrapper = spawn(process.execPath, [scriptPath], {
                 cwd: root,
@@ -144,13 +143,11 @@ describe('standalone 终止信号', () => {
                 stdio: 'ignore'
             });
             try {
-                // 目标 public 目录出现 = 第一份拷贝已开工，第二份还没跑，子进程必然还没 spawn。
-                await waitFor(() =>
-                    stat(path.join(standaloneDir, 'public')).then(
-                        () => true,
-                        () => false
-                    )
-                );
+                // 不等任何阶段标记：信号落在「还没 spawn」还是「已经 spawn」都算，两条路径
+                // 必须给出同一个结果 —— 包装进程按信号退出，且不留活着的子进程。
+                // 「监听装在本进程 spawn 之前」这一顺序本身只有几微秒窗口，外部无法确定性地
+                // 命中，只能靠 startStandalone 的 onChild 回调在结构上保证，不在这里假装能测。
+                await new Promise((resolve) => setTimeout(resolve, 50));
                 wrapper.kill('SIGTERM');
 
                 await waitForExit(wrapper);
@@ -160,7 +157,11 @@ describe('standalone 终止信号', () => {
                     await waitFor(() => !isAlive(pid), 8000, '子进程还活着，端口被占住了');
                 }
             } finally {
-                if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+                if (wrapper.exitCode === null && wrapper.signalCode === null) {
+                    wrapper.kill('SIGKILL');
+                    await waitForExit(wrapper, 3000);
+                }
+                await killRecordedChild(pidMarker);
             }
         } finally {
             await rm(root, { recursive: true, force: true });
@@ -170,40 +171,232 @@ describe('standalone 终止信号', () => {
     it('把 SIGTERM 转发给 server.js 子进程', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-signal-'));
         const marker = path.join(root, 'marker.txt');
-        const wrapper = spawn(process.execPath, [scriptPath], {
-            cwd: root,
-            env: {
-                ...process.env,
-                START_STANDALONE_SKIP_ENV_FILES: '1',
-                SIGNAL_MARKER: marker,
-                HOSTNAME: '127.0.0.1',
-                PORT: '0'
-            },
-            stdio: 'ignore'
-        });
         try {
+            // 先把产物写好再 spawn：包装进程第一件事就是 exists(server.js)，
+            // 反过来会撞成「未找到 standalone 构建产物」，变成看调度快慢的运气活。
             await mkdir(path.join(root, '.next', 'standalone'), { recursive: true });
             await writeFile(
                 path.join(root, '.next', 'standalone', 'server.js'),
                 // 先装好 SIGTERM 监听再上报 started：反过来的话，父进程在「已经看到
                 // started、子进程却还没装监听」的窗口里发信号，子进程会被默认行为直接杀掉，
-                // marker 永远停在 started，测试就变成看机器负载的运气活。
+                // marker 永远停在 started，测试同样变成看负载的运气活。
                 `import { writeFileSync } from 'node:fs';
                  process.on('SIGTERM', () => { writeFileSync(process.env.SIGNAL_MARKER, 'term'); process.exit(0); });
+                 writeFileSync(process.env.CHILD_PID_MARKER, String(process.pid));
                  writeFileSync(process.env.SIGNAL_MARKER, 'started');
                  setInterval(() => {}, 1000);`
             );
-            // 子进程启动后再给包装进程发信号；不转发的话子进程会继续活着（被过继给 PID 1）。
-            await waitForText(marker, 'started');
-            wrapper.kill('SIGTERM');
-            await new Promise((resolve) => wrapper.on('exit', resolve));
-            await waitForText(marker, 'term');
+
+            const wrapper = spawn(process.execPath, [scriptPath], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    START_STANDALONE_SKIP_ENV_FILES: '1',
+                    SIGNAL_MARKER: marker,
+                    CHILD_PID_MARKER: path.join(root, 'child-pid.txt'),
+                    HOSTNAME: '127.0.0.1',
+                    PORT: '0'
+                },
+                stdio: 'ignore'
+            });
+            try {
+                // 子进程启动后再给包装进程发信号；不转发的话子进程会继续活着（被过继给 PID 1）。
+                await waitForText(marker, 'started');
+                wrapper.kill('SIGTERM');
+                await waitForExit(wrapper);
+                await waitForText(marker, 'term');
+            } finally {
+                if (wrapper.exitCode === null && wrapper.signalCode === null) {
+                    wrapper.kill('SIGKILL');
+                    await waitForExit(wrapper, 3000);
+                }
+                await killRecordedChild(path.join(root, 'child-pid.txt'));
+            }
         } finally {
-            if (!wrapper.killed) wrapper.kill('SIGKILL');
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('子进程被信号杀死时，包装进程按同款信号退出', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-die-'));
+        const marker = path.join(root, 'marker.txt');
+        try {
+            await mkdir(path.join(root, '.next', 'standalone'), { recursive: true });
+            // 子进程自己了断（OOM、外部 kill 的等价形态），没机会被包装进程 kill()。
+            await writeFile(
+                path.join(root, '.next', 'standalone', 'server.js'),
+                `import { writeFileSync } from 'node:fs';
+                 writeFileSync(process.env.SIGNAL_MARKER, 'started');
+                 process.kill(process.pid, 'SIGTERM');`
+            );
+
+            const wrapper = spawn(process.execPath, [scriptPath], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    START_STANDALONE_SKIP_ENV_FILES: '1',
+                    SIGNAL_MARKER: marker,
+                    HOSTNAME: '127.0.0.1',
+                    PORT: '0'
+                },
+                stdio: 'ignore'
+            });
+            try {
+                await waitForText(marker, 'started');
+                // 包装进程得把「子进程死于 SIGTERM」原样传出去，否则 systemd / docker /
+                // $? 看到的是干净退出 0，该重启的时候不重启。
+                await waitForExit(wrapper);
+                assert.equal(wrapper.signalCode, 'SIGTERM', '包装进程要按同款信号退出');
+                assert.equal(wrapper.exitCode, null, '不能把异常退出报成退出码 0');
+            } finally {
+                if (wrapper.exitCode === null && wrapper.signalCode === null) {
+                    wrapper.kill('SIGKILL');
+                    await waitForExit(wrapper, 3000);
+                }
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('子进程正常退出时，包装进程沿用它的退出码', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-code-'));
+        try {
+            await mkdir(path.join(root, '.next', 'standalone'), { recursive: true });
+            await writeFile(path.join(root, '.next', 'standalone', 'server.js'), 'process.exit(3);');
+
+            const wrapper = spawn(process.execPath, [scriptPath], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    START_STANDALONE_SKIP_ENV_FILES: '1',
+                    HOSTNAME: '127.0.0.1',
+                    PORT: '0'
+                },
+                stdio: 'ignore'
+            });
+            try {
+                await waitForExit(wrapper);
+                assert.equal(wrapper.exitCode, 3, '退出码要透传');
+            } finally {
+                if (wrapper.exitCode === null && wrapper.signalCode === null) {
+                    wrapper.kill('SIGKILL');
+                    await waitForExit(wrapper, 3000);
+                }
+            }
+        } finally {
             await rm(root, { recursive: true, force: true });
         }
     });
 });
+
+describe('standalone 信号编排', () => {
+    function fakeTarget() {
+        const target = new EventEmitter();
+        target.pid = 4242;
+        target.kills = [];
+        target.kill = (_pid, signal) => {
+            target.kills.push(signal);
+            return true;
+        };
+        return target;
+    }
+
+    it('子进程还没起来时按信号原样退出，不留着监听空等', () => {
+        const target = fakeTarget();
+        createSignalForwarder(target);
+
+        target.emit('SIGTERM');
+
+        assert.deepEqual(target.kills, ['SIGTERM'], '要把信号按默认语义抛回给自己');
+        assert.equal(target.listenerCount('SIGTERM'), 0, '抛回去之前必须先摘掉自己的监听');
+    });
+
+    it('子进程起来后把信号原样转给它', () => {
+        const target = fakeTarget();
+        const forwarder = createSignalForwarder(target);
+        const kills = [];
+        forwarder.track({ killed: false, kill: (signal) => kills.push(signal) });
+
+        target.emit('SIGINT');
+        target.emit('SIGTERM');
+
+        assert.deepEqual(kills, ['SIGINT', 'SIGTERM'], '终止信号要转给子进程');
+        assert.deepEqual(target.kills, [], '已经有子进程了，包装进程不该自尽');
+    });
+
+    it('监听在拿到子进程之前就装好', () => {
+        const target = fakeTarget();
+        createSignalForwarder(target);
+
+        assert.equal(target.listenerCount('SIGTERM'), 1);
+        assert.equal(target.listenerCount('SIGINT'), 1);
+    });
+});
+
+describe('standalone 资源同步', () => {
+    it('已存在的源文件被改写后会重新拷贝', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-sync-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'logo.txt'), 'v1');
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'logo.txt'), 'utf8'), 'v1');
+
+            // 第二次调用必须走快路径（不重拷），否则冷启动又回到整棵拷贝的老开销。
+            await writeFile(path.join(destination, 'logo.txt'), 'cached');
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'logo.txt'), 'utf8'), 'cached', '没变化时应跳过');
+
+            // 改写内容只动文件 mtime，不动父目录 mtime：只看顶层 mtime 的判据会永远跳过。
+            const future = new Date(Date.now() + 60_000);
+            await writeFile(path.join(source, 'logo.txt'), 'v2');
+            await utimes(path.join(source, 'logo.txt'), future, future);
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'logo.txt'), 'utf8'), 'v2', '内容改了要重拷');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('缺哨兵时重拷，被中断的半棵树不会被当成最新', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-half-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'a');
+            await writeFile(path.join(source, 'b.txt'), 'b');
+            await copyIfPresent(source, destination);
+            assert.equal(await stat(`${destination}.synced`).then(() => true), true, '拷完要有哨兵');
+
+            // 模拟中断：目标文件数与源一致、mtime 比源还新，但没有哨兵（拷贝没跑完）。
+            await rm(`${destination}.synced`, { force: true });
+            await writeFile(path.join(destination, 'a.txt'), 'truncated');
+            const future = new Date(Date.now() + 60_000);
+            await utimes(path.join(destination, 'a.txt'), future, future);
+            await utimes(path.join(destination, 'b.txt'), future, future);
+            await copyIfPresent(source, destination);
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'a', '半棵树必须重拷');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});
+
+/** 回归时别把假 server.js 留成孤儿进程：按 pid 标记兜底收掉。 */
+async function killRecordedChild(pidMarker) {
+    const pid = Number(await readFile(pidMarker, 'utf8').catch(() => ''));
+    if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
+        try {
+            process.kill(pid, 'SIGKILL');
+        } catch {
+            // 已经退出了
+        }
+    }
+}
 
 function isAlive(pid) {
     try {

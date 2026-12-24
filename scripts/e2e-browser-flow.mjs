@@ -211,7 +211,20 @@ async function main() {
         });
         if (problems.length > 0) process.exitCode = 1;
     } finally {
-        if (server) server.kill('SIGKILL');
+        if (server && server.exitCode === null && server.signalCode === null) {
+            // SIGKILL 不可捕获：直接杀会把真 next-server 过继给 PID 1，继续占着 appPort。
+            // 先发可转发的 SIGTERM，等不到退出再兜底 SIGKILL。
+            server.kill('SIGTERM');
+            const exited = await new Promise((resolve) => {
+                const timer = setTimeout(() => resolve(false), 5000);
+                timer.unref();
+                server.once('exit', () => {
+                    clearTimeout(timer);
+                    resolve(true);
+                });
+            });
+            if (!exited) server.kill('SIGKILL');
+        }
         await new Promise((resolve) => fixture.close(resolve));
     }
 }
