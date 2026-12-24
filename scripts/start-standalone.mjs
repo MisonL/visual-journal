@@ -392,8 +392,9 @@ async function releaseSyncLock(lockPath, identity) {
 }
 
 export async function copyIfPresent(source, destination, options = {}) {
-    // hooks 是给测试留的注入点（beforeSwap / beforeInstall / afterInstall / beforeMove /
-    // afterMove / beforeRelease），生产调用一律不传：
+    // hooks 是给测试留的注入点（beforeSwap / beforeInstall / afterInstall / afterStamp /
+    // beforeMove / afterMove / beforeRelease），生产调用一律不传；afterStamp 只在会写哨兵的
+    // 那条路上执行（源指纹拿不到时整段跳过，那种形状本来也不写哨兵）：
     // 交换段的竞态分支没法在单进程里自然撞出来，不留口子就只能「改了也不会有人红」。
     const { lockWaitMs = SYNC_LOCK_WAIT_MS, hooks = null } = options;
     if (!(await exists(source))) return;
@@ -477,7 +478,44 @@ async function journalEntry(journalPath, name, ino = null) {
     await writeJournalLines(journalPath, [...names, line]);
 }
 
-/** 拷完之后把 staging 里所有目录补上属主写位（文件位不动，保持与源一致）。 */
+/**
+ * 交换收尾：目标位还是真目录就说明服务有得用，旧树直接丢；目标位空了就把它挪回去（丢了
+ * 服务就没有静态资源，光「留着另一份名字」并不会让 next-server 找到图），并撤掉哨兵让
+ * 下一次一定重拷；目标位被文件/符号链接占住时不盖，留在原地交给下一次启动。
+ */
+async function settleRetired({ destination, retired, staging, journalPath, stamp }) {
+    const names = [path.basename(staging), path.basename(retired)];
+    if (await isRealDirectory(destination)) {
+        await rm(retired, { recursive: true, force: true }).catch(() => {});
+        await unjournal(journalPath, path.dirname(destination), names);
+        return;
+    }
+    const occupied = await lstat(destination).catch(() => null);
+    if (!occupied) {
+        const back = await rename(retired, destination).then(
+            () => true,
+            (error) => {
+                console.warn(
+                    `[start-standalone] 把 ${path.basename(retired)} 挪回 ${path.basename(destination)} 失败（${error?.code}）`
+                );
+                return false;
+            }
+        );
+        // 挪回去的是旧树，哨兵描述的是没装成的那一轮，必须撤掉，否则下次直接跳过重拷。
+        await rm(stamp, { force: true }).catch(() => {});
+        if (back) await unjournal(journalPath, path.dirname(destination), names);
+        return;
+    }
+    console.warn(
+        `[start-standalone] ${path.basename(destination)} 被非目录占住，保留 ${path.basename(retired)} 交给下一次启动`
+    );
+}
+
+/**
+ * 拷完之后把 staging 里所有目录补上属主写位（文件位不动，保持与源一致）。
+ * 取位时按 0o777 截，setgid/sticky 这类高位不跟着带走：产物树不需要继承属组，
+ * 留着反而让「装出去的树能不能删」取决于卷上的组语义。
+ */
 async function ensureWritableDirs(dir) {
     const queue = [dir];
     while (queue.length) {
@@ -684,17 +722,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             // 目标已经是别人的完整镜像了：我们的树没处放，挪开的那份旧树用不上也不能留。
             // 但只有「目标位上确实还有一棵真目录」才允许丢——目标在这中间被并发方整棵删掉时
             // （prebuild 或人工清理），retired 是唯一完整的一份，丢了服务就没有静态资源。
-            if (await isRealDirectory(destination)) {
-                await rm(retired, { recursive: true, force: true }).catch(() => {});
-                await unjournal(journalPath, path.dirname(destination), [
-                    path.basename(staging),
-                    path.basename(retired)
-                ]);
-            } else {
-                console.warn(
-                    `[start-standalone] ${path.basename(destination)} 在交换之间被换走又消失，保留 ${path.basename(retired)} 交给下一次启动`
-                );
-            }
+            await settleRetired({ destination, retired, staging, journalPath, stamp });
             return;
         }
         // 超大目录（指纹拿不到）不写哨兵：宁可每次重拷，也不留下「已经同步」的假凭证。
@@ -749,14 +777,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     // 旧树留到最后清：它只是占地方，不该插在「装好新树」和「记下指纹」中间。
     // 但和上面的出口一样：只有目标位上确实还有一棵真目录才允许丢——写哨兵到收尾之间目标
     // 也可能被并发方整棵删掉（prebuild、人工清理），那时 retired 是唯一完整的一份。
-    if (await isRealDirectory(destination)) {
-        await rm(retired, { recursive: true, force: true }).catch(() => {});
-        await unjournal(journalPath, path.dirname(destination), [path.basename(staging), path.basename(retired)]);
-    } else {
-        console.warn(
-            `[start-standalone] ${path.basename(destination)} 在收尾前又没了，保留 ${path.basename(retired)} 交给下一次启动`
-        );
-    }
+    await settleRetired({ destination, retired, staging, journalPath, stamp });
 }
 
 /** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */

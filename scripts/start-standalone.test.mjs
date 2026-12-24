@@ -1536,9 +1536,17 @@ describe('standalone 资源同步', () => {
             });
 
             assert.equal(
-                await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
+                await readFile(path.join(destination, 'a.txt'), 'utf8').catch(() => null),
                 'v1',
-                '目标位上已经什么都没有时，retired 是唯一完整的一份，丢了服务就没有静态资源'
+                '目标位上已经什么都没有时，目标位空着就要把旧树挪回去，光留在别的名字下服务照样没有静态资源'
+            );
+            assert.equal(
+                await lstat(retired).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '挪回目标位之后不该再留一个同名的旧树'
             );
         } finally {
             await rm(root, { recursive: true, force: true });
@@ -1567,9 +1575,17 @@ describe('standalone 资源同步', () => {
             });
 
             assert.equal(
-                await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
+                await readFile(path.join(destination, 'a.txt'), 'utf8').catch(() => null),
                 'v1',
-                '目标位空了的时候 retired 是唯一完整的一份，收尾也必须留住它'
+                '目标位空了的时候 要把唯一完整的那棵挪回目标位'
+            );
+            assert.equal(
+                await lstat(retired).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '挪回目标位之后不该再留一个同名的旧树'
             );
         } finally {
             await rm(root, { recursive: true, force: true });
