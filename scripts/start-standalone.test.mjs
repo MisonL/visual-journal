@@ -919,6 +919,182 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('挪错锁以后不许盖掉锁位上更新的活锁', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('用例拿 pid 1 伪造活锁属主，pid 判活是 POSIX 语义');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-noclobber-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const lock = `${destination}.syncing`;
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            await writeFile(lock, `${deadPid}\n`);
+            const old = new Date(Date.now() - 120_000);
+            await utimes(lock, old, old);
+
+            await copyIfPresent(source, destination, {
+                lockWaitMs: 2000,
+                hooks: {
+                    beforeMove: async () => {
+                        // 已确认身份与真正 rename 之间，锁位被换成了别人的一份新锁：
+                        // 一次 rename 原子替换，inode 变了但我们已经决定挪它。
+                        const incoming = path.join(root, 'incoming-2.lock');
+                        await writeFile(incoming, '2\n');
+                        await rename(incoming, lock);
+                    },
+                    afterMove: async () => {
+                        // 我们手里那份是别人的新锁，锁位此时又被第三个进程占上。
+                        await writeFile(lock, '3\n');
+                    }
+                }
+            });
+
+            assert.equal((await readFile(lock, 'utf8')).trim(), '3', '别人刚装的锁不能被我们挪回来的那份盖掉');
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('锁被别人接管过以后，释放时不许删掉那一把', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-relock-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const lock = `${destination}.syncing`;
+
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    beforeRelease: async () => {
+                        // 内容照抄我们的 pid，但这是另一个进程重新建的一把（inode 不同）。
+                        const content = await readFile(lock, 'utf8');
+                        await rm(lock, { force: true });
+                        const elsewhere = path.join(root, 'elsewhere.lock');
+                        await writeFile(elsewhere, content);
+                        await rename(elsewhere, lock);
+                    }
+                }
+            });
+
+            assert.equal(
+                await stat(lock).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '身份变了就不是我们那把锁，删它是抢别人的锁'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('交换中途出错时不许把旧树盖回已经装好的新树上', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-norestore-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await copyIfPresent(source, destination);
+            // 源变了才走得到交换段：哨兵没命中才会有「挪开旧树」这一步。
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+
+            const failure = new Error('injected');
+            await assert.rejects(
+                copyIfPresent(source, destination, {
+                    hooks: {
+                        afterInstall: async () => {
+                            // 目标位换成一棵空的占位目录（POSIX 允许把目录 rename 到空目录上），
+                            // 再抛错：此时「无条件把旧树挪回去」会把刚装好的位置顶掉。
+                            await rm(destination, { recursive: true, force: true });
+                            await mkdir(destination, { recursive: true });
+                            throw failure;
+                        }
+                    }
+                }),
+                /injected/
+            );
+
+            // 回滚只能停在「不覆盖」：旧树留在 .old-<pid> 里等下一次清扫。
+            assert.equal(
+                await readFile(path.join(destination, 'a.txt'), 'utf8').catch(() => 'gone'),
+                'gone',
+                '不许把旧树盖到已经占位的目录上'
+            );
+            assert.equal(
+                await stat(`${destination}.old-${process.pid}`).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '回滚要停在「不覆盖」，把旧树留着由下一次清扫处理'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('目标树的 inode 被复用成同一个号时也不能写哨兵', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-reuse-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const stamp = `${destination}.synced`;
+
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    afterInstall: async () => {
+                        // inode 不变、但树里那个已知文件被对手抹掉了：等于目标已经不是我们的树。
+                        await rm(path.join(destination, 'a.txt'), { force: true });
+                    }
+                }
+            });
+
+            assert.equal(
+                await stat(stamp).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '光比 inode 会被内核复用号骗过去'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('中转锁形状以外的 stale 文件不在清扫范围', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-staleshape-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            // 目标同名的 stale 形状文件不是我们的中转名（我们的挂在 .syncing 后面）；
+            // 属主 pid 用已退出的号，排除「因为进程还活着才没被删」这种侥幸。
+            const deadPid = await deadProcessPid();
+            const foreign = `${destination}.stale-${deadPid}`;
+            await writeFile(foreign, 'user-file');
+
+            await copyIfPresent(source, destination, { lockWaitMs: 200 });
+
+            assert.equal(await readFile(foreign, 'utf8'), 'user-file', '形状不属于我们的就不该删');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('锁位被上一轮崩溃占成目录时，超期后要能清掉而不是干等', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-dirlock-'));
         try {
@@ -945,6 +1121,66 @@ describe('standalone 资源同步', () => {
                 '超期的目录形锁要一并收掉'
             );
             assert.ok(Date.now() - started < 5000, `本该直接接管，却等满了预算：${Date.now() - started}ms`);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('每轮都被别人换掉锁时也要在预算内退出来，不能忙等', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-spin-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const lock = `${destination}.syncing`;
+            const deadPid = await deadProcessPid();
+            await mkdir(path.dirname(destination), { recursive: true });
+            await writeFile(lock, `${deadPid}\n`);
+            const old = new Date(Date.now() - 120_000);
+            await utimes(lock, old, old);
+            let swaps = 0;
+
+            const started = Date.now();
+            await copyIfPresent(source, destination, {
+                lockWaitMs: 1000,
+                hooks: {
+                    beforeMove: async () => {
+                        // 每次我们要挪之前都把锁位换成另一份「看起来同样陈旧」的锁，
+                        // 逼出无限重试：每一轮都会挪错东西、放回、再来。
+                        const incoming = path.join(root, `incoming-${(swaps += 1)}.lock`);
+                        await writeFile(incoming, `${deadPid}\n`);
+                        await utimes(incoming, old, old);
+                        await rename(incoming, lock);
+                    }
+                }
+            });
+            const elapsed = Date.now() - started;
+
+            assert.ok(swaps > 3, `注入没有反复生效，只换了 ${swaps} 次`);
+            assert.ok(elapsed < 6000, `等锁没有按轮次封顶，实际耗时 ${elapsed}ms`);
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('放了一天的旧树形状目录不能当残骸删掉', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-oldage-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+            const keeper = `${destination}.old-2024`;
+            await mkdir(keeper, { recursive: true });
+            await writeFile(path.join(keeper, 'notes.txt'), 'mine');
+            await utimes(keeper, twoDaysAgo, twoDaysAgo);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(await readFile(path.join(keeper, 'notes.txt'), 'utf8'), 'mine', '超过一天的不碰');
         } finally {
             await rm(root, { recursive: true, force: true });
         }

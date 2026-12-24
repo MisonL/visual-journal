@@ -34,6 +34,8 @@ const SYNC_LOCK_POLL_MS = 100;
 // 文件数或目录数超过上限（或某个子目录读不了）就放弃快路径、每次整棵重拷
 // （正确性优先，快路径只是省时间）。
 const SYNC_SCAN_LIMIT = 5000;
+/** 残骸回收的年龄上限：超过一天的 `*.old-<数字>` 更可能是人自己放的，别按 pid 形状就删。 */
+const SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 源目录指纹：相对路径 + 大小 + mtime 的摘要。
@@ -89,7 +91,14 @@ async function sourceFingerprint(root) {
         }
     }
     lines.sort();
-    return createHash('sha256').update(lines.join('\n')).digest('hex');
+    const hash = createHash('sha256').update(lines.join('\n')).digest('hex');
+    // probe 取排序后第一个真实文件：交换完成后拿它在目标树里核对「这棵确实是我们刚拷的
+    // 那份」。inode 号在旧的树被删掉后可能被内核立刻发给新目录，单看号会认错树。
+    for (const line of lines) {
+        const [rel, size, mtime, kind] = line.split('\t');
+        if (kind === 'f') return { hash, probe: { rel, size: Number(size), mtime: Number(mtime) } };
+    }
+    return { hash, probe: null };
 }
 
 async function readStamp(stamp) {
@@ -125,17 +134,25 @@ async function sweepLeftovers(destination) {
     }
     for (const entry of entries) {
         const name = entry.name;
+        const entryPath = path.join(parent, name);
         const match = /^(.*)\.(copying|old|stale)-(\d+)$/.exec(name);
-        // 只收自己造得出来的形状：后缀是纯数字 pid，且临时/旧树是目录、接管时的中转名是文件。
+        // 只收自己造得出来的形状：后缀是纯数字 pid，临时/旧树是目录，接管时的中转名是文件或目录。
         // 名字像但后缀是「notes」这种手工留下的东西不能顺手 rm -rf，产物树里别人的东西
         // 不归这个脚本删。
         if (!match) continue;
         const kind = match[2];
-        if (match[1] !== base && !(kind === 'stale' && match[1] === `${base}${SYNC_LOCK_SUFFIX}`)) continue;
-        if (kind === 'stale' ? !entry.isFile() : !entry.isDirectory()) continue;
+        // 每种形状只认自己那一种前缀：临时目录与旧树挂在目标本身下面（`public.copying-1`），
+        // 中转锁挂在下一次启动的锁文件下面（`public.syncing.stale-1`）。
+        // 少了这层区分，`public.stale-123` 这种「人自己放的文件」也会被当成我们的中转名删掉。
+        if (kind === 'stale' ? match[1] !== `${base}${SYNC_LOCK_SUFFIX}` : match[1] !== base) continue;
+        if (kind === 'stale' ? !(entry.isFile() || entry.isDirectory()) : !entry.isDirectory()) continue;
+        // 年龄界限：接管时挪走的脏锁可能本身就是个目录，形状一样；但放了一天以上的
+        // `*.old-<数字>` 更可能是人自己留的东西，不能只按名字形状就 rm -rf。
+        const info = await lstat(entryPath).catch(() => null);
+        if (!info || Date.now() - info.mtimeMs > SWEEP_MAX_AGE_MS) continue;
         const owner = Number(match[3]);
         if (owner !== process.pid && isPidAlive(owner)) continue;
-        await rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {});
+        await rm(entryPath, { recursive: true, force: true }).catch(() => {});
     }
 }
 
@@ -144,14 +161,16 @@ async function sweepLeftovers(destination) {
  * 持锁进程崩了不能把启动卡死，所以属主已退出就接管；等不到锁就退回到自己拷一份
  * （至多慢一点，交换段自己会兜住竞态）。
  */
-async function acquireSyncLock(lockPath, waitMs) {
+/** 拿到锁返回这一把锁的身份（ino + ctime），拿不到返回 false。 */
+async function acquireSyncLock(lockPath, waitMs, hooks = null) {
     // 预算按轮次算，不看墙上时钟：整机时钟回拨会让 based-on-Date 的截止永远不到。
     let remainingPolls = Math.max(1, Math.ceil(Math.max(0, waitMs) / SYNC_LOCK_POLL_MS));
     let takeoverAttempts = 0;
     for (;;) {
         try {
             await writeFile(lockPath, `${process.pid}\n`, { flag: 'wx' });
-            return true;
+            const mine = await lstat(lockPath).catch(() => null);
+            return mine ? { ino: mine.ino, ctimeMs: mine.ctimeMs } : true;
         } catch (error) {
             // ENOENT / ENOTDIR：父目录被并发的 npm run build 整棵清掉了，补出来再试。
             if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
@@ -160,23 +179,28 @@ async function acquireSyncLock(lockPath, waitMs) {
                 throw error;
             }
         }
-        const outcome = await reclaimStaleLock(lockPath);
-        if (outcome === 'retry' && takeoverAttempts < SYNC_LOCK_TAKEOVER_LIMIT) {
-            // 接管是有次数的：一直「挪走了却还是拿不到锁」说明环境有问题（父目录不可写、
-            // 锁位被反复抢回），不能拿「等待封顶」当摆设地转下去。
-            takeoverAttempts += 1;
-            continue;
-        }
+        const outcome = await reclaimStaleLock(lockPath, hooks);
         if (remainingPolls <= 0) return false;
         remainingPolls -= 1;
+        if (outcome === 'moved') {
+            // 只有真挪走过一份锁才计入接管次数：反复「什么都没挪却被告知要重试」是正常
+            // 并发，把它算进接管预算会把真正的脏锁接管机会提前烧光。
+            takeoverAttempts += 1;
+            if (takeoverAttempts < SYNC_LOCK_TAKEOVER_LIMIT) {
+                await delay(0);
+                continue;
+            }
+        }
+        // 其余情形（'retry' / 'wait'）也必须歇一拍再试：忙等会把 CPU 烧在这轮预算上，
+        // 完全不计轮次更会把整次启动挂死。
         await delay(SYNC_LOCK_POLL_MS);
     }
 }
 
 /** 挪走一把确认已经没人持有的锁；'retry' 表示该重试创建，'wait' 表示继续等。 */
-async function reclaimStaleLock(lockPath) {
+async function reclaimStaleLock(lockPath, hooks = null) {
     const observed = await stat(lockPath).catch(() => null);
-    if (!observed) return true;
+    if (!observed) return 'retry';
     let recorded;
     try {
         recorded = (await readFile(lockPath, 'utf8')).trim();
@@ -202,6 +226,7 @@ async function reclaimStaleLock(lockPath) {
     // 挪之前再核一次身份：锁位要是已经被别人换成新文件，就绝不能动它。
     const current = await stat(lockPath).catch(() => null);
     if (!current || current.ino !== observed.ino) return 'retry';
+    await hooks?.beforeMove?.();
     try {
         await rename(lockPath, rescue);
     } catch (error) {
@@ -209,41 +234,48 @@ async function reclaimStaleLock(lockPath) {
         // 父目录不可写之类：挪不动就一直等下去没有意义，交给外层预算退化成自己拷。
         return 'wait';
     }
+    await hooks?.afterMove?.();
     const moved = await stat(rescue).catch(() => null);
     if (!moved || moved.ino !== observed.ino) {
-        // 挪错了东西：用 link 放回去——锁位已经被别人占上时 link 会 EEXIST，
-        // 不会把别人的活锁盖掉；放回去了就删掉自己这个多余的名字。
+        // 挪错了东西：用 link 放回去——锁位已经被更新的一把占上时 link 会 EEXIST，
+        // 此时绝不许用 rename 盖掉它（盖掉等于销毁别人的活锁，两个进程就会同时进交换段），
+        // 把这一份留在中转名里等下一次清扫即可。放回去了就删掉自己这个多余的名字。
         try {
             await link(rescue, lockPath);
             await unlink(rescue).catch(() => {});
         } catch {
-            await rename(rescue, lockPath).catch(() => {});
+            // 锁位已属于别人：不动它。
         }
         return 'retry';
     }
     await rm(rescue, { recursive: true, force: true }).catch(() => {});
-    return 'retry';
+    return 'moved';
 }
 
 /** 只还自己拿的锁：万一锁被别人接管过，不能顺手把别人的删掉。 */
-async function releaseSyncLock(lockPath) {
+async function releaseSyncLock(lockPath, identity) {
     const owner = (await readFile(lockPath, 'utf8').catch(() => '')).trim();
     if (owner !== `${process.pid}`) return;
-    // 先确认还是自己那一把再删：读锁与删锁之间被别人接管过的话，删的是活锁。
-    const mine = await stat(lockPath).catch(() => null);
-    if (!mine) return;
+    // 内容对得上还不够：读锁与删锁之间这一份可能被接管后重新写过，比身份（ino + ctime）
+    // 才确认「还是我们拿的那一把」，否则删的是别人的活锁。
+    if (!identity) return;
+    const mine = await lstat(lockPath).catch(() => null);
+    if (!mine || mine.ino !== identity.ino || mine.ctimeMs !== identity.ctimeMs) return;
     await rm(lockPath, { force: true }).catch(() => {});
 }
 
 export async function copyIfPresent(source, destination, options = {}) {
-    // hooks 是给测试留的注入点（beforeSwap / beforeInstall / afterInstall），生产调用一律不传：
+    // hooks 是给测试留的注入点（beforeSwap / beforeInstall / afterInstall / beforeMove /
+    // afterMove / beforeRelease），生产调用一律不传：
     // 交换段的竞态分支没法在单进程里自然撞出来，不留口子就只能「改了也不会有人红」。
     const { lockWaitMs = SYNC_LOCK_WAIT_MS, hooks = null } = options;
     if (!(await exists(source))) return;
     // 每次启动都整棵拷贝（next-server 84MB/74 文件 ~6s）会把冷启动拖到 15 秒，所以只在
     // 「源跟上一次拷完时完全一样」时跳过。
     const stamp = `${destination}${SYNC_STAMP_SUFFIX}`;
-    const fingerprint = await sourceFingerprint(source);
+    const printed = await sourceFingerprint(source);
+    const fingerprint = printed?.hash ?? null;
+    const probe = printed?.probe ?? null;
     // 残骸清扫必须在快路径之前：源没变时每次启动都走快路径，放在后面就永远扫不到，
     // 一份几十 MB 的 .old-* / .copying-* 会一直躺在产物树里。
     await sweepLeftovers(destination);
@@ -253,17 +285,29 @@ export async function copyIfPresent(source, destination, options = {}) {
     const lockPath = `${destination}${SYNC_LOCK_SUFFIX}`;
     // 锁文件写在目标树旁边，父目录得先存在（首次启动时 .next/standalone 可能还没建好）。
     await mkdir(path.dirname(destination), { recursive: true });
-    const held = await acquireSyncLock(lockPath, lockWaitMs);
+    const held = await acquireSyncLock(lockPath, lockWaitMs, hooks);
     try {
         if (held && fingerprint && (await readStamp(stamp)) === fingerprint && (await isRealDirectory(destination)))
             return;
-        await copyMirror(source, destination, stamp, fingerprint, hooks);
+        await copyMirror(source, destination, stamp, fingerprint, probe, hooks);
     } finally {
-        if (held) await releaseSyncLock(lockPath);
+        if (held) {
+            await hooks?.beforeRelease?.();
+            await releaseSyncLock(lockPath, held === true ? null : held);
+        }
     }
 }
 
-async function copyMirror(source, destination, stamp, fingerprint, hooks = null) {
+/** 目标树是否还是我们刚推进去的那一份：inode + 树里一个已知文件的元数据。 */
+async function installedTreeIsOurs(destination, stagedInfo, probe) {
+    const installed = await lstat(destination).catch(() => null);
+    if (!installed || installed.ino !== stagedInfo.ino) return false;
+    if (!probe) return true;
+    const info = await stat(path.join(destination, probe.rel)).catch(() => null);
+    return Boolean(info) && info.size === probe.size && Math.round(info.mtimeMs) === probe.mtime;
+}
+
+async function copyMirror(source, destination, stamp, fingerprint, probe, hooks = null) {
     // 先撤销「已同步」凭证再动手：拷贝失败或被信号打断时，下一次必须重拷，
     // 不能靠上一轮留下的哨兵走快路径，把那半份结果一直供下去。
     await rm(stamp, { force: true });
@@ -300,15 +344,23 @@ async function copyMirror(source, destination, stamp, fingerprint, hooks = null)
         await hooks?.afterInstall?.();
         // 装好之后先确认这棵树还是自己刚推进去的那一份，再写哨兵：并发时对方可能已经
         // 换成它的镜像，那种情况下写自己的指纹就是给别人的树背书。
-        const installed = await lstat(destination).catch(() => null);
-        if (!installed || installed.ino !== stagedInfo.ino) {
+        // 除了 inode 还要比 ctime——内核会把刚释放的 inode 号立刻发给新目录，
+        // 单看号会把别人的树认成自己的。
+        if (!(await installedTreeIsOurs(destination, stagedInfo, probe))) {
             // 目标已经是别人的完整镜像了：我们的树没处放，但挪开的那份旧树用不上也不能留
             // （它带的是本进程 pid，活着的时候别的启动会刻意跳过它，能占着一整份运行时体积）。
             await rm(retired, { recursive: true, force: true }).catch(() => {});
             return;
         }
         // 超大目录（指纹拿不到）不写哨兵：宁可每次重拷，也不留下「已经同步」的假凭证。
-        if (fingerprint) await writeFile(stamp, fingerprint);
+        if (fingerprint) {
+            await writeFile(stamp, fingerprint);
+            // 写完再核一次：校验与写文件之间目标又被换掉的话，这条指纹就成了别人树的凭证，
+            // 撤销它（下一次一定重拷）比留着安全。
+            if (!(await installedTreeIsOurs(destination, stagedInfo, probe))) {
+                await rm(stamp, { force: true }).catch(() => {});
+            }
+        }
     } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => {});
         const raced = error?.code === 'ENOENT' || error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY';
@@ -326,7 +378,10 @@ async function copyMirror(source, destination, stamp, fingerprint, hooks = null)
         }
         if (movedAside) {
             // 任何失败都不能把唯一完整的那份删掉：挪回去，让下一次启动重拷。
-            await rename(retired, destination).catch(() => {});
+            // 但目标位上已经有东西时不许盖（空目录也会让 rename 成功，那会把刚装好的
+            // 新树换成旧树）：这时候把旧树留在原地，交给下一次启动或清扫处理。
+            const occupied = await lstat(destination).catch(() => null);
+            if (!occupied) await rename(retired, destination).catch(() => {});
         }
         throw error;
     }
