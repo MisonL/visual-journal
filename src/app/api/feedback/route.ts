@@ -19,8 +19,11 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const MAX_FEEDBACK_TARGETS = 20;
 
-function jsonError(code: string, message: string, status: number) {
-    return NextResponse.json({ error: message, code }, { status });
+function jsonError(code: string, message: string, status: number, retryAfterSeconds?: number) {
+    return NextResponse.json(
+        { error: message, code, ...(retryAfterSeconds ? { retry_after_seconds: retryAfterSeconds } : {}) },
+        { status, headers: retryAfterSeconds ? { 'retry-after': String(retryAfterSeconds) } : undefined }
+    );
 }
 
 function verifyFeedbackWriter(request: NextRequest) {
@@ -70,13 +73,16 @@ function buildRecords(body: Record<string, unknown>, now = new Date()): Feedback
 }
 
 export async function PUT(request: NextRequest) {
-    // 这两个写接口此前没有任何请求速率上限：同源脚本一个循环就能把 feedback 表打爆
-    // （未配 APP_PASSWORD 时连鉴权都没有）。判定放在鉴权之前，被拒的请求不去碰口令校验和库。
-    const rate = consumeWriteRateLimit(request.headers, 'feedback');
-    if (rate) return jsonError('rate_limited', '请求过于频繁，请稍后再试。', 429);
-
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
+
+    // 这两个写接口此前没有任何请求速率上限：同源脚本一个循环就能把 feedback 表打爆
+    // （未配 APP_PASSWORD 时连鉴权都没有）。放在鉴权之后计数，是为了不让第三方页面拿
+    // 受害者来源把额度白耗掉——被拒的请求不该消耗被拒者的额度。
+    const rate = consumeWriteRateLimit(request.headers, 'feedback');
+    if (rate) {
+        return jsonError('rate_limited', '请求过于频繁，请稍后再试。', 429, rate.retryAfterSeconds);
+    }
 
     const parsedBody = await readBoundedJsonBody(request, MAX_MUTATION_JSON_BODY_BYTES);
     if (!parsedBody.ok) {
@@ -110,11 +116,14 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-    const rate = consumeWriteRateLimit(request.headers, 'feedback');
-    if (rate) return jsonError('rate_limited', '请求过于频繁，请稍后再试。', 429);
-
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
+
+    // 计数放在鉴权之后，理由同 PUT。
+    const rate = consumeWriteRateLimit(request.headers, 'feedback');
+    if (rate) {
+        return jsonError('rate_limited', '请求过于频繁，请稍后再试。', 429, rate.retryAfterSeconds);
+    }
 
     let targets: FeedbackTarget[];
     let deletedAt: string | undefined;

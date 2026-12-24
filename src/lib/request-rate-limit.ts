@@ -6,7 +6,7 @@
 
 const DEFAULT_MAX_REQUESTS = 60;
 const DEFAULT_WINDOW_MS = 60_000;
-const MAX_TRACKED_CLIENTS = 5_000;
+export const MAX_TRACKED_CLIENTS = 5_000;
 
 export type RequestRateLimitConfig = {
     max: number;
@@ -19,8 +19,10 @@ function readPositiveInt(raw: string | undefined): number | undefined {
     const value = raw?.trim();
     if (!value) return undefined;
     const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-    return Math.floor(parsed);
+    // 小数必须当没配：`VJ_RATE_LIMIT_MAX=0.5` 被 floor 成 0 之后，判定式是
+    // `recent.length >= 0`，恒真——生成与两个写接口每一发都 429 且永远不自愈。
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) return undefined;
+    return parsed;
 }
 
 export function readTrustedProxyHops(env: Record<string, string | undefined> = process.env): number {
@@ -148,19 +150,37 @@ let cachedWindow: { signature: string; window: RequestRateWindow } | null = null
  * 取得当前配置下的限流窗口。配置变化时重建，避免测试或热更新读到旧额度。
  * 返回 null 表示限流被显式关闭。
  */
+const writeWindows = new Map<string, { signature: string; window: RequestRateWindow }>();
+
 /**
- * 写接口的请求速率闸：复用同一套窗口实现与来源键口径，但按 scope 前缀分桶，
- * 免得一次批量上传把反馈写入挤到同一条额度上。返回 null 表示放行。
+ * 写接口的请求速率闸。按 scope 各建一个窗口实例：共用同一个实例时，隔离的只是
+ * 「每键额度」，而那张 `MAX_TRACKED_CLIENTS` 的来源表仍是共享的——攻击者在鉴权之前
+ * 就能用伪造的 X-Forwarded-For 造满表，把反馈、图片删除连同计费生成一起 429。
+ * 返回 null 表示放行。
  */
 export function consumeWriteRateLimit(
     headers: Headers,
     scope: string,
     env: Record<string, string | undefined> = process.env
 ): { retryAfterSeconds: number } | null {
-    const window = getRequestRateWindow(env);
-    if (!window) return null;
-    const decision = window.consume(`${scope}:${resolveClientKey(headers, readTrustedProxyHops(env))}`);
+    const config = readRequestRateLimitConfig(env);
+    if (!config) return null;
+    const signature = `${config.max}:${config.windowMs}`;
+    let entry = writeWindows.get(scope);
+    if (!entry || entry.signature !== signature) {
+        entry = { signature, window: new RequestRateWindow(config) };
+        writeWindows.set(scope, entry);
+    }
+    // scope 前缀本身就是不可伪造的边界（外部串顶多让自己的键长这样，跨不到别的 scope），
+    // 这里的编码是防御性的：不让外部输入造出与内部键同形的键，将来加新 scope 时也不踩雷。
+    const clientKey = resolveClientKey(headers, readTrustedProxyHops(env));
+    const decision = entry.window.consume(`${scope}:${encodeURIComponent(clientKey)}`);
     return decision.allowed ? null : { retryAfterSeconds: decision.retryAfterSeconds };
+}
+
+/** 测试用：丢弃写接口窗口的缓存实例（否则会跨用例串状态）。 */
+export function resetWriteRateLimitWindowsForTests(): void {
+    writeWindows.clear();
 }
 
 export function getRequestRateWindow(env: Record<string, string | undefined> = process.env): RequestRateWindow | null {

@@ -1,12 +1,14 @@
 import {
     consumeWriteRateLimit,
     getRequestRateWindow,
+    MAX_TRACKED_CLIENTS,
+    resetWriteRateLimitWindowsForTests,
     readRequestRateLimitConfig,
     RequestRateWindow,
     resolveClientKey
 } from './request-rate-limit';
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 
 describe('readRequestRateLimitConfig', () => {
     it('默认给到 60 次 / 60 秒，并允许用环境变量覆盖', () => {
@@ -142,7 +144,64 @@ describe('consumeWriteRateLimit', () => {
         );
     });
 
-    it('关闭限流时放行（返回 null 而不是抛错）', () => {
-        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', { VJ_RATE_LIMIT_MAX: '0' }), null);
+    it('显式关闭限流时写闸一起放行', () => {
+        // VJ_RATE_LIMIT_MAX=0 不是关闭（读作「未配」，回落默认 60），真正的开关是
+        // VJ_RATE_LIMIT_DISABLED=1；用它钉「关闭即放行」才与实现口径一致。
+        assert.equal(
+            consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', { VJ_RATE_LIMIT_DISABLED: '1' }),
+            null
+        );
+    });
+
+    it('小数上限不会被 floor 成 0 而把所有请求挡死', () => {
+        // max=0 时判定式是 recent.length >= 0，恒真——生成与两个写接口每一发都 429 且永不自愈。
+        assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '0.5' }), { max: 60, windowMs: 60_000 });
+        assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '1.5' }), { max: 60, windowMs: 60_000 });
+    });
+
+    it('每个写接口有自己的窗口实例，来源表容量不互相外溢', () => {
+        // 共用一个实例时，隔离的只是每键额度：把表填到 MAX_TRACKED_CLIENTS 之后，
+        // 所有新来源（含计费生成）会被统一挡下——未鉴权的洪水就能停掉整条生成入口。
+        const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        for (let index = 0; index < MAX_TRACKED_CLIENTS; index += 1) {
+            consumeWriteRateLimit(headersFor(`10.${(index >> 8) & 255}.${index & 255}`), 'feedback', env);
+        }
+        const generation = getRequestRateWindow(env);
+        assert.ok(generation, '生成窗口应当仍在');
+        assert.equal(
+            generation.consume('203.0.113.123').allowed,
+            true,
+            '反馈侧把来源表打满，不该顺带把生成入口的新来源全挡掉'
+        );
+    });
+
+    it('来源键里的分隔符被编码，伪造不出别的 scope 的桶', () => {
+        const env = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        // 攻击者在转发头里塞一个冒号，想让 feedback 的计数落到 image-delete 的桶上。
+        const forged = new Headers({ 'x-forwarded-for': 'image-delete:198.51.100.7' });
+        assert.equal(consumeWriteRateLimit(forged, 'feedback', env), null);
+        assert.ok(consumeWriteRateLimit(forged, 'feedback', env), '同键第二次应当被自己的桶挡住');
+        assert.equal(
+            consumeWriteRateLimit(headersFor('198.51.100.7'), 'image-delete', env),
+            null,
+            '另一个 scope 不该被伪造出来的键提前打满'
+        );
+    });
+});
+
+describe('write windows 缓存隔离', () => {
+    afterEach(() => resetWriteRateLimitWindowsForTests());
+
+    it('每个 scope 的实例独立，且按配置签名重建', () => {
+        const env = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        assert.equal(consumeWriteRateLimit(new Headers({ 'x-forwarded-for': '203.0.113.77' }), 'feedback', env), null);
+        assert.ok(consumeWriteRateLimit(new Headers({ 'x-forwarded-for': '203.0.113.77' }), 'feedback', env));
+        // 额度调宽之后同一个来源应立刻可用（签名变化即重建实例，不会读到旧额度）。
+        const wider = { VJ_RATE_LIMIT_MAX: '5', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        assert.equal(
+            consumeWriteRateLimit(new Headers({ 'x-forwarded-for': '203.0.113.77' }), 'feedback', wider),
+            null,
+            '配置变化后不该继续用旧窗口'
+        );
     });
 });

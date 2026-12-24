@@ -1,5 +1,6 @@
 import { POST } from './route';
 import { resetAuthAttemptLimitForTests } from '@/lib/auth-attempt-limit';
+import { resetWriteRateLimitWindowsForTests } from '@/lib/request-rate-limit';
 import { getWebuiImageRetentionStore, resetWebuiImageRetentionStoresForTests } from '@/lib/webui-image-retention-store';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
@@ -53,6 +54,35 @@ describe('POST /api/image-delete', { concurrency: false }, () => {
         } finally {
             appLogger.warn = originalWarn;
         }
+    });
+
+    it('refuses a cross-site request before spending the caller write quota', async () => {
+        // 速率闸必须排在同源守卫之后：第三方页面一发跨站 POST（简单请求不触发预检）
+        // 若先计数再被 403，等于让攻击者随意耗掉受害者自己的删除额度。
+        process.env.VJ_RATE_LIMIT_MAX = '1';
+        process.env.VJ_RATE_LIMIT_WINDOW_MS = '60000';
+        resetWriteRateLimitWindowsForTests();
+        const filepath = await writeOutputFile(validFilename);
+
+        const rejected = await POST(crossSiteRequest({ filenames: [validFilename] }));
+        assert.equal(rejected.status, 403);
+
+        const response = await POST(jsonRequest({ filenames: [validFilename] }));
+        assert.equal(response.status, 200, '一次被同源守卫挡下的跨站请求，不该把合法同源调用挤成 429');
+        await assert.rejects(() => access(filepath));
+    });
+
+    it('同一来源的写调用超过额度后按 429 拒绝并给出 Retry-After', async () => {
+        process.env.VJ_RATE_LIMIT_MAX = '1';
+        process.env.VJ_RATE_LIMIT_WINDOW_MS = '60000';
+        resetWriteRateLimitWindowsForTests();
+        await writeOutputFile(validFilename);
+        assert.equal((await POST(jsonRequest({ filenames: [validFilename] }))).status, 200);
+        const blocked = await POST(jsonRequest({ filenames: [validFilename] }));
+        assert.equal(blocked.status, 429, '写接口此前没有请求速率上限，循环调用能不限速地批量 unlink');
+        assert.ok(Number.parseInt(blocked.headers.get('retry-after') ?? '0', 10) >= 1, '429 要给出可退避时间');
+        const body = (await blocked.json()) as { retry_after_seconds?: number };
+        assert.ok((body.retry_after_seconds ?? 0) >= 1);
     });
 
     it('deletes a hand-imported image without faking a protection-cleanup failure', async () => {
