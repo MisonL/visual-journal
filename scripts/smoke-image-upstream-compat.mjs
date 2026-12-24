@@ -111,7 +111,7 @@ function assertPath(request, expectedPath) {
 /**
  * 这条链路要验的是「各种上游形状都能供出一张完整 PNG」，不是「字节跟夹具一样」：服务在出口
  * 会按输出格式重编码（image-service.ts 的 normalizeImageBuffer），夹具那 1x1 的字节整等断言
- * 早就站不住（实测在 :117 拿到的是 512x512 的 PNG，脚本一直红，而它不在 CI 覆盖里没人发现）。
+ * 早就站不住（出口在 src/lib/image-service.ts:836 走 normalizeImageBuffer 重编码，实测供出的是 512x512 的 PNG；脚本一直红，而它不在 CI 覆盖里，没人发现）。
  */
 function assertPngPayload(value, label) {
     assert.equal(typeof value, 'string', `${label} 里 b64_json 不是字符串`);
@@ -155,12 +155,19 @@ async function readSseImages(response, expectedTypes) {
     const done = events.at(-1);
     assert.equal(done?.type, 'done');
     assert.equal(done.images.length, 1);
-    // done 按契约只带取回图片需要的元数据：服务刻意不再重发 b64（image-stream-service.ts:437
-    // 那段说明——批量流再发一遍会让传输量和浏览器侧解析内存翻倍），图在 completed 里给过。
-    // done 事件按契约不再重发 b64（image-stream-service.ts:437 起那段说明），每张图的实际负载
-    // 在 completed / partial 事件里由各用例自己断言。这里原本拿 done.images[0].b64_json 与夹具
-    // 字节整等，那是去重之前写的，早就站不住（实测：该断言恒红，而脚本不在 CI 覆盖里）。
-    // done 里各字段该按什么契约校验，登记为待决项，不在本轮凭猜补断言。
+    // done 按契约只带取回图片需要的元数据：服务刻意不再重发 b64（image-stream-service.ts:438
+    // 起的说明——批量流再发一遍会让传输量和浏览器侧解析内存翻倍），图在 completed 里给过
+    // （image-stream-service.ts:309 的 b64_json）。这里原本拿 done.images[0].b64_json 跟夹具
+    // 字节整等，那是去重之前写的断言，实测恒红（而它不在 CI 覆盖里，一直没人看见）。
+    // done 里各字段该按什么契约校验登记为待决项，不凭猜补。
+    const completed = events.filter((event) => event.type === 'completed');
+    // 服务的 completed 事件是把图片字段平铺在事件上（image-stream-service.ts:307-315），
+    // 上游透传形状又可能是 images 数组，两种都收。
+    const payloads = completed.flatMap((event) =>
+        Array.isArray(event.images) ? event.images : event.image ? [event.image] : event.b64_json ? [event] : []
+    );
+    assert.ok(payloads.length > 0, '流里没有带图片负载的 completed 事件');
+    assertPngPayload(payloads[0].b64_json, 'SSE completed 事件');
     return events;
 }
 function completedImageEvent(type, data) {

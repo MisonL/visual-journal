@@ -2344,7 +2344,9 @@ describe('entry guard wiring', () => {
         'scripts/e2e-browser-flow.mjs',
         // 这两个原来一被 import 就起本地夹具 / 跑整套冒烟，现在都收进守卫。
         'scripts/smoke-image-upstream-compat.mjs',
-        'scripts/smoke-image-upstream-real.mjs'
+        'scripts/smoke-image-upstream-real.mjs',
+        // 顶层会扫全仓并 process.exit(1)，被 import 就等于掐死宿主测试进程。
+        'scripts/check-node-syntax.mjs'
     ];
     for (const rel of silentOnImport) {
         it(`只 import ${rel} 不该执行入口`, async () => {
@@ -2421,21 +2423,23 @@ describe('entry guard wiring', () => {
         it(`作为命令跑 ${rel} 必须真的动起来`, async () => {
             // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
             const script = path.join(repoRoot, rel);
-            const args = expect === 'tsx' ? ['--import', 'tsx', script] : expect ? [script, '--help'] : [script];
-            const result = await runNode(args, repoRoot, { timeoutMs: expect === 'tsx' ? 45_000 : 120_000 });
+            const args = expect === 'tsx' ? ['--import', 'tsx', script] : [script, '--help'];
+            const result = await runNode(args, repoRoot, { timeoutMs: 120_000 });
             const output = (result.stdout + result.stderr).trim();
 
             // 要挡的形状是「守卫判假 → 零输出、退出码 0」：门禁会把它读成通过。
             assert.ok(output.length > 0, `作为命令跑 ${rel} 一个字都没打（退出码 ${result.code}），等于入口被静默跳过`);
             if (expect === 'tsx') {
-                // 夹具整套要跑一两分钟，超时被杀掉也算它确实进了口：只要有它自己的输出行。
+                // 实测整套 1.2 秒（脚本自建随机端口的本地夹具，不打真实上游），所以敢要求它
+                // 自己跑完并成功：将来有人把断言写回「跟夹具字节整等」，这条会立刻红。
                 assert.match(
                     output,
-                    /\[pass\]|smoke passed|smoke-image-upstream-compat\.mjs/,
-                    `跑了却没进夹具（code ${result.code}）：${output.slice(0, 160)}`
+                    /\[pass\]|smoke passed/,
+                    `没看到夹具自己的进度行（code ${result.code}）：${output.slice(0, 200)}`
                 );
+                assert.equal(result.code, 0, `作为命令跑 ${rel} 退出码 ${result.code}：${output.slice(0, 200)}`);
             }
-            if (expect && expect !== 'tsx') {
+            if (expect === 'IMAGE_REAL_SMOKE') {
                 assert.notEqual(result.code, -2, `作为命令跑 ${rel} 被超时杀掉，不是自己跑完`);
                 assert.match(output, new RegExp(expect), 'usage 该点名可配的环境变量');
             }
