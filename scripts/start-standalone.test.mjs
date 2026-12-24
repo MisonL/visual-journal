@@ -1206,11 +1206,13 @@ describe('standalone 资源同步', () => {
             }
             if (
                 await stat(residue).then(
-                    () => true,
-                    () => false
+                    () => false,
+                    () => true
                 )
-            )
-                return; // 上面那句 chmod 没能真的挡住删除（挂载卷不执行权限位），这条不该判负
+            ) {
+                t.skip('chmod 没能挡住删除（root 或挂载卷不执行权限位），这条前提不成立');
+                return; // 前提不成立就不用它判负
+            }
 
             assert.equal(
                 await readFile(journal, 'utf8').catch(() => ''),
@@ -1234,10 +1236,23 @@ describe('standalone 资源同步', () => {
             const temp = `${destination}.swap-journal-${deadPid}.tmp`;
             const legacy = `${destination}.synced.swap-journal`;
             await writeFile(temp, 'public.old-1\n');
-            await writeFile(legacy, 'public.old-2\n');
+            // 旧账本记着的残骸也要在这一轮就被保住：mtime 是假的，不能退回看年龄。
+            const legacyResidue = `${destination}.old-${deadPid}`;
+            await mkdir(legacyResidue);
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            await utimes(legacyResidue, weeksAgo, weeksAgo);
+            await writeFile(legacy, `${path.basename(legacyResidue)}\n`);
 
             await copyIfPresent(source, destination);
 
+            assert.equal(
+                await stat(legacyResidue).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '旧账本记过的名字同样不该看年龄'
+            );
             for (const gone of [temp, legacy]) {
                 assert.equal(
                     await stat(gone).then(
@@ -1248,6 +1263,47 @@ describe('standalone 资源同步', () => {
                     `${path.basename(gone)} 该被回收，不然每次升级都留一个`
                 );
             }
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('只有中转账本记着的残骸也要按账本收', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-temp-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const residue = `${destination}.old-${deadPid}`;
+            await mkdir(residue);
+            await writeFile(path.join(residue, 'x.txt'), 'residue');
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            await utimes(residue, weeksAgo, weeksAgo);
+            // 主账本还没建成就被杀：唯一的记录只剩落位用的 .tmp。
+            const temp = `${destination}.swap-journal-${deadPid}.tmp`;
+            await writeFile(temp, `${path.basename(residue)}\n`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(residue).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '中转账本里的名字同样是账，不能因为主账本没建成就退回去看假年龄'
+            );
+            assert.equal(
+                await stat(temp).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '记的名字都没了，中转账本自己也要收掉'
+            );
         } finally {
             await rm(root, { recursive: true, force: true });
         }

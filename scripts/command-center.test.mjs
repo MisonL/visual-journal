@@ -2300,10 +2300,16 @@ function readRequestText(request) {
 }
 
 describe('entry guard wiring', () => {
-    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
     const runNode = (args, cwd) =>
         new Promise((resolve) => {
             const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+            const timer = setTimeout(() => {
+                timedOut = true;
+                child.kill('SIGKILL');
+            }, 30_000);
+            timer.unref?.();
+            let timedOut = false;
             let stdout = '';
             let stderr = '';
             child.stdout.on('data', (chunk) => {
@@ -2312,10 +2318,18 @@ describe('entry guard wiring', () => {
             child.stderr.on('data', (chunk) => {
                 stderr += chunk;
             });
-            child.on('error', () => resolve({ code: -1, stdout: '', stderr: '' }));
-            child.on('close', (code) => resolve({ code, stdout, stderr }));
+            child.on('error', (error) => {
+                clearTimeout(timer);
+                resolve({ code: -1, stdout: '', stderr: String(error) });
+            });
+            child.on('close', (code) => {
+                clearTimeout(timer);
+                resolve({ code: timedOut ? -2 : code, stdout, stderr });
+            });
         });
-    const moduleUrl = (file) => `file://${file}`;
+    // 路径里可能有空格、# 或非 ASCII 字符，必须用 pathToFileURL 而不是手拼 file://；
+    // repoRoot 同理要从 import.meta.url 反解，不能用 URL.pathname（那是百分号编码过的）。
+    const moduleUrl = (file) => pathToFileURL(file).href;
 
     // 守卫的两半都要钉住：被 import 时不许执行（否则测试一 import 就打线上接口），
     // 被当成命令跑时必须要真的执行（否则符号链接路径下又是「什么都不做但以 0 退出」）。
@@ -2324,7 +2338,9 @@ describe('entry guard wiring', () => {
         'scripts/npm-install-policy.mjs',
         'scripts/dependency-installation.mjs',
         'scripts/keepalive-hf-space.mjs',
-        'scripts/docker-entrypoint.mjs'
+        'scripts/docker-entrypoint.mjs',
+        'scripts/local-image-upstream-fixture.mjs',
+        'scripts/patch-standalone-runtime.mjs'
     ];
     for (const rel of silentOnImport) {
         it(`只 import ${rel} 不该执行入口`, async () => {
@@ -2334,11 +2350,8 @@ describe('entry guard wiring', () => {
                 repoRoot
             );
 
-            assert.equal(
-                `${result.stdout}${result.stderr}`.trim(),
-                '',
-                `import ${rel} 产生了输出或报错，说明入口被执行了`
-            );
+            assert.equal(result.code, 0, `import ${rel} 退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
+            assert.equal(`${result.stdout}${result.stderr}`.trim(), '', `import ${rel} 产生了输出，说明入口被执行了`);
         });
     }
 
@@ -2348,7 +2361,11 @@ describe('entry guard wiring', () => {
         assert.match(result.stdout, /"ok"/, '守卫判假时这里一个字都不会打，退出码却还是 0');
     });
 
-    it('符号链接路径下作为命令跑 npm-install-policy 也要真出报告', async () => {
+    it('符号链接路径下作为命令跑 npm-install-policy 也要真出报告', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('Windows 建符号链接需要额外权限（SeCreateSymbolicLinkPrivilege）');
+            return;
+        }
         const dir = await mkdtemp(path.join(os.tmpdir(), 'gipc-guard-symlink-'));
         try {
             const link = path.join(dir, 'repo');

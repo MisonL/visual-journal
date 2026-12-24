@@ -150,13 +150,17 @@ async function sweepLeftovers(destination) {
     }
     // 先把各家账本读齐：记过的名字不看年龄直接收，没记过的才用一天界限兜着。
     const journaled = new Map();
+    let legacyNames = [];
+    let legacyJournalPath = null;
+    const tempJournals = [];
     for (const entry of entries) {
         const name = entry.name;
         const entryPath = path.join(parent, name);
         if (name === path.basename(legacyJournal)) {
-            // 旧版是所有进程共用一本 `public.synced.swap-journal`，改名成每进程一份之后
-            // 没人再写它，留着的价值只有「别占着名字」，直接收。
-            await rm(entryPath, { force: true }).catch(() => {});
+            // 旧版是所有进程共用一本 `public.synced.swap-journal`。它的记名在这一次照样要
+            // 当保护用（先收残骸、后删账本），否则同一轮里刚被它保住的名字会退回看年龄。
+            legacyJournalPath = entryPath;
+            legacyNames = await readJournalLines(entryPath);
             continue;
         }
         const rest = name.startsWith(journalPrefix) ? name.slice(journalPrefix.length) : null;
@@ -165,8 +169,9 @@ async function sweepLeftovers(destination) {
         const owner = Number(shape[1]);
         if (owner !== process.pid && isPidAlive(owner)) continue;
         if (rest.endsWith('.tmp')) {
-            // 落位时的中转名：写一半被杀留下的那一份，账本主体在不在都收掉它。
-            await rm(entryPath, { force: true }).catch(() => {});
+            // 落位时的中转名：写一半被杀留下的那一份。它可能是那些名字的唯一的账
+            //（主账本还没来得及建），所以先把记名并进来，等名字真没了再删。
+            tempJournals.push({ path: entryPath, names: await readJournalLines(entryPath) });
             continue;
         }
         journaled.set(name, await readJournalLines(entryPath));
@@ -201,7 +206,9 @@ async function sweepLeftovers(destination) {
         // 账本里记过的名字一定来自我们自己的交换，不看年龄；没记过的只在一天之内回收，
         // 放得更久的一律当人自己留的东西不碰。
         const keeper = [...journaled.entries()].find(([, names]) => names.includes(name));
-        if (!keeper) {
+        const legacyKept =
+            !keeper && (legacyNames.includes(name) || tempJournals.some((item) => item.names.includes(name)));
+        if (!keeper && !legacyKept) {
             const info = await lstat(entryPath).catch(() => null);
             if (!info || Date.now() - info.mtimeMs > SWEEP_MAX_AGE_MS) continue;
         }
@@ -213,6 +220,16 @@ async function sweepLeftovers(destination) {
             journaled.set(journalName, rest);
             await writeJournalLines(path.join(parent, journalName), rest);
         }
+    }
+    // 旧账本要等它记的名字真的没了才删：还在就说明这一轮没收回干净，
+    // 删了账本等于让下一轮只能改看那份不可信的 mtime。
+    for (const temp of tempJournals) {
+        if ((await Promise.all(temp.names.map((item) => exists(path.join(parent, item))))).some(Boolean)) continue;
+        await rm(temp.path, { force: true }).catch(() => {});
+    }
+    if (legacyJournalPath) {
+        const still = (await Promise.all(legacyNames.map((item) => exists(path.join(parent, item))))).some(Boolean);
+        if (!still) await rm(legacyJournalPath, { force: true }).catch(() => {});
     }
 }
 
