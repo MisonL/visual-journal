@@ -69,27 +69,6 @@ async function freePort() {
     });
 }
 
-/** 端口是否还有人在监听（500ms 内连不上就算没有）。 */
-function isPortOpen(port, timeoutMs = 500) {
-    return new Promise((resolve) => {
-        const socket = net.connect({ host: '127.0.0.1', port });
-        const timer = setTimeout(() => {
-            socket.destroy();
-            resolve(false);
-        }, timeoutMs);
-        timer.unref();
-        socket.once('connect', () => {
-            clearTimeout(timer);
-            socket.destroy();
-            resolve(true);
-        });
-        socket.once('error', () => {
-            clearTimeout(timer);
-            resolve(false);
-        });
-    });
-}
-
 async function waitForHttp(url, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -155,6 +134,14 @@ async function main() {
         stopping = stopServerOnce();
         return stopping;
     };
+    const isProcessGroupAlive = (pid) => {
+        try {
+            process.kill(-pid, 0);
+            return true;
+        } catch (error) {
+            return error?.code === 'EPERM';
+        }
+    };
     const stopServerOnce = async () => {
         if (!server) return;
         // 逐个杀包装进程会把真 next-server 过继给 PID 1（继续占着 appPort），
@@ -171,7 +158,9 @@ async function main() {
         // 但已退不等于进程组空了——它被 SIGKILL 时 next-server 还活着，所以端口还被占着
         // 就按组补一刀；端口空了就收手，不对可能被复用的 pgid 乱发信号。
         if (server.exitCode !== null || server.signalCode !== null) {
-            if (await isPortOpen(appPort)) signalGroup('SIGKILL');
+            // 包装进程退了不代表进程组空了：next-server 可能还在启动、压根没 listen，
+            // 拿端口当判据会漏掉它。直接探进程组还在不在（EPERM 也算在）。
+            if (isProcessGroupAlive(server.pid)) signalGroup('SIGKILL');
             return;
         }
         if (!signalGroup('SIGTERM')) server.kill('SIGTERM');

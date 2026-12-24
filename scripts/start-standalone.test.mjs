@@ -1,4 +1,5 @@
-import { copyIfPresent, createSignalForwarder } from './start-standalone.mjs';
+import { createSignalForwarder } from './child-signal-forwarder.mjs';
+import { copyIfPresent, nextVersionMismatch } from './start-standalone.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -27,6 +28,48 @@ async function readLoadedEnvironment(root, env = {}) {
     });
     return JSON.parse(result.stdout.trim());
 }
+
+describe('standalone 运行时版本一致性', () => {
+    it('已安装的 next 与构建产物的 next 不一致时给出两边版本', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-ver-'));
+        try {
+            await mkdir(path.join(root, 'node_modules', 'next'), { recursive: true });
+            await writeFile(
+                path.join(root, 'node_modules', 'next', 'package.json'),
+                JSON.stringify({ name: 'next', version: '9.9.9' })
+            );
+            const builtDir = path.join(root, '.next', 'standalone', 'node_modules', 'next');
+            await mkdir(builtDir, { recursive: true });
+            await writeFile(path.join(builtDir, 'package.json'), JSON.stringify({ name: 'next', version: '8.8.8' }));
+
+            assert.deepEqual(await nextVersionMismatch(root), { installed: '9.9.9', built: '8.8.8' });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('版本一致或产物里没有版本记录时不做判定', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-ver2-'));
+        try {
+            await mkdir(path.join(root, 'node_modules', 'next'), { recursive: true });
+            await writeFile(
+                path.join(root, 'node_modules', 'next', 'package.json'),
+                JSON.stringify({ name: 'next', version: '9.9.9' })
+            );
+            assert.equal(await nextVersionMismatch(root), null, '产物里没有 next 清单时无从判定');
+
+            const builtDir = path.join(root, '.next', 'standalone', 'node_modules', 'next');
+            await mkdir(builtDir, { recursive: true });
+            await writeFile(path.join(builtDir, 'package.json'), 'not json');
+            assert.equal(await nextVersionMismatch(root), null, '清单读不出版本时不拦');
+
+            await writeFile(path.join(builtDir, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+            assert.equal(await nextVersionMismatch(root), null, '版本一致就不该报警');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('standalone 环境加载', () => {
     it('按照 Next 生产环境优先级加载仓库根目录 env 文件', async () => {
@@ -754,6 +797,97 @@ describe('standalone 资源同步', () => {
                 true,
                 '不是自己拿的锁不许删'
             );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('持锁进程崩了以后，下一次启动要能把锁接管过来', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-stalelock-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const deadPid = await deadProcessPid();
+            const lock = `${destination}.syncing`;
+            await mkdir(path.dirname(destination), { recursive: true });
+            await writeFile(lock, `${deadPid}\n`);
+
+            await copyIfPresent(source, destination, { lockWaitMs: 300 });
+
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1', '陈旧锁不能挡住同步');
+            assert.equal(
+                await stat(lock).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '用完要把锁还掉'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('别人正持锁时不阻塞太久，退化成自己拷一份也不删别人的锁', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('pid 1 判活是 POSIX 语义');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-busylock-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            // pid 1 一定活着：这条锁抢不到，只能等超时后退回自己拷。
+            const lock = `${destination}.syncing`;
+            await mkdir(path.dirname(destination), { recursive: true });
+            await writeFile(lock, '1\n');
+
+            const started = Date.now();
+            await copyIfPresent(source, destination, { lockWaitMs: 200 });
+
+            assert.ok(Date.now() - started < 5000, '等锁超时要封顶，不能一直挂着');
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+            assert.equal(
+                await stat(lock).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '不是自己拿的锁不许删'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('锁刚建好还没写上属主时，不能当陈旧锁抢走', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-halflock-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await copyIfPresent(source, destination);
+            const lock = `${destination}.syncing`;
+            // 刚被别的进程独占创建出来、pid 还没写上的空锁。
+            await writeFile(lock, '');
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+
+            await copyIfPresent(source, destination, { lockWaitMs: 200 });
+
+            assert.equal(
+                await stat(lock).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '空内容锁不能被判成陈旧锁删掉'
+            );
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v2', '等不到锁也要退化成自己拷');
         } finally {
             await rm(root, { recursive: true, force: true });
         }

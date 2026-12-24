@@ -1,9 +1,9 @@
 #!/usr/bin/env node
+import { createSignalForwarder } from './child-signal-forwarder.mjs';
 import nextEnv from '@next/env';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -24,8 +24,13 @@ const SYNC_STAMP_SUFFIX = '.synced';
 /** 同一棵目标树的同步锁，也是哨兵式兄弟路径；靠「独占创建」把并发启动排成队。 */
 const SYNC_LOCK_SUFFIX = '.syncing';
 const SYNC_LOCK_WAIT_MS = 30_000;
+/** 锁文件刚建好、属主还没写上内容时的宽限：这段时间不能把它当陈旧锁抢走。 */
+const SYNC_LOCK_INIT_GRACE_MS = 15_000;
+/** 连续接管这么多次还拿不到锁就放弃排队，退化成自己拷一份。 */
+const SYNC_LOCK_TAKEOVER_LIMIT = 3;
 // 指纹要覆盖每个文件的路径 / 大小 / mtime，文件太多时扫描本身就成了启动开销；
-// 文件数超过上限（或某个子目录读不了）就放弃快路径、每次整棵重拷（正确性优先，快路径只是省时间）。
+// 文件数或目录数超过上限（或某个子目录读不了）就放弃快路径、每次整棵重拷
+// （正确性优先，快路径只是省时间）。
 const SYNC_SCAN_LIMIT = 5000;
 
 /**
@@ -45,6 +50,8 @@ const SYNC_SCAN_LIMIT = 5000;
  */
 async function sourceFingerprint(root) {
     const lines = [];
+    let files = 0;
+    let dirs = 0;
     const pending = [{ dir: root, prefix: '' }];
     while (pending.length > 0) {
         const { dir, prefix } = pending.pop();
@@ -60,12 +67,16 @@ async function sourceFingerprint(root) {
             if (entry.isDirectory()) {
                 // 目录本身也要记账：只增删一个空目录时，光记文件会让指纹不变，
                 // 快路径跳过、慢路径却会把它拷出来，两条路产物不一致。
-                if (lines.length >= SYNC_SCAN_LIMIT) return null;
+                // 但它不占文件名额：上限说的是「文件数」，几千文件 + 上百 chunk 目录
+                // 不该因此退回每次整棵重拷。
+                dirs += 1;
+                if (dirs > SYNC_SCAN_LIMIT) return null;
                 lines.push(`${relative}\t0\t0\td`);
                 pending.push({ dir: full, prefix: relative });
                 continue;
             }
-            if (lines.length >= SYNC_SCAN_LIMIT) return null;
+            files += 1;
+            if (files > SYNC_SCAN_LIMIT) return null;
             // 用 lstat：指向目录的符号链接走的是「拷链接本身」这条路（cp 默认不解引用），
             // 按链接记账才不会把链接目标的内容变化误当成没变。
             // 单个文件 stat 不到就只丢这一项（下一轮它又能 stat 到就会重拷），
@@ -123,28 +134,78 @@ async function sweepLeftovers(destination) {
 }
 
 /**
- * 抢 `${destination}.syncing`：独占创建成功即持锁。持锁进程崩了没解锁也不能把启动卡死，
- * 所以属主 pid 已退出就直接接管；等不到锁就退回到自己拷一份（至多慢一点，不会错）。
+ * 抢 `${destination}.syncing`：'wx' 独占创建 + 一次性写入属主 pid。
+ * 持锁进程崩了不能把启动卡死，所以属主已退出就接管；等不到锁就退回到自己拷一份
+ * （至多慢一点，交换段自己会兜住竞态）。
  */
 async function acquireSyncLock(lockPath, waitMs) {
-    const deadline = Date.now() + waitMs;
+    const deadline = Date.now() + Math.max(0, waitMs);
+    let takeoverAttempts = 0;
     for (;;) {
         try {
-            const handle = await open(lockPath, 'wx');
-            await handle.writeFile(`${process.pid}\n`);
-            await handle.close();
+            await writeFile(lockPath, `${process.pid}\n`, { flag: 'wx' });
             return true;
         } catch (error) {
-            if (error?.code !== 'EEXIST') throw error;
-            const owner = Number((await readFile(lockPath, 'utf8').catch(() => '')).trim());
-            if (!Number.isInteger(owner) || owner <= 0 || !isPidAlive(owner)) {
-                await rm(lockPath, { force: true }).catch(() => {});
-                continue;
+            // ENOENT / ENOTDIR：父目录被并发的 npm run build 整棵清掉了，补出来再试。
+            if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+                await mkdir(path.dirname(lockPath), { recursive: true }).catch(() => {});
+            } else if (error?.code !== 'EEXIST') {
+                throw error;
             }
-            if (Date.now() >= deadline) return false;
-            await delay(100);
         }
+        if (await reclaimStaleLock(lockPath)) {
+            // 接管是有次数的：一直「接管成功却拿不到锁」说明环境有问题（只读父目录、
+            // 锁位被占成目录等），不能拿「等待封顶」当摆设地转下去。
+            takeoverAttempts += 1;
+            if (takeoverAttempts <= SYNC_LOCK_TAKEOVER_LIMIT) continue;
+        }
+        if (Date.now() >= deadline) return false;
+        await delay(Math.min(100, Math.max(1, deadline - Date.now())));
     }
+}
+
+/** 挪走一把确认已经没人持有的锁；返回 true 表示该重试创建，false 表示继续等。 */
+async function reclaimStaleLock(lockPath) {
+    const observed = await stat(lockPath).catch(() => null);
+    if (!observed) return true;
+    let recorded;
+    try {
+        recorded = (await readFile(lockPath, 'utf8')).trim();
+    } catch {
+        // 读不出内容就判不了属主：等，别删——瞬时 EIO / EMFILE 不该把活锁抢走。
+        return false;
+    }
+    const owner = Number(recorded);
+    if (Number.isInteger(owner) && owner > 0) {
+        if (isPidAlive(owner)) return false;
+    } else if (Date.now() - observed.mtimeMs < SYNC_LOCK_INIT_GRACE_MS) {
+        // 内容还没写上（或坏了）：先给持有者一个初始化宽限。抢一把刚建好的空锁，
+        // 等于让两个进程同时进交换段。
+        return false;
+    }
+    // 用 rename 挪走再删：只有真正把这一份移走的人才有资格删它；挪完核对 inode，
+    // 免得把别人刚装上的新锁当成陈旧锁删掉。
+    const rescue = `${lockPath}.stale-${process.pid}`;
+    try {
+        await rename(lockPath, rescue);
+    } catch (error) {
+        if (error?.code === 'ENOENT') return true;
+        // 父目录不可写之类：删不掉就一直等下去没有意义，交给外层超时退化成自己拷。
+        return false;
+    }
+    const moved = await stat(rescue).catch(() => null);
+    if (!moved || moved.ino !== observed.ino) {
+        await rename(rescue, lockPath).catch(() => {});
+        return true;
+    }
+    await rm(rescue, { recursive: true, force: true }).catch(() => {});
+    return true;
+}
+
+/** 只还自己拿的锁：万一锁被别人接管过，不能顺手把别人的删掉。 */
+async function releaseSyncLock(lockPath) {
+    const owner = (await readFile(lockPath, 'utf8').catch(() => '')).trim();
+    if (owner === `${process.pid}`) await rm(lockPath, { force: true }).catch(() => {});
 }
 
 export async function copyIfPresent(source, destination, options = {}) {
@@ -169,7 +230,7 @@ export async function copyIfPresent(source, destination, options = {}) {
             return;
         await copyMirror(source, destination, stamp, fingerprint);
     } finally {
-        if (held) await rm(lockPath, { force: true }).catch(() => {});
+        if (held) await releaseSyncLock(lockPath);
     }
 }
 
@@ -194,25 +255,38 @@ async function copyMirror(source, destination, stamp, fingerprint) {
     // 整体替换：先挪开旧树再改名进来，而不是先删再拷。中途崩溃最多留下一个 .old-*
     // （下次启动扫掉），不会出现「目标整棵没了」那种要重跑一次才能恢复的窗口。
     await rm(retired, { recursive: true, force: true });
+    let movedAside = false;
     try {
         if (await isRealDirectory(destination)) {
             await rename(destination, retired);
+            movedAside = true;
         } else if (await lstat(destination).catch(() => null)) {
             // 目标是个符号链接或别的怪东西：摘掉链接本身，不写穿到它指向的位置。
             await rm(destination, { recursive: true, force: true });
         }
+        const stagedInfo = await lstat(staging);
         await rename(staging, destination);
+        // 装好之后先确认这棵树还是自己刚推进去的那一份，再写哨兵：并发时对方可能已经
+        // 换成它的镜像，那种情况下写自己的指纹就是给别人的树背书。
+        const installed = await lstat(destination).catch(() => null);
+        if (!installed || installed.ino !== stagedInfo.ino) return;
         // 超大目录（指纹拿不到）不写哨兵：宁可每次重拷，也不留下「已经同步」的假凭证。
-        // 必须紧贴 rename：中间隔了别的 await，并发时最后落盘的哨兵可能配的是另一棵树。
         if (fingerprint) await writeFile(stamp, fingerprint);
     } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => {});
-        await rm(retired, { recursive: true, force: true }).catch(() => {});
-        // 抢锁超时才会走到这里：另一个进程可能刚好把目标挪走（ENOENT）或已经换上了自己的
-        // 镜像（EEXIST / ENOTEMPTY）。只有目标确实又是一棵完整目录时才认输，否则抛错——
-        // 带着缺 public 的产物起来服务，比启动失败更难查。
         const raced = error?.code === 'ENOENT' || error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY';
-        if (raced && (await isRealDirectory(destination))) return;
+        if (raced) {
+            // 抢锁超时（或锁被并发绕过）才会走到这里：对方可能正把它的树换进来，
+            // 给它一点时间落地，别把「对方在换」误判成自己失败。
+            for (let attempt = 0; attempt < 20 && !(await isRealDirectory(destination)); attempt += 1) {
+                await delay(100);
+            }
+            await rm(retired, { recursive: true, force: true }).catch(() => {});
+            if (await isRealDirectory(destination)) return;
+        } else if (movedAside) {
+            // 别的错误也不能把唯一完整的那份删掉：挪回去，让下一次启动重拷。
+            await rename(retired, destination).catch(() => {});
+        }
         throw error;
     }
     // 旧树留到最后清：它只是占地方，不该插在「装好新树」和「记下指纹」中间。
@@ -227,6 +301,29 @@ export function loadStandaloneEnvironment(root = process.cwd(), env = process.en
     return loadEnvConfig(root, false);
 }
 
+/**
+ * 已安装的 next 版本与产出这份 standalone 产物的 next 版本是否不一致。
+ * 拿不到任何一边就返回 null（无从判定，按原样同步）。
+ */
+export async function nextVersionMismatch(root = process.cwd()) {
+    const installed = await readPackageVersion(path.join(root, 'node_modules', 'next', 'package.json'));
+    const built = await readPackageVersion(
+        path.join(root, '.next', 'standalone', 'node_modules', 'next', 'package.json')
+    );
+    if (!installed || !built || installed === built) return null;
+    return { installed, built };
+}
+
+async function readPackageVersion(manifestPath) {
+    const raw = await readFile(manifestPath, 'utf8').catch(() => null);
+    if (raw === null) return '';
+    try {
+        return String(JSON.parse(raw).version || '');
+    } catch {
+        return '';
+    }
+}
+
 export async function startStandalone(root = process.cwd(), onChild) {
     const standaloneDir = path.join(root, '.next', 'standalone');
     const serverPath = path.join(standaloneDir, 'server.js');
@@ -237,12 +334,24 @@ export async function startStandalone(root = process.cwd(), onChild) {
 
     loadStandaloneEnvironment(root);
 
+    // 依赖版本与构建产物对不上时，别把新版 next 的运行时盖进旧构建的产物树里：
+    // 那会让 standalone 树半新半旧，请求期才炸，且现场很难归因到「没重跑 build」。
+    const mismatch = await nextVersionMismatch(root);
+    if (mismatch) {
+        console.warn(
+            `[warn] standalone 产物由 next ${mismatch.built} 构建，当前装的是 ${mismatch.installed}：` +
+                '跳过运行时目录同步，请重跑 npm run build。'
+        );
+    }
+
     await copyIfPresent(path.join(root, 'public'), path.join(standaloneDir, 'public'));
     await copyIfPresent(path.join(root, '.next', 'static'), path.join(standaloneDir, '.next', 'static'));
-    await copyIfPresent(
-        path.join(root, 'node_modules', 'next', 'dist', 'compiled', 'next-server'),
-        path.join(standaloneDir, 'node_modules', 'next', 'dist', 'compiled', 'next-server')
-    );
+    if (!mismatch) {
+        await copyIfPresent(
+            path.join(root, 'node_modules', 'next', 'dist', 'compiled', 'next-server'),
+            path.join(standaloneDir, 'node_modules', 'next', 'dist', 'compiled', 'next-server')
+        );
+    }
 
     const child = spawn(process.execPath, [serverPath], {
         stdio: 'inherit',
@@ -278,96 +387,6 @@ export function resolveBindHost(env = process.env) {
         throw new Error(`拒绝以非回环地址 ${requested} 启动：请先设置 APP_PASSWORD，或保持 HOSTNAME=127.0.0.1。`);
     }
     return requested;
-}
-
-// 只接这三个：SIGKILL / SIGSEGV 之类根本收不到，SIGQUIT、SIGUSR2 之类不接就按默认处置
-// 让包装进程先死、把 next-server 过继给 PID 1。定向 kill -QUIT <包装 pid> 不是常规停机路径
-// （终端 Ctrl-\ 是整组投递，子进程自己也收得到），这里不为它扩面。
-const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-
-/**
- * 终止信号编排。
- *
- * 把终止信号转给 next-server：否则包装进程一退，子进程会被过继给 PID 1 继续占着端口
- * （systemd / 容器会以为服务已停，重启时端口冲突或旧代码继续接流量）。
- * 监听在构造时就装好，必须赶在 spawn 之前：Node 在没有 JS 监听时按默认行为立刻终止进程，
- * 先 spawn 再装监听的话，中间那一拍收到的信号会让包装进程直接没了，留下子进程占端口。
- */
-export function createSignalForwarder(target = process, options = {}) {
-    const {
-        graceMs = 10_000,
-        schedule = (fn, ms) => setTimeout(fn, ms),
-        cancel = (timer) => clearTimeout(timer)
-    } = options;
-    let child = null;
-    let killTimer = null;
-    let forwardedOnce = false;
-    const handlers = new Map();
-
-    // 按默认语义退出：只摘自己这一个监听（别人挂在同一信号上的留着）。但只要还有任何
-    // 监听在，Node 就不会走默认处置，所以那时改成自己把退出状态补上（128 + 信号号，
-    // 也就是 shell 约定的 143 / 130 / 129）。
-    const exitBySignal = (signal) => {
-        const own = handlers.get(signal);
-        if (own) target.removeListener(signal, own);
-        if (target.listenerCount(signal) > 0) {
-            const number = os.constants.signals?.[signal];
-            target.exit(number ? 128 + number : 1);
-            return;
-        }
-        target.kill(target.pid, signal);
-    };
-
-    const stopGrace = () => {
-        if (killTimer !== null) {
-            cancel(killTimer);
-            killTimer = null;
-        }
-    };
-    const isChildAlive = () => child && child.exitCode === null && child.signalCode === null;
-
-    const forwardSignal = (signal) => {
-        if (!child) {
-            // 子进程还没起来，没有要收尾的东西：直接按信号原样退出。
-            exitBySignal(signal);
-            return;
-        }
-        if (!isChildAlive()) return;
-        if (forwardedOnce) {
-            // 已经催过一次还不退：第二个终止信号不必再等宽限期。
-            stopGrace();
-            child.kill('SIGKILL');
-            return;
-        }
-        forwardedOnce = true;
-        child.kill(signal);
-        // 子进程吞掉终止信号（卡在长连接上）时自己升级强杀：本机 npm run start
-        // 常常没有 supervisor 兜底，不能一直干等把端口占着。
-        // 升级之后不再挂兜底定时器：SIGKILL 也杀不掉（卡在不可中断 IO 里）的情况，
-        // 这个进程里没有任何手段能救，只能等内核回收或人工介入。
-        killTimer = schedule(() => {
-            killTimer = null;
-            if (isChildAlive()) child.kill('SIGKILL');
-        }, graceMs);
-    };
-
-    for (const signal of HANDLED_SIGNALS) {
-        const handler = () => forwardSignal(signal);
-        handlers.set(signal, handler);
-        target.on(signal, handler);
-    }
-    return {
-        track(spawned) {
-            if (child) throw new Error('createSignalForwarder 只能接管一个子进程');
-            child = spawned;
-            spawned.once?.('exit', stopGrace);
-            return spawned;
-        },
-        uninstall() {
-            for (const [signal, handler] of handlers) target.removeListener(signal, handler);
-        },
-        exitBySignal
-    };
 }
 
 async function main() {

@@ -87,7 +87,7 @@ Windows、macOS 和 Linux 也可分别使用 `start-windows.bat`、`start-macos.
 | 上游代理           | `OPENAI_UPSTREAM_PROXY_URL`、`OPENAI_CHANNEL_N_PROXY_URL`        | 仅代理服务端到图片上游的 HTTP(S) 请求。                                                                           |
 | 主机 TUN/fake DNS  | `OPENAI_TUN_MODE`、`OPENAI_ALLOW_SYNTHETIC_DNS_IPS`              | 默认关闭；TUN 主机可使用 `OPENAI_TUN_MODE=synthetic-dns`，仅放行明确受限的合成 DNS 地址。                         |
 | 页面访问码         | `APP_PASSWORD`                                                   | 设置后，页面生图和受保护图片需要访问码。公网部署建议开启。                                                        |
-| 会话签名密钥       | `APP_TOKEN_SECRET`                                               | 访问 token 的 HMAC 密钥；缺省为每进程随机（重启后需重新输入访问码）。多实例部署必须显式设置为同一随机值。        |
+| 会话签名密钥       | `APP_TOKEN_SECRET`                                               | 访问 token 的 HMAC 密钥；缺省为每进程随机（重启后需重新输入访问码）。多实例部署必须显式设置为同一随机值。         |
 | Agent 鉴权         | `AGENT_API_TOKEN`                                                | 设置后，`/api/agent/*` 需要 Bearer 令牌。                                                                         |
 | Agent 客户端 token | `GPT_IMAGE_AGENT_TOKEN`                                          | Skill 独立脚本使用的本机 token 别名；DSH 插件优先读取 `AGENT_API_TOKEN`，未设置时回退此变量。                     |
 | Agent 状态         | `AGENT_STATE_BACKEND`                                            | 支持 `memory`、`sqlite` 和 `postgres`；Compose 默认使用 SQLite。                                                  |
@@ -244,6 +244,9 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 `npm run verify` 会在内部依次跑测试、lint、格式检查与构建；如果机器较慢导致测试步骤超时，先用上面的变量确认测试本身是绿的，再单独运行 `npm run verify -- --quick` 作为提交前基线。
 
 依赖安装依赖 npm 11 及以上（`--strict-allow-scripts`）。Node 24 / 26 自带的 npm 满足；如果坚持用 Node 22，先 `npm install --global npm@11`，否则 `npm ci --strict-allow-scripts` 会直接报错。
+
+`npm run start` 启动前会把 `public/`、`.next/static` 与 next 运行时同步进 `.next/standalone`，只在源目录跟上次拷完时完全一致时跳过。同步会在目标旁边留下几个记账用的兄弟路径（`*.synced` 哨兵、`*.syncing` 排队锁、`*.copying-<pid>` / `*.old-<pid>` 临时目录），正常退出会自动收掉，崩溃留下的残骸由下一次启动或 `npm run build` 清理；它们不会被供成资源，也不会进镜像（`.dockerignore` 排掉了整个 `.next`）。
+`npm run build` 会先删掉整棵 `.next/standalone`：如果实例正在运行，它的产物会被摘走（表现为静态资源 404、渲染报错），请先停服务再重建。
 
 `npm run start`（standalone）默认只监听 `127.0.0.1`。要让局域网访问，显式设 `HOSTNAME=0.0.0.0`，此时必须同时设置 `APP_PASSWORD`，否则启动直接失败——和容器入口的策略保持一致。
 

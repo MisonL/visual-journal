@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createSignalForwarder } from './child-signal-forwarder.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -22,8 +23,7 @@ export function buildTestEnvironment(baseEnvironment = process.env) {
     environment.VJ_RATE_LIMIT_MAX = environment.VJ_RATE_LIMIT_MAX ?? '1000000';
     // 上游「任务已受理」的默认重试等待是 5 秒，路由级测试走真实链路无法注入
     // sleep；压到 50ms，重试语义（次数、幂等键复用）的断言不受影响。
-    environment.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS =
-        environment.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS ?? '50';
+    environment.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS = environment.IMAGE_ACCEPTED_TASK_RETRY_DELAY_MS ?? '50';
     delete environment.VJ_RATE_LIMIT_DISABLED;
     delete environment.OPENAI_ALLOW_SYNTHETIC_DNS_IPS;
     return environment;
@@ -187,6 +187,30 @@ export function runTests(scope = 'all', nodeArguments = []) {
     );
 }
 
+export const DEFAULT_STOP_GRACE_MS = 10_000;
+
+/**
+ * 把 runner 的停机接到子进程上：定向 kill 掉 runner 时，`node --test` 会被过继给 PID 1
+ * 继续跑完整个测试集（占 CPU、占临时目录），退出状态也丢了。
+ */
+export function attachChildTermination(child, { forwarder, target = process, graceMs = DEFAULT_STOP_GRACE_MS } = {}) {
+    const stopper = forwarder ?? createSignalForwarder(target, { graceMs });
+    stopper.track(child);
+    child.once('error', (error) => {
+        console.error(`[test] 无法启动测试：${error.message}`);
+        child.kill('SIGKILL');
+        target.exitCode = 1;
+    });
+    child.once('exit', (code, signal) => {
+        if (signal) {
+            stopper.exitBySignal(signal);
+            return;
+        }
+        target.exitCode = code ?? 1;
+    });
+    return stopper;
+}
+
 function main() {
     let child;
     try {
@@ -198,17 +222,10 @@ function main() {
         return;
     }
 
-    child.once('error', (error) => {
-        console.error(`[test] 无法启动测试：${error.message}`);
-        process.exitCode = 1;
-    });
-    child.once('exit', (code, signal) => {
-        if (signal) {
-            process.kill(process.pid, signal);
-            return;
-        }
-        process.exitCode = code ?? 1;
-    });
+    // 用自己的监听接管停机：只摘我们自己那两个（见 createSignalForwarder），
+    // 退出状态仍按子进程的结果原样交回去。
+    const forwarder = createSignalForwarder();
+    attachChildTermination(child, { forwarder, target: process });
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {

@@ -1,3 +1,4 @@
+import { createSignalForwarder } from './child-signal-forwarder.mjs';
 import {
     buildTestEnvironment,
     buildTestArguments,
@@ -9,7 +10,9 @@ import {
     resolveTestTimeoutMs,
     selectTestFiles
 } from './run-tests.mjs';
+import { attachChildTermination } from './run-tests.mjs';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,6 +20,55 @@ import { describe, it } from 'node:test';
 
 const testFiles = ['scripts/example.test.mjs', 'src/example.test.ts', 'src/example.test.tsx'];
 const baseTestArguments = ['--test', '--import', 'tsx', ...testFiles];
+
+describe('test runner shutdown', () => {
+    function fakeTarget() {
+        const target = new EventEmitter();
+        target.pid = 4321;
+        target.exitCode = undefined;
+        target.kills = [];
+        target.kill = (_pid, signal) => {
+            target.kills.push(signal);
+            return true;
+        };
+        return target;
+    }
+
+    it('停机信号转给测试子进程，退出状态按子进程结果交回去', () => {
+        const target = fakeTarget();
+        const child = new EventEmitter();
+        child.exitCode = null;
+        child.signalCode = null;
+        child.kills = [];
+        child.kill = (signal) => {
+            child.kills.push(signal);
+            return true;
+        };
+
+        attachChildTermination(child, { forwarder: createSignalForwarder(target), target });
+
+        target.emit('SIGTERM');
+        assert.deepEqual(child.kills, ['SIGTERM'], 'runner 自己退掉的话 node --test 会被过继给 PID 1 继续跑');
+
+        // 子进程死于信号：runner 要把同款信号按默认处置抛回给自己，
+        // 上层（npm / CI / $?）才看得见「测试进程是被信号杀掉的」。
+        child.emit('exit', null, 'SIGTERM');
+        assert.deepEqual(target.kills, ['SIGTERM'], '要按同款信号退出，而不是报成正常结束');
+    });
+
+    it('子进程正常退出时沿用它的退出码', () => {
+        const target = fakeTarget();
+        const child = new EventEmitter();
+        child.exitCode = null;
+        child.signalCode = null;
+        child.kill = () => true;
+
+        attachChildTermination(child, { forwarder: createSignalForwarder(target), target });
+        child.emit('exit', 3, null);
+
+        assert.equal(target.exitCode, 3);
+    });
+});
 
 describe('test runner arguments', () => {
     it('marks the standard suite as test-only and disables app-log console mirroring', () => {
