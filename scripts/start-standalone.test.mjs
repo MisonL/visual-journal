@@ -42,6 +42,12 @@ async function readLoadedEnvironment(root, env = {}) {
     return JSON.parse(result.stdout.trim());
 }
 
+// 用 immutable 标志造「真的删不动」：权限位会被我们自己的 chmod 修好，挡不住。
+const chflags = (file, value) =>
+    new Promise((resolve) => {
+        execFile('chflags', [value, file], (error) => resolve(error ? null : true));
+    });
+
 describe('standalone 运行时版本一致性', () => {
     it('已安装的 next 与构建产物的 next 不一致时给出两边版本', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-ver-'));
@@ -1106,7 +1112,8 @@ describe('standalone 资源同步', () => {
             const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
             await utimes(residue, weeksAgo, weeksAgo);
             const journal = `${destination}.swap-journal-${deadPid}`;
-            await writeFile(journal, `${path.basename(residue)}\n`);
+            const residueIno = (await lstat(residue)).ino;
+            await writeFile(journal, `${path.basename(residue)}|${residueIno}\n`);
 
             await copyIfPresent(source, destination);
 
@@ -1194,7 +1201,8 @@ describe('standalone 资源同步', () => {
             await mkdir(residue);
             await writeFile(inside, 'data');
             const journal = `${destination}.swap-journal-${deadPid}`;
-            await writeFile(journal, `${path.basename(residue)}\n`);
+            const journalIno = (await lstat(residue)).ino;
+            await writeFile(journal, `${path.basename(residue)}|${journalIno}\n`);
             const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
             await utimes(residue, weeksAgo, weeksAgo);
             await chmod(residue, 0o500);
@@ -1216,7 +1224,7 @@ describe('standalone 资源同步', () => {
 
             assert.equal(
                 await readFile(journal, 'utf8').catch(() => ''),
-                `${path.basename(residue)}\n`,
+                `${path.basename(residue)}|${journalIno}\n`,
                 '没删掉就不能划账，不然下次只能看年龄，而它的年龄是假的'
             );
         } finally {
@@ -1235,13 +1243,13 @@ describe('standalone 资源同步', () => {
             const deadPid = await deadProcessPid();
             const temp = `${destination}.swap-journal-${deadPid}.tmp`;
             const legacy = `${destination}.synced.swap-journal`;
-            await writeFile(temp, 'public.old-1\n');
+            await writeFile(temp, 'public.old-1|3\n');
             // 旧账本记着的残骸也要在这一轮就被保住：mtime 是假的，不能退回看年龄。
             const legacyResidue = `${destination}.old-${deadPid}`;
             await mkdir(legacyResidue);
             const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
             await utimes(legacyResidue, weeksAgo, weeksAgo);
-            await writeFile(legacy, `${path.basename(legacyResidue)}\n`);
+            await writeFile(legacy, `${path.basename(legacyResidue)}|${(await lstat(legacyResidue)).ino}\n`);
 
             await copyIfPresent(source, destination);
 
@@ -1284,7 +1292,7 @@ describe('standalone 资源同步', () => {
             await utimes(residue, weeksAgo, weeksAgo);
             // 主账本还没建成就被杀：唯一的记录只剩落位用的 .tmp。
             const temp = `${destination}.swap-journal-${deadPid}.tmp`;
-            await writeFile(temp, `${path.basename(residue)}\n`);
+            await writeFile(temp, `${path.basename(residue)}|${(await lstat(residue)).ino}\n`);
 
             await copyIfPresent(source, destination);
 
@@ -1304,6 +1312,126 @@ describe('standalone 资源同步', () => {
                 false,
                 '记的名字都没了，中转账本自己也要收掉'
             );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('账本上的名字要配上对得上的 inode 才算数', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-forged-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            // 1) 只有名字、没有 inode 的旧格式行：不该再授权「无视年龄」。
+            const unbound = `${destination}.old-${deadPid}`;
+            await mkdir(unbound);
+            await writeFile(path.join(unbound, 'mine.txt'), 'user data');
+            await utimes(unbound, weeksAgo, weeksAgo);
+            // 2) 记了 inode 但不是这一份的：同样不算。
+            const wrong = `${destination}.old-${deadPid + 1}`;
+            await mkdir(wrong);
+            await writeFile(path.join(wrong, 'mine.txt'), 'user data');
+            await utimes(wrong, weeksAgo, weeksAgo);
+            const journal = `${destination}.swap-journal-${deadPid}`;
+            await writeFile(
+                journal,
+                `${path.basename(unbound)}\n${path.basename(wrong)}|${(await lstat(unbound)).ino + 12345}\n`
+            );
+
+            await copyIfPresent(source, destination);
+
+            for (const kept of [unbound, wrong]) {
+                assert.equal(
+                    await readFile(path.join(kept, 'mine.txt'), 'utf8'),
+                    'user data',
+                    `${path.basename(kept)} 不该被一本对不上号的账授权删掉`
+                );
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('记过账的残骸被换成文件也要收', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-file-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const residue = `${destination}.old-${deadPid}`;
+            await writeFile(residue, 'was a tree, now a file');
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            await utimes(residue, weeksAgo, weeksAgo);
+            const journal = `${destination}.swap-journal-${deadPid}`;
+            await writeFile(journal, `${path.basename(residue)}|${(await lstat(residue)).ino}\n`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(residue).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '形状变了不代表不是我们留下的，inode 对得上就该收干净'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('上一轮遗留的临时目录删不动时要说清是谁的', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('靠 POSIX 权限位制造删不掉的目录');
+            return;
+        }
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+            t.skip('root 下权限位挡不住删除');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-staging-stuck-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const staging = `${destination}.copying-${process.pid}`;
+            // 用 immutable 标志而不是权限位：我们的代码会 chmod 回可写，权限位挡不住它，
+            // chflags 只有明确解除标志才删得掉，才是真的「删不动」。
+            await mkdir(path.join(staging, 'a.txt'), { recursive: true });
+            await writeFile(path.join(staging, 'a.txt', 'locked'), 'partial');
+            if (!(await chflags(path.join(staging, 'a.txt', 'locked'), 'uchg'))) {
+                await rm(staging, { recursive: true, force: true });
+                t.skip('这台机器没有可用的 chflags，造不出删不动的残骸');
+                return;
+            }
+            let message = '';
+            try {
+                await copyIfPresent(source, destination);
+            } catch (error) {
+                message = String(error?.message ?? error);
+            } finally {
+                await chflags(path.join(staging, 'a.txt', 'locked'), 'nouchg');
+                await rm(staging, { recursive: true, force: true }).catch(() => {});
+            }
+            const served = await readFile(path.join(destination, 'a.txt'), 'utf8').catch(() => null);
+            if (!message && served === 'v1') return; // 这台机器上标志挡不住删除，前提不成立
+
+            assert.match(
+                message,
+                /清不掉上一轮遗留/,
+                `删不动上一轮的临时目录时要点名是哪一份，实际抛的是：${message.slice(0, 120)}`
+            );
+            assert.match(message, /npm run build/, '还要给出可操作的下一步');
+            assert.equal(served, null, '报错了就不该把带着半成品的树装出去供着用');
         } finally {
             await rm(root, { recursive: true, force: true });
         }
@@ -1682,10 +1810,15 @@ async function killRecordedChild(pidMarker) {
 
 /** 取一个已经退出的 pid：起一个立刻退出的子进程再拿它的 pid（理论上仍可能被系统复用，概率极低）。 */
 async function deadProcessPid() {
-    const child = spawn(process.execPath, ['-e', '']);
-    const pid = child.pid;
-    await new Promise((resolve) => child.once('exit', resolve));
-    return pid;
+    // 取一个刚退出的 pid 之后还要再看一眼：pid 号会被系统立刻复用，复用之后就没了
+    //「死属主」这个前提，断言会偶发红。
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+        const child = spawn(process.execPath, ['-e', '']);
+        const pid = child.pid;
+        await new Promise((resolve) => child.once('exit', resolve));
+        if (pid && !isAlive(pid)) return pid;
+    }
+    throw new Error('拿不到一个确认已经没人占用的 pid');
 }
 
 function isAlive(pid) {

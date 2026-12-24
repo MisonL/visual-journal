@@ -4,7 +4,20 @@ import { isMainModule } from './command-center-utils.mjs';
 import nextEnv from '@next/env';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, link, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import {
+    chmod,
+    cp,
+    link,
+    lstat,
+    mkdir,
+    readdir,
+    readFile,
+    rename,
+    rm,
+    stat,
+    unlink,
+    writeFile
+} from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -177,11 +190,15 @@ async function sweepLeftovers(destination) {
         journaled.set(name, await readJournalLines(entryPath));
     }
     const present = new Set(entries.map((item) => item.name));
+    // 主账本、落位中转账本、旧版共用账本都算账；后两种只做整本删除，不做增量回写。
+    const ledgers = [...journaled.entries()].map(([journalName, lines]) => ({ journalName, lines }));
+    for (const temp of tempJournals) ledgers.push({ journalName: null, lines: temp.names });
+    if (legacyJournalPath) ledgers.push({ journalName: null, lines: legacyNames });
     for (const [journalName, names] of journaled) {
         const owner = Number(/^(\d+)$/.exec(journalName.slice(journalPrefix.length))[1]);
         if (owner === process.pid || isPidAlive(owner)) continue;
         // 属主没了、记的名字也都不在了：这本账没有后续价值，收掉。
-        if (names.some((name) => present.has(name))) continue;
+        if (names.some((line) => present.has(journalNameOf(line)))) continue;
         await rm(path.join(parent, journalName), { force: true }).catch(() => {});
         journaled.delete(journalName);
     }
@@ -198,37 +215,45 @@ async function sweepLeftovers(destination) {
         // 中转锁挂在下一次启动的锁文件下面（`public.syncing.stale-1`）。
         // 少了这层区分，`public.stale-123` 这种「人自己放的文件」也会被当成我们的中转名删掉。
         if (kind === 'stale' ? match[1] !== `${base}${SYNC_LOCK_SUFFIX}` : match[1] !== base) continue;
-        if (kind === 'stale' ? !(entry.isFile() || entry.isDirectory()) : !entry.isDirectory()) continue;
-        // 年龄界限：接管时挪走的脏锁可能本身就是个目录，形状一样；但放了一天以上的
-        // `*.old-<数字>` 更可能是人自己留的东西，不能只按名字形状就 rm -rf。
         const owner = Number(match[3]);
         if (owner !== process.pid && isPidAlive(owner)) continue;
-        // 账本里记过的名字一定来自我们自己的交换，不看年龄；没记过的只在一天之内回收，
-        // 放得更久的一律当人自己留的东西不碰。
-        const keeper = [...journaled.entries()].find(([, names]) => names.includes(name));
-        const legacyKept =
-            !keeper && (legacyNames.includes(name) || tempJournals.some((item) => item.names.includes(name)));
-        if (!keeper && !legacyKept) {
-            const info = await lstat(entryPath).catch(() => null);
-            if (!info || Date.now() - info.mtimeMs > SWEEP_MAX_AGE_MS) continue;
+        const info = await lstat(entryPath).catch(() => null);
+        if (!info) continue;
+        // 账本记名要配上 inode 才算「这一份确实是我们交换时挪出去的」。只凭名字的话，谁在产物
+        // 目录旁写一本形状合法的账本，就能让清扫把用户自己放的目录 rm -rf；inode 是创建时拿到
+        // 的号，改名换不掉，也不受 preserveTimestamps 影响。
+        const bound = findBoundEntry(ledgers, name);
+        if (bound) {
+            if (info.ino !== bound.ino) {
+                console.warn(`[start-standalone] ${name} 记在账本里但 inode 已经不是那一份，跳过不删`);
+                continue;
+            }
+        } else if (Date.now() - info.mtimeMs > SWEEP_MAX_AGE_MS) {
+            // 没记过账、或记的是旧格式（只有名字）的，只在一天之内回收，更久的不碰。
+            continue;
         }
+        // 没记账的只认目录形状（临时目录与旧树都是目录），依据少就少删一分；记过账且 inode
+        // 对得上的，被换成文件也收，否则残骸会连账本一起永久钉住。
+        if (!bound && kind !== 'stale' && !info.isDirectory()) continue;
         await rm(entryPath, { recursive: true, force: true }).catch(() => {});
         // 删干净了才划账：rm 被权限挡住时名字留着，下次还能按账本收，不会退化成「看年龄」。
-        if (keeper && !(await exists(entryPath))) {
-            const [journalName, names] = keeper;
-            const rest = names.filter((item) => item !== name);
-            journaled.set(journalName, rest);
-            await writeJournalLines(path.join(parent, journalName), rest);
+        if (bound?.journalName && !(await exists(entryPath))) {
+            const rest = journaled.get(bound.journalName).filter((item) => item !== bound.line);
+            journaled.set(bound.journalName, rest);
+            await writeJournalLines(path.join(parent, bound.journalName), rest);
         }
     }
     // 旧账本要等它记的名字真的没了才删：还在就说明这一轮没收回干净，
     // 删了账本等于让下一轮只能改看那份不可信的 mtime。
     for (const temp of tempJournals) {
-        if ((await Promise.all(temp.names.map((item) => exists(path.join(parent, item))))).some(Boolean)) continue;
+        if ((await Promise.all(temp.names.map((item) => exists(path.join(parent, journalNameOf(item)))))).some(Boolean))
+            continue;
         await rm(temp.path, { force: true }).catch(() => {});
     }
     if (legacyJournalPath) {
-        const still = (await Promise.all(legacyNames.map((item) => exists(path.join(parent, item))))).some(Boolean);
+        const still = (
+            await Promise.all(legacyNames.map((item) => exists(path.join(parent, journalNameOf(item)))))
+        ).some(Boolean);
         if (!still) await rm(legacyJournalPath, { force: true }).catch(() => {});
     }
 }
@@ -302,7 +327,7 @@ async function reclaimStaleLock(lockPath, hooks = null, destination = lockPath.r
     const rescue = `${lockPath}.stale-${process.pid}`;
     // 中转名也记进账本：它是从一把很旧的锁挪出来的，mtime 跟着旧锁一起老，
     // 不记账就过了一天界限再也没人收。
-    await journalEntry(`${destination}${SWEEP_JOURNAL_SUFFIX}${process.pid}`, path.basename(rescue));
+    // 记账挪到真正挪走之后：这时才拿得到 inode，没有 inode 的记名不算数。
     // 挪之前再核一次身份：锁位要是已经被别人换成新文件，就绝不能动它。
     const current = await stat(lockPath).catch(() => null);
     if (!current || current.ino !== observed.ino) return 'retry';
@@ -316,6 +341,11 @@ async function reclaimStaleLock(lockPath, hooks = null, destination = lockPath.r
     }
     await hooks?.afterMove?.();
     const moved = await stat(rescue).catch(() => null);
+    await journalEntry(
+        `${destination}${SWEEP_JOURNAL_SUFFIX}${process.pid}`,
+        path.basename(rescue),
+        moved?.ino ?? null
+    );
     if (!moved || moved.ino !== observed.ino) {
         // 挪错了东西：用 link 放回去——锁位已经被更新的一把占上时 link 会 EEXIST，
         // 此时绝不许用 rename 盖掉它（盖掉等于销毁别人的活锁，两个进程就会同时进交换段），
@@ -412,19 +442,39 @@ async function writeJournalLines(journalPath, names) {
     }
 }
 
-async function journalEntry(journalPath, name) {
+/**
+ * 记一个名字，能拿到 inode 就一起记成 `name|ino`。只有名字的旧格式行不再授权「无视年龄」：
+ * 任何人都能在产物目录旁写一本形状合法的账本，inode 伪造不了。
+ */
+async function journalEntry(journalPath, name, ino = null) {
     const names = await readJournalLines(journalPath);
-    if (names.includes(name)) return;
-    await writeJournalLines(journalPath, [...names, name]);
+    if (names.some((item) => journalNameOf(item) === name)) return;
+    await writeJournalLines(journalPath, [...names, ino === null ? name : `${name}|${ino}`]);
+}
+
+function journalNameOf(line) {
+    return line.split('|')[0];
+}
+
+function findBoundEntry(ledgers, name) {
+    for (const { journalName, lines } of ledgers) {
+        for (const line of lines) {
+            if (journalNameOf(line) !== name) continue;
+            const ino = Number(line.split('|')[1]);
+            if (Number.isInteger(ino) && ino > 0) return { journalName, line, ino };
+        }
+    }
+    return null;
 }
 
 /** 交换收尾后把自己记的两个名字从账本划掉：账本只留真正没人收的残骸。 */
 async function unjournal(journalPath, dir, names) {
     const kept = [];
-    for (const name of await readJournalLines(journalPath)) {
+    for (const line of await readJournalLines(journalPath)) {
+        const name = journalNameOf(line);
         // 只划掉确实已经不在了的名字：还在就说明这一份没收回干净，账得留着。
-        if (names.includes(name) && (await exists(path.join(dir, name)))) kept.push(name);
-        else if (!names.includes(name)) kept.push(name);
+        if (names.includes(name) && (await exists(path.join(dir, name)))) kept.push(line);
+        else if (!names.includes(name)) kept.push(line);
     }
     await writeJournalLines(journalPath, kept);
 }
@@ -432,20 +482,53 @@ async function unjournal(journalPath, dir, names) {
 async function copyMirror(source, destination, stamp, fingerprint, probe, hooks = null) {
     // 先撤销「已同步」凭证再动手：拷贝失败或被信号打断时，下一次必须重拷，
     // 不能靠上一轮留下的哨兵走快路径，把那半份结果一直供下去。
-    await rm(stamp, { force: true });
+    await rm(stamp, { force: true }).catch((error) => {
+        // 撤不掉旧凭证不该拦住启动：这一轮结束时它会按新树重写。
+        console.warn(`[start-standalone] 撤销 ${path.basename(stamp)} 失败（${error?.code}），继续同步`);
+    });
     // 每个进程一份临时目录：并发启动（e2e 用 freePort 起第二个实例、或两个终端同时
     // npm run start）共用同一路径时，一方会删掉另一方正在写的半成品，甚至把对方已经
     // 装好的目标树整棵 rm 掉，服务起来的 server.js 从此没有 public 与 static。
     const staging = `${destination}.copying-${process.pid}`;
     const retired = `${destination}.old-${process.pid}`;
     const journalPath = `${destination}${SWEEP_JOURNAL_SUFFIX}${process.pid}`;
-    await rm(staging, { recursive: true, force: true });
-    await mkdir(path.dirname(destination), { recursive: true });
-    // 记账必须赶在拷之前：崩溃窗口正好压在几十秒的 cp 上，等拷完再记，
-    // 死在中间就只剩下「按年龄判」这条会误判成用户目录的退路。
-    await journalEntry(journalPath, path.basename(staging));
     try {
-        await cp(source, staging, { recursive: true, force: true, preserveTimestamps: true });
+        await rm(staging, { recursive: true, force: true });
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            // sweep 那一边删不动是「保守跳过」，这一边删不动没法继续：点名是哪一份遗留，
+            // 别让人对着一个裸 EACCES 猜来路。
+            throw new Error(
+                `清不掉上一轮遗留的 ${path.basename(staging)}（${error?.code}），请手动删除或重跑 npm run build`
+            );
+        }
+    }
+    await mkdir(path.dirname(destination), { recursive: true });
+    // 先把临时目录建出来拿到 inode 再记账：崩溃窗口正好压在几十秒的 cp 上，等拷完再记，
+    // 死在中间就只剩「按年龄判」这条会误判成用户目录的退路；而没有 inode 的记名不算数。
+    await mkdir(staging, { recursive: true });
+    // 摊子必须是空的：上一轮留在这里的半成品会被 cp 混进这一轮，最后被当成完整产物供出去
+    //（cp 到已存在的目录是「并入」而不是「覆盖」）。
+    for (const stale of await readdir(staging).catch(() => [])) {
+        try {
+            await rm(path.join(staging, stale), { recursive: true, force: true });
+        } catch (error) {
+            throw new Error(
+                `清不掉上一轮遗留的 ${path.basename(staging)}/${stale}（${error?.code}），请手动删除或重跑 npm run build`
+            );
+        }
+    }
+    const sourceInfo = await stat(source).catch(() => null);
+    if (sourceInfo) await chmod(staging, sourceInfo.mode & 0o777).catch(() => {});
+    await journalEntry(journalPath, path.basename(staging), (await lstat(staging).catch(() => null))?.ino ?? null);
+    try {
+        for (const child of await readdir(source, { withFileTypes: true })) {
+            await cp(path.join(source, child.name), path.join(staging, child.name), {
+                recursive: true,
+                force: true,
+                preserveTimestamps: true
+            });
+        }
     } catch (error) {
         // 失败就把自己摊开的半成品收掉：目标还没被碰过，下次启动重拷即可。
         await rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -459,10 +542,15 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     let movedAside = false;
     try {
         await hooks?.beforeSwap?.();
-        await journalEntry(journalPath, path.basename(retired));
         if (await isRealDirectory(destination)) {
             await rename(destination, retired);
             movedAside = true;
+            // 挪完再记：这时才拿得到这一份的 inode，没 inode 的记名不算数。
+            await journalEntry(
+                journalPath,
+                path.basename(retired),
+                (await lstat(retired).catch(() => null))?.ino ?? null
+            );
         } else if (await lstat(destination).catch(() => null)) {
             // 目标是个符号链接或别的怪东西：摘掉链接本身，不写穿到它指向的位置。
             await rm(destination, { recursive: true, force: true });
