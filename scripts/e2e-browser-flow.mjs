@@ -160,6 +160,10 @@ async function main() {
         if (server.exitCode !== null || server.signalCode !== null) {
             // 包装进程退了不代表进程组空了：next-server 可能还在启动、压根没 listen，
             // 拿端口当判据会漏掉它。直接探进程组还在不在（EPERM 也算在）。
+            // 残留风险（记录，不修）：包装进程被 reap 之后它的 pid 理论上可能被回收给
+            // 另一个进程组组长，这一刀就会打到无关进程组。窗口是本函数内的一次 stat +
+            // 一次 kill（微秒级），且 e2e 自己起的包装进程 pid 归属明确；要彻底消除得让
+            // 包装进程把真 next-server 的 pid 报回来，按 pid 逐个收。
             if (isProcessGroupAlive(server.pid)) signalGroup('SIGKILL');
             return;
         }

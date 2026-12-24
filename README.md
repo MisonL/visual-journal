@@ -245,7 +245,8 @@ VJ_TEST_TIMEOUT_MS=180000 npm test
 
 依赖安装依赖 npm 11 及以上（`--strict-allow-scripts`）。Node 24 / 26 自带的 npm 满足；如果坚持用 Node 22，先 `npm install --global npm@11`，否则 `npm ci --strict-allow-scripts` 会直接报错。
 
-`npm run start` 启动前会把 `public/`、`.next/static` 与 next 运行时同步进 `.next/standalone`，只在源目录跟上次拷完时完全一致时跳过。同步会在目标旁边留下几个记账用的兄弟路径（`*.synced` 哨兵、`*.syncing` 排队锁、`*.copying-<pid>` / `*.old-<pid>` 临时目录），正常退出会自动收掉，崩溃留下的残骸由下一次启动或 `npm run build` 清理；它们不会被供成资源，也不会进镜像（`.dockerignore` 排掉了整个 `.next`）。
+`npm run start` 启动前会把 `public/`、`.next/static` 与 next 运行时同步进 `.next/standalone`：按源目录的路径 / 大小 / mtime 生成指纹，跟上次拷完时一致就跳过。指纹只比元数据，内容被原地改写（路径 / 大小 / mtime 都没变）或目标树被外力改动时判不出来，怀疑产物不一致就重跑 `npm run build`。若检测出 standalone 产物是由另一个 next 版本构建的，会跳过运行时同步并提示重跑 `npm run build`。
+同步在目标旁边留下几个记账用的兄弟路径：`*.synced` 哨兵（跨次启动长期保留，它就是「跳过」的依据）、`*.syncing` 排队锁（用完即删）、`*.copying-<pid>` / `*.old-<pid>` 临时目录（正常退出即收掉，崩溃留下的由下一次启动清理）。它们不会被供成资源，也不会进镜像（`.dockerignore` 排掉了整个 `.next`）。
 `npm run build` 会先删掉整棵 `.next/standalone`：如果实例正在运行，它的产物会被摘走（表现为静态资源 404、渲染报错），请先停服务再重建。
 
 `npm run start`（standalone）默认只监听 `127.0.0.1`。要让局域网访问，显式设 `HOSTNAME=0.0.0.0`，此时必须同时设置 `APP_PASSWORD`，否则启动直接失败——和容器入口的策略保持一致。
