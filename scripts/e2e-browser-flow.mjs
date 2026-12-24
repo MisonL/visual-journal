@@ -9,8 +9,7 @@
  * 依赖 ego-browser 命令行（ego-browser nodejs < script）。没有该命令时直接跳过，
  * 不让缺工具的环境把门禁卡红。
  */
-import { commandFailureMessage, printJson } from './command-center-utils.mjs';
-import { isMainModule } from './command-center-utils.mjs';
+import { commandFailureMessage, isMainModule, printJson } from './command-center-utils.mjs';
 import {
     buildBrowserFlowScript,
     buildCloseBrowserScript,

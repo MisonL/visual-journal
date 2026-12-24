@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,7 +69,10 @@ function hasUnreleasedLink(changelog, version) {
 }
 
 function hasVersionLink(changelog, version) {
-    return new RegExp(`^\\[${escapeRegExp(version)}\\]: ${escapeRegExp(CHANGELOG_BASE_URL)}/compare/.+v${escapeRegExp(version)}$`, 'm').test(changelog);
+    return new RegExp(
+        `^\\[${escapeRegExp(version)}\\]: ${escapeRegExp(CHANGELOG_BASE_URL)}/compare/.+v${escapeRegExp(version)}$`,
+        'm'
+    ).test(changelog);
 }
 
 function main() {
@@ -78,4 +82,6 @@ function main() {
     if (!ok) process.exit(1);
 }
 
-main();
+if (isMainModule(import.meta.url, process.argv[1])) {
+    main();
+}

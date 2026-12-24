@@ -41,7 +41,7 @@ import { buildVerifyPlan } from './verify.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -2340,7 +2340,10 @@ describe('entry guard wiring', () => {
         'scripts/keepalive-hf-space.mjs',
         'scripts/docker-entrypoint.mjs',
         'scripts/local-image-upstream-fixture.mjs',
-        'scripts/patch-standalone-runtime.mjs'
+        'scripts/patch-standalone-runtime.mjs',
+        // 这两个的入口有破坏性：一个 rm -rf .next/standalone，一个起浏览器打真服务。
+        'scripts/clean-standalone.mjs',
+        'scripts/e2e-browser-flow.mjs'
     ];
     for (const rel of silentOnImport) {
         it(`只 import ${rel} 不该执行入口`, async () => {
@@ -2354,6 +2357,28 @@ describe('entry guard wiring', () => {
             assert.equal(`${result.stdout}${result.stderr}`.trim(), '', `import ${rel} 产生了输出，说明入口被执行了`);
         });
     }
+
+    it('作为命令跑 clean-standalone 必须真删掉 standalone', async () => {
+        // prebuild 全靠它清产物：守卫判假时构建会带着上一轮的旧 chunk 继续跑，门禁一个字都不红。
+        const root = await mkdtemp(path.join(os.tmpdir(), 'gipc-clean-standalone-'));
+        try {
+            await mkdir(path.join(root, '.next', 'standalone', 'chunks'), { recursive: true });
+            await writeFile(path.join(root, '.next', 'standalone', 'server.js'), 'x');
+            const result = await runNode([path.join(repoRoot, 'scripts', 'clean-standalone.mjs')], root, {
+                timeoutMs: 60_000
+            });
+
+            assert.equal(result.code, 0, `clean-standalone 退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
+            const kept = await readdir(path.join(root, '.next')).catch(() => null);
+            assert.ok(kept !== null, `.next 本身不该被动到（stderr: ${result.stderr.slice(0, 160)}）`);
+            assert.ok(
+                !kept.includes('standalone'),
+                `作为命令跑必须删掉 .next/standalone，实际剩：${kept.join(',')}（stderr: ${result.stderr.slice(0, 160)}）`
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 
     it('作为命令跑 check-install-script-policy 必须真出报告', async () => {
         const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 120_000 });
