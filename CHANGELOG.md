@@ -39,8 +39,11 @@
 - `scripts/check-version-metadata.mjs`、`scripts/smoke-image-upstream-compat.mjs`、`scripts/smoke-image-upstream-real.mjs` 补上入口守卫（后两个原来一被 import 就会起本地夹具、改写 `process.env`、甚至跑完整套真实上游冒烟；实测加守卫后 import 静默、`npm run smoke:image-upstream-real` 仍正常输出 `"ok": true` 并以 0 退出）。`clean-standalone` 的「import 静默」用例改成在临时 cwd 里看产物还在不在——原来的「无输出」断言在守卫被删时既挡不住真删仓库产物、又是假阴。
 - 仍记为已知限制：`scripts/smoke-hf-space-memory.mjs:86`、`scripts/test-postgres-live.mjs:77` 的顶层执行没有入口守卫（两者都无人 import，被 import 的后果分别是一次本地清理与一次 docker 起库；收口需要把整段脚本体包进 `main()`，与本轮主题不同）。
 - 交换账本按 `名字|inode` 记名：只凭名字不算数——任何人都能在产物目录旁写一本形状合法的账本，让清扫按名字把用户自己的目录 rm -rf。号对不上时不再「永久跳过」，而是退回一天年龄闸并把那行账划掉（否则同名重建的残骸与整本账互相钉死）；记过的对象如果被换成文件，不删别人的文件，只划账放行。中转账本与旧版共用账本同样按号判定：号已失效的行不再把账本钉在盘上。
-- 装出去的目标树根目录保住属主读写位（`(源 mode) | 0o700`）：忠实照抄一个只读化的源会让下一次交换删不掉旧的那棵（unlink 子项需要父目录写位），整棵树连账本永久留下，连 `npm run build` 的递归删也挡不住。
+- 装出去的树里**每一层目录**都保住属主读写位（根目录按 `(源 mode) | 0o700`，子目录在拷完后逐层补位）：只读化过的源（tar/rsync 还原、`chmod -R a-w` 的资产目录）会让装出去的树不可 unlink，下一次交换删不掉旧的那棵，残骸连账本一起永久留下，连 `npm run build` 的递归删也挡不住。：忠实照抄一个只读化的源会让下一次交换删不掉旧的那棵（unlink 子项需要父目录写位），整棵树连账本永久留下，连 `npm run build` 的递归删也挡不住。
 - 哨兵写失败降级为告警之后必须继续走完收尾：早退会漏掉 `rm(retired)` 与划账，让一次「成功」的启动常驻一整棵旧树。
+- 交换之间目标树被并发方整棵删掉时不再丢掉 `retired`：那是唯一完整的一份，丢了服务就没有静态资源；改为保留并交给下一次启动/清扫。本进程上一轮遗留的 `*.old-<pid>` 删不动时也点名是哪一份。
+- 账本剪枝里 `Array.prototype.some()` 配异步回调恒为真值（Promise 永远是 truthy），主账本与两条中转/旧版账本收尾因此一次也剪不掉，改为逐行 `await`。
+- `smoke-image-upstream-real` / `smoke-image-upstream-compat` 补上「作为命令跑必须真的动起来」的用例：守卫判假时它们是「零输出、退出码 0」，门禁只会读到通过。
 - 临时目录先建再拷，且建完先确认摊子是空的：`cp` 到已存在的目录是「并入」而不是「覆盖」，上一轮留下的半成品会被混进这一轮的产物里；清不掉就点名是哪一份遗留并提示重跑 `npm run build`，绝不带着残留装树。撤销旧哨兵失败改成告警继续，不再拦住启动。
 - `scripts/clean-standalone.mjs`、`scripts/e2e-browser-flow.mjs` 补上入口守卫：前者原来被 import 就会删掉整棵 `.next/standalone`（实测加守卫后 import 保留、当命令跑仍然删除），后者一被 import 就起浏览器打真服务。
 - 账本改成每进程按目标树各一本、写盘走「临时名 + rename」、拷贝开始前就先记下临时目录名（原来拷完才记，崩在几十秒的拷贝里就等于没记），只有确认路径真没了才销账；旧版共用账本与落位残留的临时名也会被下一次启动收掉。
