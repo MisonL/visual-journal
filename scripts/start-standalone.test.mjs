@@ -114,7 +114,7 @@ describe('standalone 监听地址', () => {
 });
 
 describe('standalone 终止信号', () => {
-    it('启动早期收到 SIGTERM 不会留下活着的 server.js 子进程', async () => {
+    it('启动早期收到 SIGTERM 会按信号退出（若已 spawn 则不留孤儿）', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-early-'));
         const pidMarker = path.join(root, 'child-pid.txt');
         const standaloneDir = path.join(root, '.next', 'standalone');
@@ -701,6 +701,118 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('持锁进程崩了以后，下一次启动要能把锁接管过来', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-stalelock-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const deadPid = await deadProcessPid();
+            const lock = `${destination}.syncing`;
+            await mkdir(path.dirname(destination), { recursive: true });
+            await writeFile(lock, `${deadPid}\n`);
+
+            await copyIfPresent(source, destination, { lockWaitMs: 300 });
+
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1', '陈旧锁不能挡住同步');
+            assert.equal(
+                await stat(lock).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '用完要把锁还掉'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('别人正持锁时不阻塞太久，退化成自己拷一份也不删别人的锁', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-busyllock-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            // pid 1 一定活着：这条锁抢不到，只能等超时后退回自己拷。
+            const lock = `${destination}.syncing`;
+            await mkdir(path.dirname(destination), { recursive: true });
+            await writeFile(lock, '1\n');
+
+            const started = Date.now();
+            await copyIfPresent(source, destination, { lockWaitMs: 200 });
+
+            assert.ok(Date.now() - started < 5000, '等锁超时要封顶，不能一直挂着');
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+            assert.equal(
+                await stat(lock).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '不是自己拿的锁不许删'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('源里增删空目录也要重拷', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-emptydir-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(path.join(source, 'icons'), { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await copyIfPresent(source, destination);
+            await mkdir(path.join(source, 'uploads'), { recursive: true });
+
+            // 指纹只记文件的话，这里会判「源没变」而跳过：慢路径能拷出 uploads、
+            // 快路径拷不出，两条路产物不一致。
+            await copyIfPresent(source, destination);
+            assert.equal((await stat(path.join(destination, 'uploads'))).isDirectory(), true, '新增空目录要触发重拷');
+
+            await rm(path.join(source, 'uploads'), { recursive: true, force: true });
+            await copyIfPresent(source, destination);
+            assert.equal(
+                await stat(path.join(destination, 'uploads')).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '删掉的空目录不该留在目标里'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('后缀不是 pid 的同名目录不能被我删掉', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-foreign-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const standaloneDir = path.join(root, 'standalone');
+            const foreign = path.join(standaloneDir, 'public.old-notes');
+            await mkdir(foreign, { recursive: true });
+            await mkdir(path.join(standaloneDir, 'public.copying-tmp'), { recursive: true });
+            await writeFile(path.join(foreign, 'keep.txt'), 'mine');
+            await writeFile(path.join(standaloneDir, 'public.copying-tmp', 'keep.txt'), 'mine');
+
+            await copyIfPresent(source, destination);
+
+            // 产物树里长得像临时目录的东西不归这个脚本删：后缀必须是纯数字 pid。
+            assert.equal(await readFile(path.join(foreign, 'keep.txt'), 'utf8'), 'mine');
+            assert.equal(await readFile(path.join(standaloneDir, 'public.copying-tmp', 'keep.txt'), 'utf8'), 'mine');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('哨兵还在但目标被删了也要重拷', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-gone-'));
         try {
@@ -731,7 +843,7 @@ async function killRecordedChild(pidMarker) {
     }
 }
 
-/** 造一个确定已经退出、不会被复用的 pid：起一个立刻退出的子进程再拿它的 pid。 */
+/** 取一个已经退出的 pid：起一个立刻退出的子进程再拿它的 pid（理论上仍可能被系统复用，概率极低）。 */
 async function deadProcessPid() {
     const child = spawn(process.execPath, ['-e', '']);
     const pid = child.pid;

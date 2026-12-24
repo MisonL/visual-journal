@@ -69,6 +69,27 @@ async function freePort() {
     });
 }
 
+/** 端口是否还有人在监听（500ms 内连不上就算没有）。 */
+function isPortOpen(port, timeoutMs = 500) {
+    return new Promise((resolve) => {
+        const socket = net.connect({ host: '127.0.0.1', port });
+        const timer = setTimeout(() => {
+            socket.destroy();
+            resolve(false);
+        }, timeoutMs);
+        timer.unref();
+        socket.once('connect', () => {
+            clearTimeout(timer);
+            socket.destroy();
+            resolve(true);
+        });
+        socket.once('error', () => {
+            clearTimeout(timer);
+            resolve(false);
+        });
+    });
+}
+
 async function waitForHttp(url, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -135,8 +156,7 @@ async function main() {
         return stopping;
     };
     const stopServerOnce = async () => {
-        // exitCode 与 signalCode 只会有一个非 null：任一个非 null 就说明已经退了。
-        if (!server || server.exitCode !== null || server.signalCode !== null) return;
+        if (!server) return;
         // 逐个杀包装进程会把真 next-server 过继给 PID 1（继续占着 appPort），
         // 所以按进程组发信号；等不到退出就升级 SIGKILL，同样按组。
         const signalGroup = (signal) => {
@@ -147,6 +167,13 @@ async function main() {
                 return false;
             }
         };
+        // exitCode 与 signalCode 只会有一个非 null：任一个非 null 就说明包装进程已退。
+        // 但已退不等于进程组空了——它被 SIGKILL 时 next-server 还活着，所以端口还被占着
+        // 就按组补一刀；端口空了就收手，不对可能被复用的 pgid 乱发信号。
+        if (server.exitCode !== null || server.signalCode !== null) {
+            if (await isPortOpen(appPort)) signalGroup('SIGKILL');
+            return;
+        }
         if (!signalGroup('SIGTERM')) server.kill('SIGTERM');
         const exited = await new Promise((resolve) => {
             const timer = setTimeout(() => resolve(false), 5000);
