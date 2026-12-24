@@ -2301,13 +2301,13 @@ function readRequestText(request) {
 
 describe('entry guard wiring', () => {
     const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
-    const runNode = (args, cwd) =>
+    const runNode = (args, cwd, options = {}) =>
         new Promise((resolve) => {
             const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
             const timer = setTimeout(() => {
                 timedOut = true;
                 child.kill('SIGKILL');
-            }, 30_000);
+            }, options.timeoutMs ?? 15_000);
             timer.unref?.();
             let timedOut = false;
             let stdout = '';
@@ -2356,8 +2356,9 @@ describe('entry guard wiring', () => {
     }
 
     it('作为命令跑 check-install-script-policy 必须真出报告', async () => {
-        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot);
+        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 120_000 });
 
+        assert.equal(result.code, 0, `真跑退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
         assert.match(result.stdout, /"ok"/, '守卫判假时这里一个字都不会打，退出码却还是 0');
     });
 
@@ -2370,8 +2371,9 @@ describe('entry guard wiring', () => {
         try {
             const link = path.join(dir, 'repo');
             await symlink(repoRoot, link, 'dir');
-            const result = await runNode(['scripts/npm-install-policy.mjs'], link);
+            const result = await runNode(['scripts/npm-install-policy.mjs'], link, { timeoutMs: 180_000 });
 
+            assert.equal(result.code, 0, `真跑退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
             assert.match(result.stdout, /"ok"/, '旧写法在这里输出 0 行、退出码 0，看着像检查通过');
         } finally {
             await rm(dir, { recursive: true, force: true });

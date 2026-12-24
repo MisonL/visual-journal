@@ -10,6 +10,7 @@
  * 不让缺工具的环境把门禁卡红。
  */
 import { commandFailureMessage, printJson } from './command-center-utils.mjs';
+import { isMainModule } from './command-center-utils.mjs';
 import {
     buildBrowserFlowScript,
     buildCloseBrowserScript,
@@ -291,7 +292,10 @@ async function main() {
     }
 }
 
-main().catch((error) => {
-    log(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-});
+// 守卫：这条链路会起浏览器、占端口、打真实服务，被误 import 一次就是一次真跑。
+if (isMainModule(import.meta.url, process.argv[1])) {
+    main().catch((error) => {
+        log(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+    });
+}
