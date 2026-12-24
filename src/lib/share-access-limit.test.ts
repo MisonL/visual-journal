@@ -114,9 +114,11 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('any-key', 'any-token', now);
 
-        assert.equal(accessFailureBucketCountForTests() <= 2000, true, '全封禁时也要有硬上限');
-        assert.equal(isAccessBlocked('any-key', 'any-token', now), false);
-        assert.equal(accessFailureBucketCountForTests() >= 1000, true);
+        assert.equal(accessFailureBucketCountForTests(), 2000, '全封禁时也要削回两倍上限');
+        for (let attempt = 1; attempt < 10; attempt += 1) {
+            recordAccessFailure('any-key', 'any-token', now);
+        }
+        assert.equal(isAccessBlocked('any-key', 'any-token', now), true, '刚记下失败的来源不能被硬上限淘汰');
     });
 
     it('evicts an old block, never the newcomer, once the table passes the hard cap', () => {
@@ -138,9 +140,9 @@ describe('share access failure buckets', () => {
         assert.equal(isAccessBlocked('newcomer', 'newcomer-token', now), true, '新来源不能被硬上限淘汰掉');
     });
 
-    it('lets alternating new sources accumulate to a block when the table is full', () => {
+    it('lets alternating new sources accumulate to a block at the hard cap', () => {
         const now = Date.now();
-        for (let index = 0; index < 1000; index += 1) {
+        for (let index = 0; index < 2000; index += 1) {
             primeAccessFailureForTests(`b-${index}`, {
                 count: 10,
                 firstFailedAt: now - 1000,
@@ -154,9 +156,24 @@ describe('share access failure buckets', () => {
             recordAccessFailure('new-b', 'token-b', now);
         }
 
-        assert.equal(accessFailureBucketCountForTests() <= 2000, true, '仍要有硬上限');
+        assert.equal(accessFailureBucketCountForTests(), 2000, '仍要有硬上限');
         assert.equal(isAccessBlocked('new-a', 'token-a', now), true, 'A 攒满门槛后要封禁');
         assert.equal(isAccessBlocked('new-b', 'token-b', now), true, 'B 攒满门槛后要封禁');
+    });
+
+    it('keeps an active block even when the counting window has moved on', () => {
+        const now = Date.now();
+        recordAccessFailure('stale-block', 'stale-token', now);
+        const later = now + 10 * 60_000;
+        for (let attempt = 1; attempt < 10; attempt += 1) {
+            recordAccessFailure('stale-block', 'stale-token', later);
+        }
+        assert.equal(isAccessBlocked('stale-block', 'stale-token', later), true, '第 10 次失败后封禁');
+
+        // firstFailedAt 已超过 15 分钟窗口，但 blockedUntil 还有效：再失败一次不能把封禁清掉。
+        const afterWindow = now + 20 * 60_000;
+        recordAccessFailure('stale-block', 'stale-token', afterWindow);
+        assert.equal(isAccessBlocked('stale-block', 'stale-token', afterWindow), true, '活跃封禁不能被计数窗口重置');
     });
 
     it('blocks exactly at the source threshold and keeps the 9th attempt unblocked', () => {
@@ -220,18 +237,18 @@ describe('share access failure buckets', () => {
 
     it('caps the per-token failure buckets and keeps counting a brand-new token', () => {
         const now = Date.now();
+        for (let index = 0; index < 2000; index += 1) {
+            primeTokenAccessFailureForTests(`flood-${index}`, { count: 1, firstFailedAt: now });
+        }
         primeTokenAccessFailureForTests('locked-token', {
             count: 100,
             firstFailedAt: now - 1000,
             blockedUntil: now + 60_000
         });
-        for (let index = 0; index < 1000; index += 1) {
-            primeTokenAccessFailureForTests(`flood-${index}`, { count: 1, firstFailedAt: now });
-        }
 
         recordAccessFailure('any-key', 'brand-new-token', now);
 
-        assert.equal(tokenAccessFailureBucketCountForTests() <= 2000, true, 'token 桶同样要有上限');
+        assert.equal(tokenAccessFailureBucketCountForTests(), 2000, 'token 桶超两倍上限后要回到有界');
         assert.equal(isAccessBlocked('any-key', 'locked-token', now), true, '淘汰不能顺手解开还在封禁的 token');
         for (let attempt = 1; attempt < 100; attempt += 1) {
             recordAccessFailure(`any-key-${attempt}`, 'brand-new-token', now);

@@ -49,9 +49,10 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
     // 否则桶条数一过 1000，每次失败尝试都要扫上千项（与「别每请求扫两千项」的设计相反）。
     // 淘汰也只削到两倍上限，不再继续往 1× 削——每削一条都会再全表扫一遍。
     while (bucket.size > limit * 2) {
-        // 表满时先放过还在窗口内的条目（新来源在攒计数），只清理已经无用的；
-        // 超过两倍上限再按插入顺序淘汰，只动没在封禁中的桶，整表都封禁时丢最老
-        // 的一条，保证表仍然有界。刚记下失败的 keepKey 永远不能动。
+        // 先清理已经无用的：未封禁且过了计数窗口、或封禁已到期的桶。仍在窗口内
+        // 攒计数的新来源（未封禁）不能动，否则两个新来源交替失败会互相把对方清零。
+        // 表里全是活跃封禁或窗口内条目时按插入顺序丢最老的一条，保证表仍然有界。
+        // 刚记下失败的 keepKey 永远不能动。
         let victim: string | undefined;
         for (const [key, state] of bucket) {
             if (!state.blockedUntil && now - state.firstFailedAt > ACCESS_FAILURE_WINDOW_MS) {
@@ -62,7 +63,7 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
         if (victim === undefined) {
             for (const [key, state] of bucket) {
                 if (key === keepKey) continue;
-                if (!state.blockedUntil || state.blockedUntil <= now) {
+                if (state.blockedUntil && state.blockedUntil <= now) {
                     victim = key;
                     break;
                 }
@@ -108,8 +109,12 @@ function bumpFailureBucket(
     evictOldest?: () => void
 ) {
     const current = bucket.get(key);
+    // 封禁仍有效时不能因为计数窗口滚过去就重置状态，否则活跃封禁会被提前解除。
+    const activeBlock = current?.blockedUntil !== undefined && current.blockedUntil > now;
     const state =
-        current && now - current.firstFailedAt <= ACCESS_FAILURE_WINDOW_MS ? current : { count: 0, firstFailedAt: now };
+        current && (now - current.firstFailedAt <= ACCESS_FAILURE_WINDOW_MS || activeBlock)
+            ? current
+            : { count: 0, firstFailedAt: now };
     state.count += 1;
     if (state.count >= maxFailures) {
         state.blockedUntil = now + ACCESS_FAILURE_WINDOW_MS;
