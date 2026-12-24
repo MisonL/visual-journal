@@ -1,8 +1,4 @@
-import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-
+import { isMainModule as sharedIsMainModule } from './command-center-utils.mjs';
 import {
     assertKnownOptions,
     assertSpaceTargetConfig,
@@ -16,6 +12,16 @@ import {
     validateSpaceId,
     validateSpaceUrl
 } from './hf-space-doctor-utils.mjs';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+describe('hf entry guard reuse', () => {
+    it('复用共享的主模块判定而不是自己抄一份', () => {
+        assert.equal(isMainModule, sharedIsMainModule, '两份实现会在符号链接路径下分叉');
+    });
+});
 
 describe('HF Space doctor utilities', () => {
     it('parses hf CLI JSON output after hint lines', () => {
@@ -31,10 +37,7 @@ describe('HF Space doctor utilities', () => {
 
     it('does not treat square brackets in hint text as JSON', () => {
         const names = getJsonNames(
-            [
-                'Hint: Usage: hf spaces secrets list [OPTIONS] SPACE_ID',
-                '[{"key":"OPENAI_API_KEY"}]'
-            ].join('\n')
+            ['Hint: Usage: hf spaces secrets list [OPTIONS] SPACE_ID', '[{"key":"OPENAI_API_KEY"}]'].join('\n')
         );
 
         assert.deepEqual([...names], ['OPENAI_API_KEY']);
@@ -48,10 +51,13 @@ describe('HF Space doctor utilities', () => {
             ].join('\n')
         );
 
-        assert.deepEqual([...values], [
-            ['AGENT_STATE_BACKEND', 'memory'],
-            ['NEXT_PUBLIC_IMAGE_STORAGE_MODE', 'indexeddb']
-        ]);
+        assert.deepEqual(
+            [...values],
+            [
+                ['AGENT_STATE_BACKEND', 'memory'],
+                ['NEXT_PUBLIC_IMAGE_STORAGE_MODE', 'indexeddb']
+            ]
+        );
     });
 
     it('keeps auth remediation broad enough for network and token failures', () => {

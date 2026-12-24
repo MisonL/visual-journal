@@ -1,7 +1,5 @@
 import { MIN_NODE_VERSION_RANGE } from './node-version.mjs';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 export const HF_SPACE_ID = 'misonL/visual-journal';
 export const HF_SPACE_URL = 'https://misonl-visual-journal.hf.space';
@@ -188,6 +186,6 @@ export function assertSpaceTargetConfig({ spaceId, spaceUrl }) {
     if (spaceUrlError) throw new Error(spaceUrlError);
 }
 
-export function isMainModule(moduleUrl, argvPath) {
-    return Boolean(argvPath) && moduleUrl === pathToFileURL(resolve(argvPath)).href;
-}
+// 直接复用共享实现：符号链接路径下自己抄一份原始比对会让入口守卫判假，
+// deploy:hf-space 就会「什么都不做但以 0 退出」，看着像部署成功。
+export { isMainModule } from './command-center-utils.mjs';
