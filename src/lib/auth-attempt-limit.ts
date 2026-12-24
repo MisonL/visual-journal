@@ -119,11 +119,13 @@ export function recordAuthFailure(request: NextRequest, env: Record<string, stri
 }
 
 /**
- * 登录成功后清掉该来源和全局兜底桶的失败计数。
+ * 登录成功后只清该来源自己的失败计数，**不要**清全局兜底桶。
  *
- * 成功本身就证明请求方知道正确访问码（能成功的攻击者已经不需要猜），
- * 所以成功清零不会给爆破开后门；反之不清零，正常用户的累积失败（改码后
- * 缓存的旧 hash 还在重试等）迟早把所有人一起锁 15 分钟。
+ * 清来源桶的理由不变：改码后缓存的旧 hash 还在重试这类正常累积，迟早把这个人
+ * 自己锁 15 分钟。全局桶必须留着——它是「来源桶可被伪造 X-Forwarded-For 每次换新」
+ * 时唯一还站得住的防线；一旦任何一次成功登录都把它清零，撞库预算就变成
+ * 「窗口内每有一次成功登录重新充满」，等于给攻击者按正常用户的节奏续命。
+ * 与 src/lib/share-access-limit.ts:143-147 同一口径，回归由 auth-attempt-limit.test.ts 钉住。
  */
 export function clearAuthAttempts(request: NextRequest, env: Record<string, string | undefined> = process.env): void {
     clearAuthAttemptsForHeaders(request.headers, env);
@@ -144,6 +146,10 @@ export function enforceAuthAttemptLimitForHeaders(
     scope: AuthAttemptScope = 'login'
 ): { retryAfterSeconds: number } | null {
     if (readAuthAttemptConfig(env).max === 0) {
+        // 刻意在关闭时冲刷窗口：`VJ_AUTH_ATTEMPT_MAX=0` 是「先应急解锁所有人」的开关，
+        // 重新打开时不该把关闭前累积的失败一并恢复，否则应急之后照样锁着人。
+        // 这一形状由 route.test.ts 的「does not reuse old failures after the limiter is
+        // disabled and re-enabled」钉住，改动前先看那条。
         resetCachedWindows();
         return null;
     }
@@ -170,6 +176,8 @@ export function recordAuthFailureForHeaders(
     scope: AuthAttemptScope = 'login'
 ): void {
     if (readAuthAttemptConfig(env).max === 0) {
+        // 关闭即应急解锁：顺手冲刷窗口，重新打开时不从零起点之外再背上历史失败。
+        // 见同文件 enforceAuthAttemptLimitForHeaders 里的同一条注释与对应用例。
         resetCachedWindows();
         return;
     }
@@ -183,6 +191,8 @@ export function clearAuthAttemptsForHeaders(
     scope: AuthAttemptScope = 'login'
 ): void {
     if (readAuthAttemptConfig(env).max === 0) {
+        // 关闭即应急解锁：顺手冲刷窗口，重新打开时不从零起点之外再背上历史失败。
+        // 见同文件 enforceAuthAttemptLimitForHeaders 里的同一条注释与对应用例。
         resetCachedWindows();
         return;
     }
