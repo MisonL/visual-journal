@@ -35,7 +35,7 @@ export function loadStandaloneEnvironment(root = process.cwd(), env = process.en
     return loadEnvConfig(root, false);
 }
 
-export async function startStandalone(root = process.cwd()) {
+export async function startStandalone(root = process.cwd(), onChild) {
     const standaloneDir = path.join(root, '.next', 'standalone');
     const serverPath = path.join(standaloneDir, 'server.js');
 
@@ -52,7 +52,7 @@ export async function startStandalone(root = process.cwd()) {
         path.join(standaloneDir, 'node_modules', 'next', 'dist', 'compiled', 'next-server')
     );
 
-    return spawn(process.execPath, [serverPath], {
+    const child = spawn(process.execPath, [serverPath], {
         stdio: 'inherit',
         env: {
             ...process.env,
@@ -64,6 +64,9 @@ export async function startStandalone(root = process.cwd()) {
             HOSTNAME: resolveBindHost(process.env)
         }
     });
+    // 一 spawn 就交出去：调用方的信号监听要在这一刻起认得这个子进程。
+    onChild?.(child);
+    return child;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -89,20 +92,31 @@ export function resolveBindHost(env = process.env) {
 
 async function main() {
     let child;
-    try {
-        child = await startStandalone();
-    } catch (error) {
-        console.error(`[ERROR] ${error instanceof Error ? error.message : String(error)}`);
-        process.exit(1);
-    }
 
     // 把终止信号转给 next-server：否则包装进程一退，子进程会被过继给 PID 1
     // 继续占着端口（systemd / 容器会以为服务已停，重启时端口冲突或旧代码继续接流量）。
+    // 监听必须赶在 spawn 之前装好：Node 在没有 JS 监听时按默认行为立刻终止进程，
+    // 要是先 spawn 再装监听，中间那一拍收到的信号会让包装进程直接没了，留下子进程占端口。
     const forwardSignal = (signal) => {
+        if (!child) {
+            // 子进程还没起来，没有要收尾的东西：恢复默认语义，按信号原样退出。
+            process.removeAllListeners(signal);
+            process.kill(process.pid, signal);
+            return;
+        }
         if (!child.killed) child.kill(signal);
     };
     process.on('SIGTERM', () => forwardSignal('SIGTERM'));
     process.on('SIGINT', () => forwardSignal('SIGINT'));
+
+    try {
+        child = await startStandalone(process.cwd(), (spawned) => {
+            child = spawned;
+        });
+    } catch (error) {
+        console.error(`[ERROR] ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+    }
 
     child.on('exit', (code, signal) => {
         if (signal) {

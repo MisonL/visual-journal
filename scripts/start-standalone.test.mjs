@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -112,6 +112,61 @@ describe('standalone 监听地址', () => {
 });
 
 describe('standalone 终止信号', () => {
+    it('启动阶段的 SIGTERM 不会留下占端口的子进程', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-early-'));
+        const pidMarker = path.join(root, 'child-pid.txt');
+        const standaloneDir = path.join(root, '.next', 'standalone');
+        try {
+            await mkdir(standaloneDir, { recursive: true });
+            await mkdir(path.join(root, 'public'), { recursive: true });
+            await mkdir(path.join(root, '.next', 'static'), { recursive: true });
+            // 稀疏大文件：拷贝要真读写，够把信号塞进「已装监听、尚未 spawn」的那一拍。
+            await writeFile(path.join(root, 'public', 'bulk.bin'), '');
+            await truncate(path.join(root, 'public', 'bulk.bin'), 128 * 1024 * 1024);
+            await writeFile(path.join(root, '.next', 'static', 'bulk.bin'), '');
+            await truncate(path.join(root, '.next', 'static', 'bulk.bin'), 128 * 1024 * 1024);
+            await writeFile(
+                path.join(standaloneDir, 'server.js'),
+                `import { writeFileSync } from 'node:fs';
+                 writeFileSync(process.env.CHILD_PID_MARKER, String(process.pid));
+                 setInterval(() => {}, 1000);`
+            );
+
+            const wrapper = spawn(process.execPath, [scriptPath], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    START_STANDALONE_SKIP_ENV_FILES: '1',
+                    CHILD_PID_MARKER: pidMarker,
+                    HOSTNAME: '127.0.0.1',
+                    PORT: '0'
+                },
+                stdio: 'ignore'
+            });
+            try {
+                // 目标 public 目录出现 = 第一份拷贝已开工，第二份还没跑，子进程必然还没 spawn。
+                await waitFor(() =>
+                    stat(path.join(standaloneDir, 'public')).then(
+                        () => true,
+                        () => false
+                    )
+                );
+                wrapper.kill('SIGTERM');
+
+                await waitForExit(wrapper);
+                assert.equal(wrapper.signalCode, 'SIGTERM', '包装进程要按信号退出');
+                const pid = Number(await readFile(pidMarker, 'utf8').catch(() => ''));
+                if (Number.isInteger(pid) && pid > 0) {
+                    await waitFor(() => !isAlive(pid), 8000, '子进程还活着，端口被占住了');
+                }
+            } finally {
+                if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('把 SIGTERM 转发给 server.js 子进程', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-signal-'));
         const marker = path.join(root, 'marker.txt');
@@ -130,9 +185,12 @@ describe('standalone 终止信号', () => {
             await mkdir(path.join(root, '.next', 'standalone'), { recursive: true });
             await writeFile(
                 path.join(root, '.next', 'standalone', 'server.js'),
+                // 先装好 SIGTERM 监听再上报 started：反过来的话，父进程在「已经看到
+                // started、子进程却还没装监听」的窗口里发信号，子进程会被默认行为直接杀掉，
+                // marker 永远停在 started，测试就变成看机器负载的运气活。
                 `import { writeFileSync } from 'node:fs';
-                 writeFileSync(process.env.SIGNAL_MARKER, 'started');
                  process.on('SIGTERM', () => { writeFileSync(process.env.SIGNAL_MARKER, 'term'); process.exit(0); });
+                 writeFileSync(process.env.SIGNAL_MARKER, 'started');
                  setInterval(() => {}, 1000);`
             );
             // 子进程启动后再给包装进程发信号；不转发的话子进程会继续活着（被过继给 PID 1）。
@@ -146,6 +204,38 @@ describe('standalone 终止信号', () => {
         }
     });
 });
+
+function isAlive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function waitFor(predicate, timeoutMs = 5000, message = '等待条件超时') {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        if (await predicate()) return;
+        if (Date.now() > deadline) throw new Error(message);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+}
+
+async function waitForExit(child, timeoutMs = 8000) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    let timer;
+    const outcome = await Promise.race([
+        new Promise((resolve) => child.once('exit', () => resolve('exit'))),
+        new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), timeoutMs);
+            timer.unref();
+        })
+    ]);
+    clearTimeout(timer);
+    assert.equal(outcome, 'exit', '包装进程没有按时退出');
+}
 
 async function waitForText(filepath, expected) {
     const deadline = Date.now() + 5000;
