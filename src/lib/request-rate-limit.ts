@@ -94,7 +94,10 @@ export class RequestRateWindow {
         return { blocked: true, retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)) };
     }
 
-    /** 清掉单个客户端的计数：成功登录后不该继续被失败次数牵连。 */
+    /**
+     * 清掉单个键的计数。调用方（auth-attempt-limit）只拿它清**来源桶**：
+     * 全局兜底桶一旦被任何一次成功清零，撞库预算就等于按登录频次重新充满。
+     */
     clear(key: string): void {
         this.hits.delete(key);
     }
@@ -164,23 +167,59 @@ export function consumeWriteRateLimit(
     env: Record<string, string | undefined> = process.env
 ): { retryAfterSeconds: number } | null {
     const config = readRequestRateLimitConfig(env);
-    if (!config) return null;
+    if (!config) {
+        // 关闭态顺手丢掉缓存窗口：与 auth-attempt-limit 的关闭语义一致——`VJ_RATE_LIMIT_DISABLED=1`
+        // 是「先应急放行」的开关，重新打开时不该把关闭前累积的计数一并恢复，否则应急之后照样 429。
+        writeWindows.clear();
+        writeGlobalWindows.clear();
+        return null;
+    }
     const signature = `${config.max}:${config.windowMs}`;
     let entry = writeWindows.get(scope);
     if (!entry || entry.signature !== signature) {
+        // 注意：配置签名一变就重建实例，已累积的额度随之丢弃。standalone 下改配置要重启，
+        // 进程内存本就归零；这条形状由用例当作期望钉住，别当漏洞改。
         entry = { signature, window: new RequestRateWindow(config) };
         writeWindows.set(scope, entry);
     }
+    const global = ensureWriteGlobalWindow(scope, signature, config);
     // scope 前缀本身就是不可伪造的边界（外部串顶多让自己的键长这样，跨不到别的 scope），
     // 这里的编码是防御性的：不让外部输入造出与内部键同形的键，将来加新 scope 时也不踩雷。
-    const clientKey = resolveClientKey(headers, readTrustedProxyHops(env));
-    const decision = entry.window.consume(`${scope}:${encodeURIComponent(clientKey)}`);
+    const clientKey = encodeURIComponent(resolveClientKey(headers, readTrustedProxyHops(env)));
+    // 全局桶先只读预检：已经打满时不该再白扣来源槽（否则受害者恢复后额度被吃空）。
+    const globalPrecheck = global.wouldExceed(WRITE_GLOBAL_BUCKET_KEY);
+    if (globalPrecheck.blocked) return { retryAfterSeconds: globalPrecheck.retryAfterSeconds };
+    const decision = entry.window.consume(`${scope}:${clientKey}`);
+    // 无论这一发是被来源桶挡下还是放行，都要在全局桶记一笔：轮换伪造来源绕过来源桶
+    // 正是全局桶要兜的形状（口径同 auth-attempt-limit 与生成侧的 ×10 兜底）。
+    global.consume(WRITE_GLOBAL_BUCKET_KEY);
     return decision.allowed ? null : { retryAfterSeconds: decision.retryAfterSeconds };
+}
+
+const WRITE_GLOBAL_MULTIPLIER = 10;
+const WRITE_GLOBAL_BUCKET_KEY = '__global__';
+const writeGlobalWindows = new Map<string, { signature: string; window: RequestRateWindow }>();
+
+function ensureWriteGlobalWindow(scope: string, signature: string, config: RequestRateLimitConfig): RequestRateWindow {
+    const globalSignature = `${config.max * WRITE_GLOBAL_MULTIPLIER}:${config.windowMs}`;
+    let entry = writeGlobalWindows.get(scope);
+    if (!entry || entry.signature !== globalSignature) {
+        entry = {
+            signature: globalSignature,
+            window: new RequestRateWindow({
+                max: config.max * WRITE_GLOBAL_MULTIPLIER,
+                windowMs: config.windowMs
+            })
+        };
+        writeGlobalWindows.set(scope, entry);
+    }
+    return entry.window;
 }
 
 /** 测试用：丢弃写接口窗口的缓存实例（否则会跨用例串状态）。 */
 export function resetWriteRateLimitWindowsForTests(): void {
     writeWindows.clear();
+    writeGlobalWindows.clear();
 }
 
 export function getRequestRateWindow(env: Record<string, string | undefined> = process.env): RequestRateWindow | null {

@@ -237,7 +237,7 @@ describe('GET and POST /api/image-retention', { concurrency: false }, () => {
     });
 });
 
-describe('POST /api/image-retention 的写速率闸', () => {
+describe('POST /api/image-retention 的写速率闸', { concurrency: false }, () => {
     it('未配 APP_PASSWORD 时同一来源超过额度也要按 429 拒绝', async () => {
         // 没口令时这个写接口对任何能连到端口的人开放，此前的 enforceAuthAttemptLimit
         // 只在配了口令时挂上，而且只记失败次数——成功一次都不计数，等于没有上限。

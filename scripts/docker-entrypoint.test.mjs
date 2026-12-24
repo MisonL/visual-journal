@@ -6,6 +6,29 @@ import {
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+it('依自我声明放行无口令启动时必须留一行告警', () => {
+    // 豁免只看两个环境变量的自我声明，容器内拿不到宿主机发布方式的任何反证：
+    // --network host / hostNetwork 下照样能声明回环并把服务直接绑到宿主网卡。
+    // 这条声明本身无法被校验，所以至少要留下「谁开的、开的哪条」的痕迹。
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try {
+        assert.doesNotThrow(() =>
+            assertContainerBindPolicy({
+                HOSTNAME: '0.0.0.0',
+                VJ_COMPOSE_DEPLOYMENT: 'true',
+                VJ_BIND_HOST: '127.0.0.1'
+            })
+        );
+    } finally {
+        console.warn = originalWarn;
+    }
+    assert.equal(warnings.length, 1, '自我声明的豁免必须恰好落一条告警');
+    assert.match(warnings[0], /VJ_COMPOSE_DEPLOYMENT/);
+    assert.match(warnings[0], /network host|hostNetwork|宿主/);
+});
+
 describe('Docker Compose access policy', () => {
     it('recognizes only loopback bind hosts as local-only', () => {
         for (const host of ['127.0.0.1', '127.0.12.34', 'localhost', '::1', '[::1]']) {

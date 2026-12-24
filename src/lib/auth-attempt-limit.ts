@@ -16,7 +16,9 @@ const DEFAULT_WINDOW_MS = 15 * 60_000;
 // 10 次抬高到 100 次。
 const limitLogThrottle = createLogThrottle();
 
-const GLOBAL_BUCKET_MULTIPLIER = 10;
+// 全局兜底桶的容量 = 每来源上限 × 这个倍率。默认 10；共用出口 IP 的部署被整站锁住时，
+// 可以只调大它（而不是把防撞库整个关掉——VJ_AUTH_ATTEMPT_MAX=0 是关全部）。
+const DEFAULT_GLOBAL_BUCKET_MULTIPLIER = 10;
 // 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。
 function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
@@ -36,13 +38,17 @@ function readPositiveInt(raw: string | undefined, { allowZero = false }: { allow
 export function readAuthAttemptConfig(env: Record<string, string | undefined> = process.env): {
     max: number;
     windowMs: number;
+    globalMultiplier: number;
 } {
     // 0 表示显式关闭：共用出口 IP、或者就是不想被锁定的时候用。
     // 0 是文档里写明的「显式关闭」开关，必须原样收下；小数一律当没配（见 readPositiveInt）。
     const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX, { allowZero: true });
+    // 倍率至少为 1：设 0 会让全局桶比来源桶还小，等于把「兜底」变成「先撞的那道墙」。
+    const globalMultiplier = readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER) ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
     return {
         max: max === undefined ? DEFAULT_MAX_ATTEMPTS : max,
-        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) || DEFAULT_WINDOW_MS
+        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) || DEFAULT_WINDOW_MS,
+        globalMultiplier: Math.max(1, globalMultiplier)
     };
 }
 
@@ -65,10 +71,10 @@ function getAuthAttemptWindow(env: Record<string, string | undefined>) {
 function getGlobalAttemptWindow(env: Record<string, string | undefined>) {
     const config = readAuthAttemptConfig(env);
     if (config.max === 0) return null;
-    const signature = `auth-global:${config.max * GLOBAL_BUCKET_MULTIPLIER}:${config.windowMs}`;
+    const signature = `auth-global:${config.max * config.globalMultiplier}:${config.windowMs}`;
     if (!cachedGlobalWindow || cachedGlobalSignature !== signature) {
         cachedGlobalWindow = new RequestRateWindow({
-            max: config.max * GLOBAL_BUCKET_MULTIPLIER,
+            max: config.max * config.globalMultiplier,
             windowMs: config.windowMs
         });
         cachedGlobalSignature = signature;

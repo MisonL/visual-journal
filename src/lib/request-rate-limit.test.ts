@@ -8,7 +8,7 @@ import {
     resolveClientKey
 } from './request-rate-limit';
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 describe('readRequestRateLimitConfig', () => {
     it('默认给到 60 次 / 60 秒，并允许用环境变量覆盖', () => {
@@ -122,6 +122,10 @@ describe('getRequestRateWindow', () => {
 
 describe('consumeWriteRateLimit', () => {
     const headersFor = (ip: string) => new Headers({ 'x-forwarded-for': `${ip}` });
+    // 写闸的窗口是模块级缓存，用例之间必须各自清干净：灌表那条一旦把来源表填满，
+    // 后面任何用例都会跑在「已经打满」的状态上，红得很随机。
+    beforeEach(() => resetWriteRateLimitWindowsForTests());
+    afterEach(() => resetWriteRateLimitWindowsForTests());
 
     it('按来源限到配置上限后开始拒绝，并给出 retry-after', () => {
         const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
@@ -144,12 +148,20 @@ describe('consumeWriteRateLimit', () => {
         );
     });
 
-    it('显式关闭限流时写闸一起放行', () => {
+    it('显式关闭限流时写闸放行，并丢掉已累积的计数', () => {
         // VJ_RATE_LIMIT_MAX=0 不是关闭（读作「未配」，回落默认 60），真正的开关是
-        // VJ_RATE_LIMIT_DISABLED=1；用它钉「关闭即放行」才与实现口径一致。
+        // VJ_RATE_LIMIT_DISABLED=1。它与 auth-attempt-limit 的关闭语义一致：关闭时冲刷窗口，
+        // 因为那是「先应急放行」的开关，重新打开后不该从关闭前的计数继续背债。
+        const env = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', env), null);
+        assert.ok(consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', env), '前置：同来源第二次应被挡');
+
+        const disabled = { ...env, VJ_RATE_LIMIT_DISABLED: '1' };
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', disabled), null);
         assert.equal(
-            consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', { VJ_RATE_LIMIT_DISABLED: '1' }),
-            null
+            consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', env),
+            null,
+            '关闭态应当冲刷窗口：重新打开后同一来源从零开始，而不是接着被关之前的计数被挡'
         );
     });
 
@@ -172,6 +184,29 @@ describe('consumeWriteRateLimit', () => {
             generation.consume('203.0.113.123').allowed,
             true,
             '反馈侧把来源表打满，不该顺带把生成入口的新来源全挡掉'
+        );
+    });
+
+    it('轮换伪造来源绕不过去：每个 scope 也有全局兜底桶', () => {
+        // 直连部署下来源键完全由客户端挑（auth-attempt-limit.ts:13-16 早就承认这点），
+        // 只按来源限流等于对愿意换 IP 的攻击者不设上限。全局桶 ×10 兜住总量。
+        const env = { VJ_RATE_LIMIT_MAX: '1', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        resetWriteRateLimitWindowsForTests();
+        for (let index = 0; index < 10; index += 1) {
+            assert.equal(
+                consumeWriteRateLimit(headersFor(`192.0.2.${index + 1}`), 'image-delete', env),
+                null,
+                `第 ${index + 1} 个新来源不该被自己的桶挡（来源桶各自独立）`
+            );
+        }
+        assert.ok(
+            consumeWriteRateLimit(headersFor('192.0.2.200'), 'image-delete', env),
+            '来源桶全空却把总量兜满后，新来源必须被全局桶挡下'
+        );
+        assert.equal(
+            consumeWriteRateLimit(headersFor('192.0.2.201'), 'feedback', env),
+            null,
+            '另一个 scope 的全局桶是独立的，不该被这边打满拖累'
         );
     });
 

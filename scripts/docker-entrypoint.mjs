@@ -47,6 +47,12 @@ export function assertContainerBindPolicy(env = process.env) {
         readDeploymentEnv(env, 'VJ_COMPOSE_DEPLOYMENT')?.trim().toLowerCase() === 'true' &&
         isLoopbackBindHost(readDeploymentEnv(env, 'VJ_BIND_HOST'))
     ) {
+        // 这份豁免完全建立在部署方自我声明上：容器里看不出宿主机到底怎么发的（--network host
+        // 或 k8s hostNetwork 下，声明回环却把服务直接绑在宿主网卡上，闸门拿不到任何反证）。
+        // 所以放行时必须留一行：出了问题要能看出是「谁声明的」，而不是静默当无事发生。
+        console.warn(
+            '[entrypoint] 依据 VJ_COMPOSE_DEPLOYMENT + VJ_BIND_HOST 的声明放行无口令启动：请确认宿主机确实只发布回环地址（--network host / hostNetwork 不适用这条豁免）。'
+        );
         return;
     }
 

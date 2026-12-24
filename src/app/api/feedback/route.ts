@@ -14,6 +14,7 @@ import {
 } from '@/lib/feedback-store';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { consumeWriteRateLimit } from '@/lib/request-rate-limit';
+import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { verifyAccessToken } from '@/lib/server-runtime';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -73,6 +74,12 @@ function buildRecords(body: Record<string, unknown>, now = new Date()): Feedback
 }
 
 export async function PUT(request: NextRequest) {
+    // 与另外两个写入口同口径：反馈写的是同一张表，此前没有同源守卫，未配 APP_PASSWORD 时
+    // 任意第三方页面一发跨站 POST 就能改评分。无 Origin 的非浏览器调用方按同源放行。
+    if (isCrossSiteRequest(request)) {
+        return jsonError('cross_site_forbidden', '未授权：不允许跨站来源发起的请求。', 403);
+    }
+
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
 
@@ -116,6 +123,10 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+    if (isCrossSiteRequest(request)) {
+        return jsonError('cross_site_forbidden', '未授权：不允许跨站来源发起的请求。', 403);
+    }
+
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
 
