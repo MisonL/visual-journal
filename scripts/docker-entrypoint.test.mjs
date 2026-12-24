@@ -73,8 +73,17 @@ describe('容器内监听地址的口令闸', () => {
         );
     });
 
+    it('HOSTNAME 空值按默认全网卡对待，不能变成闸门常开', () => {
+        // server.js 在 HOSTNAME 未设/为空时仍按自身默认绑址，`docker run -e HOSTNAME=`
+        // 或 .env.local 里一行 `HOSTNAME=` 不该绕过整道检查。
+        assert.throws(() => assertContainerBindPolicy({}), /APP_PASSWORD/, '未设 HOSTNAME 必须按默认绑址判');
+        assert.throws(() => assertContainerBindPolicy({ HOSTNAME: '' }), /APP_PASSWORD/);
+        assert.throws(() => assertContainerBindPolicy({ HOSTNAME: '   ' }), /APP_PASSWORD/);
+        // 但提示不能给「容器里设 127.0.0.1」这条假退路，那会让端口发布静默失效。
+        assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '', APP_PASSWORD: 'x' }));
+    });
+
     it('回环监听与已设口令都要放行', () => {
-        assert.doesNotThrow(() => assertContainerBindPolicy({}));
         assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '127.0.0.1' }));
         assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: 'localhost' }));
         assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '::1' }));

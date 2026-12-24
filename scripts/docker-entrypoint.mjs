@@ -34,7 +34,10 @@ export function isLoopbackBindHost(value) {
  */
 export function assertContainerBindPolicy(env = process.env) {
     const bind = env.HOSTNAME?.trim();
-    if (!bind || isLoopbackBindHost(bind)) return;
+    // 空值不等于「不绑」：standalone 的 server.js 在 HOSTNAME 未设/为空时按自身默认绑全网卡
+    // （Dockerfile 才特意写了 ENV HOSTNAME=0.0.0.0），把空值当「没有绑址信息」放行等于闸门常开
+    // ——`docker run -e HOSTNAME=` 或 .env.local 里一行 `HOSTNAME=` 就能绕过整道检查。
+    if (bind && isLoopbackBindHost(bind)) return;
     if (env.APP_PASSWORD?.trim()) return;
     // 容器内进程看到自己绑 0.0.0.0，是分辨不出宿主机把它发布到哪个地址的——`docker-compose.yml`
     // 的 `127.0.0.1:4783:4783` 与 `--network host` 在里面长得一模一样。唯一能表明的只有部署方
@@ -47,8 +50,11 @@ export function assertContainerBindPolicy(env = process.env) {
         return;
     }
 
+    // 提示里不给「把 HOSTNAME 设成 127.0.0.1」这条路：容器里进程只绑 netns 内的回环，端口发布
+    // 会彻底失效，变成「能起但谁都连不上」的假退路。要缩小暴露面改的是宿主机侧发布地址。
     throw new Error(
-        `拒绝在无访问码的情况下让服务监听 ${bind}：请设置 APP_PASSWORD，或将 HOSTNAME 设为 127.0.0.1 只监听本机。`
+        `拒绝在无访问码的情况下让服务按 ${bind || '（未设，按默认全网卡）'} 监听：` +
+            '请设置 APP_PASSWORD；只想本机访问请把宿主机发布地址保持在 127.0.0.1（compose 的 VJ_BIND_HOST）。'
     );
 }
 
