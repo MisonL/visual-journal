@@ -2375,7 +2375,11 @@ describe('entry guard wiring', () => {
             );
 
             assert.equal(result.code, 0, `import 退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
-            assert.equal(result.stdout + result.stderr, '', `import 不该有输出：${result.stdout.slice(0, 160)}`);
+            assert.equal(
+                (result.stdout + result.stderr).trim(),
+                '',
+                `import 不该有输出：${result.stdout.slice(0, 160)}`
+            );
             assert.equal(
                 await readFile(path.join(root, '.next', 'standalone', 'server.js'), 'utf8').catch(() => null),
                 'x',
@@ -2407,6 +2411,23 @@ describe('entry guard wiring', () => {
             await rm(root, { recursive: true, force: true });
         }
     });
+
+    for (const [rel, expect] of [
+        ['scripts/smoke-image-upstream-real.mjs', 'IMAGE_REAL_SMOKE'],
+        ['scripts/smoke-image-upstream-compat.mjs', null]
+    ]) {
+        it(`作为命令跑 ${rel} 必须真的动起来`, async () => {
+            // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
+            const args = expect
+                ? [path.join(repoRoot, rel.replace('scripts/', 'scripts/')), '--help']
+                : [path.join(repoRoot, rel)];
+            const result = await runNode(args, repoRoot, { timeoutMs: 120_000 });
+            const output = (result.stdout + result.stderr).trim();
+
+            assert.ok(output.length > 0, `作为命令跑 ${rel} 一个字都没打，等于入口被静默跳过`);
+            if (expect) assert.match(output, new RegExp(expect), 'usage 该点名可配的环境变量');
+        });
+    }
 
     it('作为命令跑 check-install-script-policy 必须真出报告', async () => {
         const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 120_000 });
