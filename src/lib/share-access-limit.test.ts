@@ -1,4 +1,5 @@
 import {
+    MAX_TRACKED_ACCESS_FAILURE_KEYS_FOR_TESTS,
     accessFailureBucketCountForTests,
     accessFailureHasKeyForTests,
     clearAccessFailure,
@@ -163,7 +164,7 @@ describe('share access failure buckets', () => {
         assert.equal(isAccessBlocked('new-b', 'token-b', now), true, 'B 攒满门槛后要封禁');
     });
 
-    it('never lets the table grow past the trim trigger, however long the flood runs', () => {
+    it('never lets the table grow past the trim trigger across a long flood of new sources', () => {
         resetShareAccessFailuresForTests();
         const now = 1_700_000_000_000;
         // 先把节流计时器推到「刚刚扫过」，让 prune 不插手，只看裁剪自己的上界。
@@ -177,8 +178,11 @@ describe('share access failure buckets', () => {
 
         // 触发线是 2*limit，插入后立刻裁回 limit+1：任何时刻表都不该越过触发线，
         // 把触发线放宽（例如 3*limit）这里就会顶到新的峰值而变红。
-        assert.ok(peak <= 2 * 1000, `表大小峰值 ${peak} 越过了触发线`);
-        assert.ok(peak >= 1001, `峰值 ${peak} 低到根本没触发裁剪，这条断言就失去意义了`);
+        const limit = MAX_TRACKED_ACCESS_FAILURE_KEYS_FOR_TESTS;
+        // 上界：任何时刻都不许越过触发线（2*limit），放宽触发线就直接顶到这里。
+        assert.ok(peak <= limit * 2, `表大小峰值 ${peak} 越过了触发线`);
+        // 下界：证明这条洪水确实裁过（裁完是 limit+1），否则上面的上界可能被「根本没长起来」蒙过去。
+        assert.ok(peak >= limit + 1, `峰值 ${peak} 连裁剪目标都没到，这条断言就失去意义了`);
     });
 
     it('reserves capacity for in-window sources when active blocks fill the table', () => {

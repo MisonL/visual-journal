@@ -556,11 +556,22 @@ describe('share metadata and content routes', { concurrency: false }, () => {
             body: JSON.stringify({ accessCode: '123456', padding: 'x'.repeat(70_000) })
         });
 
+        const baseline = await getShareContent(
+            new Request(`http://localhost/api/shares/${record.token}/content`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.66' },
+                body: JSON.stringify({ accessCode: '123456' })
+            }),
+            params(record.token)
+        );
+        // 见证人先验一遍：这条记录确实会被判 410，否则下面的 413 说明不了任何顺序。
+        assert.equal(baseline.status, 410);
+
         const response = await getShareContent(request, params(record.token));
 
         assert.equal(response.status, 413);
         assert.equal(((await response.json()) as { code?: string }).code, 'request_too_large');
-        // 正文都没解析完就拒了：不该按「试过一次访问码」计次，更不能把状态码换成 410。
+        // 正文还没读完就拒了：不该按「试过一次访问码」计次，更不能被 410 抢走状态码。
         assert.equal(accessFailureBucketCountForTests(), 0, '超大 body 不该进失败计数');
     });
 

@@ -14,7 +14,8 @@ const MAX_TRACKED_ACCESS_FAILURE_KEYS = 1000;
 // token|来源 桶拦不住；用 10 倍宽的全局上限兜底，同时把「锁死所有访问者」的
 // DoS 门槛从 10 次抬高到 100 次。
 const MAX_ACCESS_FAILURES_PER_TOKEN = 100;
-// token 桶同样要有上限，否则「每个 token 只失败一次」的洪水能让 Map 无界增长。
+// token 桶同样要有上限：不存在的 token 在 404/410 就短路、不会进计数，但真实分享多起来时
+// 「每个 token 只失败一次」一样能让这张表无界增长。
 const MAX_TRACKED_FAILED_TOKENS = 1000;
 // 全表扫描不能每请求都跑：随机 token 洪水会把「省一次库读」换成每请求扫两千项。
 // 判定本身按条目里的时间戳做，节流不影响正确性。
@@ -32,6 +33,8 @@ const tokenAccessFailures = new Map<string, AccessFailureState>();
 
 function pruneExpiredAccessFailures(now: number, force = false) {
     // 时钟回拨时 lastPruneAtMs 在未来，也该允许清理，否则 prune 会停摆到回拨量 + 60s。
+    // 顺带说明残留：blockedUntil 是绝对时间戳，回拨会顺带拉长已经生效的封禁、前跳会提前解封；
+    // 判定本身（blockedUntil > now）不受影响，这里不为时钟抖动再加一层折算。
     if (!force && now >= lastPruneAtMs && now - lastPruneAtMs < ACCESS_FAILURE_PRUNE_INTERVAL_MS) return;
     lastPruneAtMs = now;
     for (const bucket of [accessFailures, tokenAccessFailures]) {
@@ -54,12 +57,13 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
     // keepKey 永远保留。
     // 固有取舍（记录，不修）：表有界，所以封禁能被「再造满一半名额的新封禁」挤掉。
     // 一个活跃封禁 = 一个攒满 10 次失败的 token|来源 键，而且挤掉那一刻它必须还没过期，
-    // 所以要动最老的封禁，得在同一个 15 分钟窗口内造出 ≥501 个新封禁键 ≈ ≥5010 次失败请求；
+    // 所以要动最老的封禁，得在同一时刻备好 ≥501 个还没过期的封禁键 ≈ ≥5010 次失败请求；
     // token 全局桶在 100 次就锁死该 token，每个 token 最多贡献 10 个封禁键，背后至少 51 个
-    // 真实存在、设了访问码的 token。把表填过触发线还要再几百个「只失败一次」的键
-    // （同一 token 锁死前能贡献约 100 个不同来源键，量级再加 5~10 个 token）。
-    // 合计约 6000 次失败 / 15 分钟、60 个上下真实 token，比「洪水即可解锁」高两个量级；
-    // 伪造 XFF 只让来源维度变便宜，token 数才是瓶颈。属可接受的残留。
+    // 真实存在、设了访问码的 token。把表填过触发线（2*limit）还得再 ~1500 个「只失败一次」
+    // 的键，同一 token 锁死前能贡献约 100 个，再加 ~15 个 token。
+    // 合计 ≥6510 次失败、≥66 个真实 token；失败可以摊到前后各一个窗口（≈30 分钟）里，
+    // 最低速率 ~3.6 次/秒，比「洪水即可解锁」高约三个量级。伪造 XFF 只让来源维度变便宜，
+    // token 数才是瓶颈。属可接受的残留。
     if (bucket.size <= limit * 2) return;
     const inWindow: string[] = [];
     const activeBlocks: string[] = [];
@@ -170,6 +174,9 @@ export function accessFailureHasKeyForTests(key: string): boolean {
 export function primeAccessFailureForTests(key: string, state: AccessFailureState): void {
     accessFailures.set(key, state);
 }
+
+/** 测试用：来源桶的裁剪目标（触发线是它的两倍），免得测试里硬编码数字跟着常量漂移。 */
+export const MAX_TRACKED_ACCESS_FAILURE_KEYS_FOR_TESTS = MAX_TRACKED_ACCESS_FAILURE_KEYS;
 
 /** 测试用：当前来源桶数量。 */
 export function accessFailureBucketCountForTests(): number {
