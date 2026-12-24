@@ -22,12 +22,15 @@ function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
 }
 
-function readPositiveInt(raw: string | undefined): number | undefined {
+function readPositiveInt(raw: string | undefined, { allowZero = false }: { allowZero?: boolean } = {}) {
     const value = raw?.trim();
     if (!value) return undefined;
     const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed < 0) return undefined;
-    return Math.floor(parsed);
+    // 0.5 之类的小数会被 floor 成 0，读起来像「限得最严」，实际是整条关闭；
+    // 安全闸不该因为配错方向而 fail-open，非整数一律当没配、退回默认值。
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) return undefined;
+    if (parsed === 0 && !allowZero) return undefined;
+    return parsed;
 }
 
 export function readAuthAttemptConfig(env: Record<string, string | undefined> = process.env): {
@@ -35,7 +38,8 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     windowMs: number;
 } {
     // 0 表示显式关闭：共用出口 IP、或者就是不想被锁定的时候用。
-    const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX);
+    // 0 是文档里写明的「显式关闭」开关，必须原样收下；小数一律当没配（见 readPositiveInt）。
+    const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX, { allowZero: true });
     return {
         max: max === undefined ? DEFAULT_MAX_ATTEMPTS : max,
         windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) || DEFAULT_WINDOW_MS
@@ -182,6 +186,9 @@ export function clearAuthAttemptsForHeaders(
         resetCachedWindows();
         return;
     }
+    // 只清来源桶，不清全局桶——与 src/lib/share-access-limit.ts:143-147 同一个理由：
+    // 直连部署下来源桶可以靠伪造转发头每次换新，全局桶是唯一还站得住的防线；
+    // 任何一次成功登录（可能是别人，也可能是攻击者自己蒙对的那次）都把它清零，
+    // 撞库的有效速率就变成「约 max × 窗口内成功次数」，全局兜底形同虚设。
     getAuthAttemptWindow(env)?.clear(clientKeyOf(headers, env, scope));
-    getGlobalAttemptWindow(env)?.clear(globalBucketKeyFor(scope));
 }

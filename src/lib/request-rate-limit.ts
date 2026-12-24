@@ -148,6 +148,21 @@ let cachedWindow: { signature: string; window: RequestRateWindow } | null = null
  * 取得当前配置下的限流窗口。配置变化时重建，避免测试或热更新读到旧额度。
  * 返回 null 表示限流被显式关闭。
  */
+/**
+ * 写接口的请求速率闸：复用同一套窗口实现与来源键口径，但按 scope 前缀分桶，
+ * 免得一次批量上传把反馈写入挤到同一条额度上。返回 null 表示放行。
+ */
+export function consumeWriteRateLimit(
+    headers: Headers,
+    scope: string,
+    env: Record<string, string | undefined> = process.env
+): { retryAfterSeconds: number } | null {
+    const window = getRequestRateWindow(env);
+    if (!window) return null;
+    const decision = window.consume(`${scope}:${resolveClientKey(headers, readTrustedProxyHops(env))}`);
+    return decision.allowed ? null : { retryAfterSeconds: decision.retryAfterSeconds };
+}
+
 export function getRequestRateWindow(env: Record<string, string | undefined> = process.env): RequestRateWindow | null {
     const config = readRequestRateLimitConfig(env);
     if (!config) {

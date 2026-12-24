@@ -125,16 +125,18 @@ describe('POST /api/auth-verify', () => {
         assert.equal((await POST(verifyRequest({ passwordHash: '3'.repeat(64) }))).status, 429);
     });
 
-    it('clears the global fallback bucket on a successful login', async () => {
+    it('keeps the global fallback bucket across a successful login', async () => {
         process.env.APP_PASSWORD = PAGE_PASSWORD_FIXTURE;
         process.env.VJ_AUTH_ATTEMPT_MAX = '2';
         process.env.VJ_AUTH_ATTEMPT_WINDOW_MS = '60000';
         const { createHash } = await import('node:crypto');
         const correct = createHash('sha256').update(PAGE_PASSWORD_FIXTURE).digest('hex');
 
-        // 全局桶容量 = max × 10 = 20。先用 12 个伪造来源各失败一次（来源桶各 1，
-        // 全局 12），登录一次成功后全局桶应清空；之后再有 12 次伪造失败仍不该被封
-        //（不清空的话 12 + 12 = 24 > 20 会提前触发 429）。
+        // 全局桶容量 = max × 10 = 20。先用 12 个伪造来源各失败一次（来源桶各 1，全局 12），
+        // 然后一个知道正确口令的用户登录成功。成功只清他自己的来源桶：直连部署下攻击者
+        // 每次换一个伪造 XFF 就是新来源桶，全局桶是唯一还站得住的防线；若成功把它一起清零，
+        // 撞库预算就等于「窗口内每有一次成功登录重新充满」，正常用户的登录节奏会给攻击者续命。
+        // 与 src/lib/share-access-limit.ts:143-147 同一口径。
         for (let index = 0; index < 12; index += 1) {
             assert.equal(
                 (await POST(verifyRequest({ passwordHash: '5'.repeat(64) }, `203.0.113.${index}`))).status,
@@ -142,12 +144,18 @@ describe('POST /api/auth-verify', () => {
             );
         }
         assert.equal((await POST(verifyRequest({ passwordHash: correct }, '203.0.113.250'))).status, 200);
-        for (let index = 0; index < 12; index += 1) {
+        // 第二波还能再吃 8 次（补满 20），第 9 次起按全局桶拒绝。
+        for (let index = 0; index < 8; index += 1) {
             assert.equal(
                 (await POST(verifyRequest({ passwordHash: '5'.repeat(64) }, `198.51.100.${index}`))).status,
                 401
             );
         }
+        assert.equal(
+            (await POST(verifyRequest({ passwordHash: '5'.repeat(64) }, '198.51.100.200'))).status,
+            429,
+            '成功登录把全局兜底桶一起清了，撞库预算被无限续上'
+        );
     });
 
     it('does not lock the client when bodies lack a password hash', async () => {

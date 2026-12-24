@@ -1,0 +1,59 @@
+import {
+    clearAuthAttemptsForHeaders,
+    enforceAuthAttemptLimitForHeaders,
+    readAuthAttemptConfig,
+    recordAuthFailureForHeaders,
+    resetAuthAttemptLimitForTests
+} from './auth-attempt-limit';
+import assert from 'node:assert/strict';
+import { afterEach, describe, it } from 'node:test';
+
+const headersFrom = (ip: string) => new Headers({ 'x-forwarded-for': ip });
+
+describe('auth attempt limits', () => {
+    afterEach(() => resetAuthAttemptLimitForTests());
+
+    it('成功登录只清来源桶，不清全局兜底桶', () => {
+        // 直连部署下来源桶可以靠伪造转发头每次换新（该文件自己也这么承认），全局桶是唯一
+        // 还站得住的防线。若「任何一次成功」都把全局计数清零，撞库有效速率就变成
+        // max×全局 × 窗口内成功次数，兜底形同虚设——share 侧同一威胁模型明确不清全局。
+        const env = { VJ_AUTH_ATTEMPT_MAX: '1', VJ_AUTH_ATTEMPT_WINDOW_MS: '60000' };
+        // 全局上限 = 1 × 10。先用 9 个不同来源各失败一次。
+        for (let index = 0; index < 9; index += 1) {
+            recordAuthFailureForHeaders(headersFrom(`203.0.113.${index + 10}`), env, 'login');
+        }
+        // 一个知道正确口令的用户登录成功，清掉自己的计数。
+        clearAuthAttemptsForHeaders(headersFrom('203.0.113.10'), env, 'login');
+        // 第十次失败来自另一个来源：全局应当打满并对新来源生效。
+        recordAuthFailureForHeaders(headersFrom('203.0.113.99'), env, 'login');
+        const blocked = enforceAuthAttemptLimitForHeaders(headersFrom('198.51.100.7'), env, 'login');
+        assert.ok(blocked, '成功登录把全局兜底桶一起清零了，撞库预算等于被无限续上');
+        assert.ok(blocked.retryAfterSeconds >= 1);
+    });
+
+    it('合法来源成功登录后自己的计数被清掉', () => {
+        const env = { VJ_AUTH_ATTEMPT_MAX: '2', VJ_AUTH_ATTEMPT_WINDOW_MS: '60000' };
+        recordAuthFailureForHeaders(headersFrom('203.0.113.200'), env, 'login');
+        recordAuthFailureForHeaders(headersFrom('203.0.113.200'), env, 'login');
+        assert.ok(enforceAuthAttemptLimitForHeaders(headersFrom('203.0.113.200'), env, 'login'));
+        resetAuthAttemptLimitForTests();
+        // 换一个窗口重来一次，确认「来源桶不清零会把正常用户一起锁住」这条路仍然被放行。
+        const fresh = { VJ_AUTH_ATTEMPT_MAX: '2', VJ_AUTH_ATTEMPT_WINDOW_MS: '60000' };
+        recordAuthFailureForHeaders(headersFrom('203.0.113.201'), fresh, 'login');
+        recordAuthFailureForHeaders(headersFrom('203.0.113.201'), fresh, 'login');
+        clearAuthAttemptsForHeaders(headersFrom('203.0.113.201'), fresh, 'login');
+        assert.equal(
+            enforceAuthAttemptLimitForHeaders(headersFrom('203.0.113.201'), fresh, 'login'),
+            null,
+            '刚成功的来源不该被历史失败继续挡住'
+        );
+    });
+
+    it('小数上限按未配处理，不能 floor 成 0 关掉闸门', () => {
+        // 0 是显式关闭的开关，但 `VJ_AUTH_ATTEMPT_MAX=0.5` 想表达的绝不是「不限流」。
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0.5' }).max, 10);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0' }).max, 0);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '7' }).max, 7);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '1500.7' }).windowMs, 15 * 60_000);
+    });
+});

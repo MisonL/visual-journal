@@ -1,4 +1,5 @@
 import {
+    consumeWriteRateLimit,
     getRequestRateWindow,
     readRequestRateLimitConfig,
     RequestRateWindow,
@@ -114,5 +115,34 @@ describe('getRequestRateWindow', () => {
         assert.equal(second.consume('a').allowed, true);
 
         assert.equal(getRequestRateWindow({ VJ_RATE_LIMIT_DISABLED: '1' }), null);
+    });
+});
+
+describe('consumeWriteRateLimit', () => {
+    const headersFor = (ip: string) => new Headers({ 'x-forwarded-for': `${ip}` });
+
+    it('按来源限到配置上限后开始拒绝，并给出 retry-after', () => {
+        const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.7'), 'feedback', env), null);
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.7'), 'feedback', env), null);
+        const blocked = consumeWriteRateLimit(headersFor('203.0.113.7'), 'feedback', env);
+        assert.ok(blocked, '第三次必须被挡下，否则写接口等于没有速率上限');
+        assert.ok(blocked.retryAfterSeconds >= 1, '要给出可重试等待时间');
+    });
+
+    it('按 scope 分桶：批量上传不该把反馈写入挤到同一条额度上', () => {
+        const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.8'), 'feedback', env), null);
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.8'), 'feedback', env), null);
+        assert.ok(consumeWriteRateLimit(headersFor('203.0.113.8'), 'feedback', env));
+        assert.equal(
+            consumeWriteRateLimit(headersFor('203.0.113.8'), 'image-delete', env),
+            null,
+            '另一个写接口应当有自己的额度'
+        );
+    });
+
+    it('关闭限流时放行（返回 null 而不是抛错）', () => {
+        assert.equal(consumeWriteRateLimit(headersFor('203.0.113.9'), 'feedback', { VJ_RATE_LIMIT_MAX: '0' }), null);
     });
 });

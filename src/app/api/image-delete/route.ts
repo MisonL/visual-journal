@@ -3,6 +3,7 @@ import { clearAuthAttempts, enforceAuthAttemptLimit, recordAuthFailure } from '@
 import { readBoundedJsonBody } from '@/lib/bounded-json-body';
 import { isGeneratedImageFilename, isValidImageFilename } from '@/lib/image-request-utils';
 import { createLogThrottle } from '@/lib/log-throttle';
+import { consumeWriteRateLimit } from '@/lib/request-rate-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { resolveImageOutputDir, verifyPasswordHash } from '@/lib/server-runtime';
 import { withWebuiImageFilenameLock } from '@/lib/webui-image-retention-lock';
@@ -34,6 +35,13 @@ export async function POST(request: NextRequest) {
     // 未设访问码时本机端口对任意网页开放，跨站简单请求不触发预检。
     // 跨站守卫比 /api/images 更严（那边只在未配置密码时拦）：删除不可恢复，
     // 从严不误伤合法自建页面——本仓库自带页面全部同源调用。
+    // 速率闸放在最前：被拒的请求不该再去读正文、算口令哈希、动文件系统。此前这里只有
+    // enforceAuthAttemptLimit，它只记失败次数——每次成功都不计数，循环调用能不限速地批量 unlink。
+    const rate = consumeWriteRateLimit(request.headers, 'image-delete');
+    if (rate) {
+        return NextResponse.json({ error: '请求过于频繁，请稍后再试。' }, { status: 429 });
+    }
+
     if (isCrossSiteRequest(request)) {
         if (requestLogThrottle.shouldLog('cross-site')) {
             appLogger.warn('拒绝跨站来源的图片删除请求（同类日志每分钟最多一条）。');

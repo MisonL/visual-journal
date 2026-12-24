@@ -13,6 +13,7 @@ import {
     type FeedbackTarget
 } from '@/lib/feedback-store';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
+import { consumeWriteRateLimit } from '@/lib/request-rate-limit';
 import { verifyAccessToken } from '@/lib/server-runtime';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -69,6 +70,11 @@ function buildRecords(body: Record<string, unknown>, now = new Date()): Feedback
 }
 
 export async function PUT(request: NextRequest) {
+    // 这两个写接口此前没有任何请求速率上限：同源脚本一个循环就能把 feedback 表打爆
+    // （未配 APP_PASSWORD 时连鉴权都没有）。判定放在鉴权之前，被拒的请求不去碰口令校验和库。
+    const rate = consumeWriteRateLimit(request.headers, 'feedback');
+    if (rate) return jsonError('rate_limited', '请求过于频繁，请稍后再试。', 429);
+
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
 
@@ -104,6 +110,9 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+    const rate = consumeWriteRateLimit(request.headers, 'feedback');
+    if (rate) return jsonError('rate_limited', '请求过于频繁，请稍后再试。', 429);
+
     const authError = verifyFeedbackWriter(request);
     if (authError) return authError;
 
