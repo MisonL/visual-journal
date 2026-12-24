@@ -47,7 +47,7 @@ describe('share access failure buckets', () => {
 
     it('leaves expired buckets to the throttled prune while inside the soft cap', () => {
         const now = Date.now();
-        // 先把节流计时器推到「刚刚扫过」，再让表涨到软上限之上。
+        // 先把节流计时器推到「刚刚扫过」，再让表涨到裁剪目标之上（仍未越过触发线）。
         isAccessBlocked('warm-key', 'warm-token', now);
         for (let index = 0; index < 1000; index += 1) {
             primeAccessFailureForTests(`fresh-${index}`, { count: 1, firstFailedAt: now });
@@ -56,8 +56,8 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('new-key', 'new-token', now);
 
-        // 1001 + 1 = 1002，仍在两倍硬上限内：不逐请求扫全表，过期条目留给节流的 prune。
-        assert.equal(accessFailureBucketCountForTests(), 1002, '两倍上限内不该每次失败都扫全表');
+        // 1001 + 1 = 1002，仍在裁剪触发线以内：不逐请求扫全表，过期条目留给节流的 prune。
+        assert.equal(accessFailureBucketCountForTests(), 1002, '触发线以内不该每次失败都扫全表');
         pruneAccessFailuresForTests(now);
         assert.equal(accessFailureBucketCountForTests(), 1001, '节流 prune 仍要清掉过期桶');
     });
@@ -75,7 +75,7 @@ describe('share access failure buckets', () => {
         assert.equal(accessFailureBucketCountForTests(), 0, '到点必须把过期桶清掉');
     });
 
-    it('still tracks a newcomer below the hard cap when active blocks fill most of the table', () => {
+    it('still tracks a newcomer below the trim trigger when active blocks fill most of the table', () => {
         const now = Date.now();
         for (let index = 0; index < 1000; index += 1) {
             primeAccessFailureForTests(`b-${index}`, {
@@ -120,10 +120,10 @@ describe('share access failure buckets', () => {
         for (let attempt = 1; attempt < 10; attempt += 1) {
             recordAccessFailure('any-key', 'any-token', now);
         }
-        assert.equal(isAccessBlocked('any-key', 'any-token', now), true, '刚记下失败的来源不能被硬上限淘汰');
+        assert.equal(isAccessBlocked('any-key', 'any-token', now), true, '刚记下失败的来源不能被裁剪淘汰');
     });
 
-    it('evicts an old block, never the newcomer, once the table passes the hard cap', () => {
+    it('evicts an old block, never the newcomer, once the table passes the trim trigger', () => {
         const now = Date.now();
         for (let index = 0; index < 2000; index += 1) {
             primeAccessFailureForTests(`blocked-${index}`, {
@@ -135,14 +135,14 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('newcomer', 'newcomer-token', now);
 
-        assert.equal(accessFailureBucketCountForTests(), 501, '超两倍上限时要回到有界');
+        assert.equal(accessFailureBucketCountForTests(), 501, '越过裁剪触发线时要回到有界');
         for (let attempt = 1; attempt < 10; attempt += 1) {
             recordAccessFailure('newcomer', 'newcomer-token', now);
         }
-        assert.equal(isAccessBlocked('newcomer', 'newcomer-token', now), true, '新来源不能被硬上限淘汰掉');
+        assert.equal(isAccessBlocked('newcomer', 'newcomer-token', now), true, '新来源不能被裁剪淘汰掉');
     });
 
-    it('lets alternating new sources accumulate to a block at the hard cap', () => {
+    it('lets alternating new sources accumulate to a block at the trim trigger', () => {
         const now = Date.now();
         for (let index = 0; index < 2000; index += 1) {
             primeAccessFailureForTests(`b-${index}`, {
@@ -158,7 +158,7 @@ describe('share access failure buckets', () => {
             recordAccessFailure('new-b', 'token-b', now);
         }
 
-        assert.equal(accessFailureBucketCountForTests(), 502, '仍要有硬上限');
+        assert.equal(accessFailureBucketCountForTests(), 502, '仍要有峰值上限');
         assert.equal(isAccessBlocked('new-a', 'token-a', now), true, 'A 攒满门槛后要封禁');
         assert.equal(isAccessBlocked('new-b', 'token-b', now), true, 'B 攒满门槛后要封禁');
     });
@@ -194,7 +194,7 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('flood-source', 'fresh-new-token', now);
 
-        assert.equal(tokenAccessFailureBucketCountForTests(), 1001, 'token 表超两倍上限后要回到有界');
+        assert.equal(tokenAccessFailureBucketCountForTests(), 1001, 'token 表越过触发线后要回到有界');
         assert.equal(
             isAccessBlocked('flood-source', 'old-blocked-token', now),
             true,
@@ -234,7 +234,7 @@ describe('share access failure buckets', () => {
         assert.equal(isAccessBlocked('hot-key', 'hot-token', now), true, '活跃封禁的 keepKey 不能被裁掉');
     });
 
-    it('drops expired buckets during a single trim pass above the hard cap', () => {
+    it('drops expired buckets during a single trim pass above the trim trigger', () => {
         const now = Date.now();
         // 先把节流计时器推到刚刚扫过，确保触发裁剪时过期桶仍在表里。
         isAccessBlocked('warm-key', 'warm-token', now);
@@ -352,7 +352,7 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('any-key', 'brand-new-token', now);
 
-        assert.equal(tokenAccessFailureBucketCountForTests(), 1001, 'token 桶超两倍上限后要回到有界');
+        assert.equal(tokenAccessFailureBucketCountForTests(), 1001, 'token 桶越过触发线后要回到有界');
         assert.equal(isAccessBlocked('any-key', 'locked-token', now), true, '淘汰不能顺手解开还在封禁的 token');
         for (let attempt = 1; attempt < 100; attempt += 1) {
             recordAccessFailure(`any-key-${attempt}`, 'brand-new-token', now);
@@ -360,7 +360,7 @@ describe('share access failure buckets', () => {
         assert.equal(isAccessBlocked('any-key-99', 'brand-new-token', now), true, '新 token 要能攒到全局门槛');
     });
 
-    it('keeps the brand-new token while evicting an old token block at the hard cap', () => {
+    it('keeps the brand-new token while evicting an old token block past the trim trigger', () => {
         const now = Date.now();
         for (let index = 0; index < 2000; index += 1) {
             primeTokenAccessFailureForTests(`blocked-token-${index}`, {
@@ -372,11 +372,11 @@ describe('share access failure buckets', () => {
 
         recordAccessFailure('fresh-source', 'fresh-token', now);
 
-        assert.equal(tokenAccessFailureBucketCountForTests(), 501, 'token 表超两倍上限后要回到有界');
+        assert.equal(tokenAccessFailureBucketCountForTests(), 501, 'token 表越过触发线后要回到有界');
         assert.equal(isAccessBlocked('fresh-source', 'blocked-token-0', now), false, '最老的封禁要被淘汰');
         for (let attempt = 1; attempt < 100; attempt += 1) {
             recordAccessFailure(`fresh-source-${attempt}`, 'fresh-token', now);
         }
-        assert.equal(isAccessBlocked('fresh-source-99', 'fresh-token', now), true, '新 token 不能被硬上限淘汰掉');
+        assert.equal(isAccessBlocked('fresh-source-99', 'fresh-token', now), true, '新 token 不能被裁剪淘汰掉');
     });
 });

@@ -9,7 +9,7 @@ import { readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
  */
 const MAX_ACCESS_FAILURES = 10;
 const ACCESS_FAILURE_WINDOW_MS = 15 * 60 * 1000;
-const MAX_TRACKED_ACCESS_FAILURE_SOURCES = 1000;
+const MAX_TRACKED_ACCESS_FAILURE_KEYS = 1000;
 // token 全局桶：直连部署（无反代写 X-Forwarded-For）下客户端可以每请求换一个伪造 IP，
 // token|来源 桶拦不住；用 10 倍宽的全局上限兜底，同时把「锁死所有访问者」的
 // DoS 门槛从 10 次抬高到 100 次。
@@ -46,15 +46,18 @@ function pruneExpiredAccessFailures(now: number, force = false) {
 }
 
 function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
-    // 只有超过两倍硬上限才做一次单遍裁剪，削回 limit（keepKey 另算，最多 limit+1）：
+    // 攒到裁剪目标的两倍才做一次单遍裁剪，削回 limit（keepKey 另算，最多 limit+1）：
     // 这样洪水期每 1000 次插入才扫一次表，摊薄后是 O(1)，不会每请求扫两千项。
+    // 表大小的真实峰值上限是 2*limit+1（触发裁剪前那一次插入）。
     // 一次遍历分类：过期桶不进名单直接丢弃；活跃封禁最多占一半名额，窗口内未封禁的
     // 新来源至少占一半名额，两类都按 Map 迭代序丢最久未记账的条目，刚记下失败的
     // keepKey 永远保留。
-    // 固有取舍（记录，不修）：表有界，所以封禁可被「再造满一半名额的新封禁」挤掉。
-    // 造一个新封禁要同一 token|来源 攒满 10 次失败，而 token 全局桶在 100 次就锁死该
-    // token，所以挤掉一个既有封禁至少要 50 个不同 token 各自打满 10 次，且反代部署下
-    // 还要 50 个不同来源地址；这比「洪水即可解锁」高一个量级，属于可接受的残留。
+    // 固有取舍（记录，不修）：表有界，所以封禁能被「再造满一半名额的新封禁」挤掉。
+    // 一个活跃封禁 = 一个攒满 10 次失败的 token|来源 键，而 token 全局桶在 100 次就锁死
+    // 该 token，所以每个 token 最多贡献 10 个封禁键；要挤掉最老的那批封禁，需要 ≥501 个
+    // 新封禁键 ≈ ≥5010 次失败请求，且背后要有 ≥51 个真实存在、设了访问码的 token
+    // （伪造 XFF 只能把来源维度变便宜，token 数才是瓶颈）。比「洪水即可解锁」高两个量级，
+    // 属于可接受的残留。
     if (bucket.size <= limit * 2) return;
     const inWindow: string[] = [];
     const activeBlocks: string[] = [];
@@ -121,7 +124,7 @@ function bumpFailureBucket(
 export function recordAccessFailure(failureKey: string, token: string, now: number) {
     pruneExpiredAccessFailures(now);
     bumpFailureBucket(accessFailures, failureKey, now, MAX_ACCESS_FAILURES, () =>
-        trimBucket(accessFailures, MAX_TRACKED_ACCESS_FAILURE_SOURCES, now, failureKey)
+        trimBucket(accessFailures, MAX_TRACKED_ACCESS_FAILURE_KEYS, now, failureKey)
     );
     bumpFailureBucket(tokenAccessFailures, token, now, MAX_ACCESS_FAILURES_PER_TOKEN, () =>
         trimBucket(tokenAccessFailures, MAX_TRACKED_FAILED_TOKENS, now, token)
