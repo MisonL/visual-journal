@@ -1,3 +1,4 @@
+import { parseDockerEnvOutput, parseEnvContent, summarizeEnvEntries, summarizeEnvFile } from './env-summary.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -5,8 +6,6 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-
-import { parseDockerEnvOutput, parseEnvContent, summarizeEnvEntries, summarizeEnvFile } from './env-summary.mjs';
 
 const SCRIPT_PATH = fileURLToPath(new URL('./env-summary.mjs', import.meta.url));
 
@@ -34,21 +33,27 @@ describe('env-summary', () => {
         assert.equal(serialized.includes('proxy.internal.example'), false);
         assert.equal(serialized.includes('8080'), false);
         assert.equal(serialized.includes('deployment note'), false);
-        assert.deepEqual(summary.find((item) => item.name === 'OPENAI_API_KEY'), {
-            name: 'OPENAI_API_KEY',
-            set: true,
-            sensitive: true,
-            value_kind: 'non_empty',
-            item_count: 1
-        });
+        assert.deepEqual(
+            summary.find((item) => item.name === 'OPENAI_API_KEY'),
+            {
+                name: 'OPENAI_API_KEY',
+                set: true,
+                sensitive: true,
+                value_kind: 'non_empty',
+                item_count: 1
+            }
+        );
         assert.equal(summary.find((item) => item.name === 'OPENAI_CHANNEL_1_API_KEYS')?.item_count, 2);
-        assert.deepEqual(summary.find((item) => item.name === 'OPENAI_UPSTREAM_PROXY_URL'), {
-            name: 'OPENAI_UPSTREAM_PROXY_URL',
-            set: true,
-            sensitive: true,
-            value_kind: 'url',
-            item_count: 1
-        });
+        assert.deepEqual(
+            summary.find((item) => item.name === 'OPENAI_UPSTREAM_PROXY_URL'),
+            {
+                name: 'OPENAI_UPSTREAM_PROXY_URL',
+                set: true,
+                sensitive: true,
+                value_kind: 'url',
+                item_count: 1
+            }
+        );
         assert.deepEqual(summary.find((item) => item.name === 'OPENAI_API_BASE_URL')?.url, {
             valid: true,
             protocol: 'https',
@@ -92,7 +97,9 @@ describe('env-summary', () => {
     });
 
     it('parses docker env arrays without leaking values', () => {
-        const entries = parseDockerEnvOutput(JSON.stringify(['OPENAI_API_KEY=sk-docker-secret', 'OPENAI_API_BASE_URL=https://upstream.example/v1']));
+        const entries = parseDockerEnvOutput(
+            JSON.stringify(['OPENAI_API_KEY=sk-docker-secret', 'OPENAI_API_BASE_URL=https://upstream.example/v1'])
+        );
         const summary = summarizeEnvEntries(entries);
         const serialized = JSON.stringify(summary);
 
@@ -104,7 +111,10 @@ describe('env-summary', () => {
     it('CLI output is redacted for env files', () => {
         const dir = mkdtempSync(join(tmpdir(), 'gpt-image-env-summary-cli-'));
         const envFile = join(dir, '.env.local');
-        writeFileSync(envFile, 'GPT_IMAGE_AGENT_TOKEN=agent-token-value\nOPENAI_API_BASE_URL=https://api.example.com/v1\n');
+        writeFileSync(
+            envFile,
+            'GPT_IMAGE_AGENT_TOKEN=agent-token-value\nOPENAI_API_BASE_URL=https://api.example.com/v1\n'
+        );
 
         try {
             const result = spawnSync(process.execPath, [SCRIPT_PATH, '--file', envFile], {
@@ -116,7 +126,10 @@ describe('env-summary', () => {
             const body = JSON.parse(result.stdout);
             assert.equal(body.ok, true);
             assert.equal(body.redacted, true);
-            assert.equal(body.sources[0].variables.some((item) => item.name === 'GPT_IMAGE_AGENT_TOKEN'), true);
+            assert.equal(
+                body.sources[0].variables.some((item) => item.name === 'GPT_IMAGE_AGENT_TOKEN'),
+                true
+            );
         } finally {
             rmSync(dir, { force: true, recursive: true });
         }
@@ -128,10 +141,14 @@ describe('env-summary', () => {
         writeFileSync(envFile, 'OPENAI_API_BASE_URL=https://api.example.com/v1\n');
 
         try {
-            const result = spawnSync(process.execPath, [SCRIPT_PATH, '--file-if-exists', join(dir, '.env.missing'), '--file-if-exists', envFile], {
-                encoding: 'utf8',
-                stdio: ['ignore', 'pipe', 'pipe']
-            });
+            const result = spawnSync(
+                process.execPath,
+                [SCRIPT_PATH, '--file-if-exists', join(dir, '.env.missing'), '--file-if-exists', envFile],
+                {
+                    encoding: 'utf8',
+                    stdio: ['ignore', 'pipe', 'pipe']
+                }
+            );
             assert.equal(result.status, 0, result.stderr);
             const body = JSON.parse(result.stdout);
             assert.equal(body.ok, true);
@@ -147,10 +164,7 @@ describe('env-summary', () => {
         const dockerBin = join(dir, process.platform === 'win32' ? 'docker.cmd' : 'docker');
         writeFileSync(
             dockerBin,
-            buildDockerMockScript([
-                'OPENAI_API_KEY=sk-stdout-secret',
-                'AGENT_API_TOKEN=stderr-secret'
-            ])
+            buildDockerMockScript(['OPENAI_API_KEY=sk-stdout-secret', 'AGENT_API_TOKEN=stderr-secret'])
         );
         chmodSync(dockerBin, 0o700);
 

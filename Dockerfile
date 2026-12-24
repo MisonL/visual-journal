@@ -4,7 +4,7 @@ FROM node:26.15.0-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache python3 make g++ pkgconfig
 COPY package.json package-lock.json ./
-COPY scripts/check-install-script-policy.mjs scripts/dependency-installation.mjs scripts/npm-install-policy.mjs scripts/node-gyp-local-headers.cjs ./scripts/
+COPY scripts/check-install-script-policy.mjs scripts/dependency-installation.mjs scripts/npm-install-policy.mjs scripts/command-center-utils.mjs scripts/node-gyp-local-headers.cjs ./scripts/
 COPY vendor/brace-expansion-compat ./vendor/brace-expansion-compat
 ENV NODE_OPTIONS=--require=/app/scripts/node-gyp-local-headers.cjs
 RUN npm run install-scripts:check && npm run npm-install-policy:check && npm ci --strict-allow-scripts && npm run dependencies:check
@@ -33,6 +33,7 @@ COPY --from=builder --chown=node:node /app/.next/static ./.next/static
 COPY --from=builder --chown=node:node /app/public ./public
 COPY --from=builder --chown=node:node /app/node_modules/next/dist/compiled/next-server ./node_modules/next/dist/compiled/next-server
 COPY --from=builder --chown=node:node /app/scripts/docker-entrypoint.mjs ./scripts/docker-entrypoint.mjs
+COPY --from=builder --chown=node:node /app/scripts/command-center-utils.mjs ./scripts/command-center-utils.mjs
 
 RUN mkdir -p /app/generated-images && chown node:node /app/generated-images
 USER node

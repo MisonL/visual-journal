@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from './command-center-utils.mjs';
 
 const IPV4_LOOPBACK_PATTERN = /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const LOOPBACK_HOSTS = new Set(['localhost', '::1', '[::1]']);
@@ -38,7 +37,7 @@ async function main() {
     await import('../server.js');
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url, process.argv[1])) {
     main().catch((error) => {
         console.error(`[ERROR] ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);

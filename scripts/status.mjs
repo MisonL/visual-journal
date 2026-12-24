@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
+import { CHANNEL_REQUEST_MODES, CHANNEL_REQUEST_MODE_ADMIN_CONTROL } from '../src/lib/channel-request-mode-values.mjs';
+import { isMainModule, parseJsonPayload, printJson, runCommand, runCommandStrict } from './command-center-utils.mjs';
+import { HF_SPACE_ID, HF_SPACE_URL } from './hf-space-doctor-utils.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
-
-import { HF_SPACE_ID, HF_SPACE_URL } from './hf-space-doctor-utils.mjs';
-import { isMainModule, parseJsonPayload, printJson, runCommand, runCommandStrict } from './command-center-utils.mjs';
-import { CHANNEL_REQUEST_MODES, CHANNEL_REQUEST_MODE_ADMIN_CONTROL } from '../src/lib/channel-request-mode-values.mjs';
 
 const REMOTE_STATUS_TIMEOUT_MS = 30_000;
 const LOCAL_ENDPOINT_TIMEOUT_MS = 500;
@@ -29,8 +28,7 @@ const IMAGE_UPSTREAM_REAL_SMOKE_CASES = [
     },
     { id: 'matsca-images-sse', prefix: 'IMAGE_REAL_SMOKE_MATSCA', requestMode: 'images-sse' }
 ];
-const IMAGE_UPSTREAM_FINAL_GATE_COMMAND =
-    CHANNEL_REQUEST_MODE_ADMIN_CONTROL.finalGateCommand;
+const IMAGE_UPSTREAM_FINAL_GATE_COMMAND = CHANNEL_REQUEST_MODE_ADMIN_CONTROL.finalGateCommand;
 const STATUS_ENV_FILES = [
     { path: '.env.local', override: false },
     { path: '.env.real-smoke.local', override: true }
@@ -194,7 +192,9 @@ function summarizeRealSmokeRequestModes(caseSummaries) {
         CHANNEL_REQUEST_MODES.map((mode) => {
             const items = caseSummaries.filter((item) => item.request_mode === mode);
             const configured = items.filter((item) => item.configured);
-            const missing = items.filter((item) => Array.isArray(item.missing_env_any) && item.missing_env_any.length > 0);
+            const missing = items.filter(
+                (item) => Array.isArray(item.missing_env_any) && item.missing_env_any.length > 0
+            );
             const invalid = items.filter((item) => Array.isArray(item.invalid_env) && item.invalid_env.length > 0);
             return [
                 mode,
@@ -353,7 +353,10 @@ async function buildLocalStatus() {
 
 export function readRemoteStatusFromResult(result) {
     if (!result.ok) {
-        return { ok: false, error: result.error || result.stderr || result.stdout || 'Cannot read Hugging Face Space info.' };
+        return {
+            ok: false,
+            error: result.error || result.stderr || result.stdout || 'Cannot read Hugging Face Space info.'
+        };
     }
     let info;
     try {

@@ -1,7 +1,6 @@
+import { readPositiveIntegerEnv } from './env-utils.mjs';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-
-import { readPositiveIntegerEnv } from './env-utils.mjs';
 
 const TEST_ENV_NAME = 'GPT_IMAGE_PLAYGROUND_TEST_INTEGER';
 

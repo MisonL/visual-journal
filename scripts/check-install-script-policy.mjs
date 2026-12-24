@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,4 +68,4 @@ function main() {
     if (!result.ok) process.exit(1);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (isMainModule(import.meta.url, process.argv[1])) main();

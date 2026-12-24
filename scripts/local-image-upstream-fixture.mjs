@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
 import http from 'node:http';
-import { pathToFileURL } from 'node:url';
 
 export const FIXTURE_IMAGE_BASE64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
@@ -247,6 +247,6 @@ export function startFixtureServer(port = Number(process.env.PORT || 19080), hos
     return server;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url, process.argv[1])) {
     startFixtureServer();
 }

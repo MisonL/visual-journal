@@ -1,12 +1,11 @@
-import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-
 import {
     FIXTURE_IMAGE_BASE64,
     FIXTURE_IMAGE_PATH,
     MAX_JSON_BODY_BYTES,
     createFixtureServer
 } from './local-image-upstream-fixture.mjs';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 
 describe('local image upstream fixture', () => {
     it('serves Images API JSON responses', async () => {
@@ -108,11 +107,7 @@ describe('local image upstream fixture', () => {
             const events = readSseEvents(await response.text());
             assert.deepEqual(
                 events.filter((event) => event.event).map((event) => event.event),
-                [
-                    'response.image_generation_call.partial_image',
-                    'response.output_item.done',
-                    'response.completed'
-                ]
+                ['response.image_generation_call.partial_image', 'response.output_item.done', 'response.completed']
             );
             assert.equal(events[0].data.partial_image_b64, FIXTURE_IMAGE_BASE64);
             assert.equal(events[1].data.item.type, 'image_generation_call');

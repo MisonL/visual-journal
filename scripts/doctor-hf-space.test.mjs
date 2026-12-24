@@ -47,7 +47,8 @@ describe('HF Space doctor dependency check', () => {
             {
                 status: 'fail',
                 name: 'npm-install-policy',
-                message: 'Current npm does not support --strict-allow-scripts; upgrade npm before installing dependencies.',
+                message:
+                    'Current npm does not support --strict-allow-scripts; upgrade npm before installing dependencies.',
                 reason: 'npm_strict_allow_scripts_unsupported'
             }
         );

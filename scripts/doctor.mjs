@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
-import { fileURLToPath } from 'node:url';
-
 import { isMainModule, parseJsonPayload, printJson, runCommand } from './command-center-utils.mjs';
+import { fileURLToPath } from 'node:url';
 
 const HF_DOCTOR_SCRIPT = fileURLToPath(new URL('./doctor-hf-space.mjs', import.meta.url));
 const DOCTOR_TIMEOUT_MS = 120_000;

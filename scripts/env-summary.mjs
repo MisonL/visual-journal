@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync } from 'node:fs';
-
 import { isMainModule, printJson, runCommand } from './command-center-utils.mjs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const DEFAULT_ENV_FILES = ['.env.local', '.env.real-smoke.local', '.env.agent.local'];
 const SECRET_NAME_PATTERN = /(API_?KEY|API_?KEYS|TOKEN|PASSWORD|SECRET|CREDENTIAL|PRIVATE)/i;
@@ -49,7 +48,9 @@ function stripUnquotedInlineComment(value) {
 }
 
 export function summarizeEnvEntries(entries) {
-    return entries.map(({ name, value }) => summarizeEnvEntry(name, value)).sort((a, b) => a.name.localeCompare(b.name));
+    return entries
+        .map(({ name, value }) => summarizeEnvEntry(name, value))
+        .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function summarizeEnvEntry(name, value) {
@@ -57,7 +58,10 @@ function summarizeEnvEntry(name, value) {
     const sensitive = SECRET_NAME_PATTERN.test(name) || PRIVATE_ENDPOINT_NAME_PATTERN.test(name);
     const summary = { name, set, sensitive, value_kind: classifyValue(value) };
     if (sensitive && set) {
-        summary.item_count = value.split(',').map((item) => item.trim()).filter(Boolean).length;
+        summary.item_count = value
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean).length;
     }
     if (!sensitive && set && URL_NAME_PATTERN.test(name)) {
         const endpoint = summarizeEndpoint(value);
@@ -184,8 +188,10 @@ function parseArgs(argv) {
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg === '--help' || arg === '-h') options.help = true;
-        else if (arg === '--file') options.files.push({ path: readOptionValue(argv, (index += 1), arg), optional: false });
-        else if (arg === '--file-if-exists') options.files.push({ path: readOptionValue(argv, (index += 1), arg), optional: true });
+        else if (arg === '--file')
+            options.files.push({ path: readOptionValue(argv, (index += 1), arg), optional: false });
+        else if (arg === '--file-if-exists')
+            options.files.push({ path: readOptionValue(argv, (index += 1), arg), optional: true });
         else if (arg === '--container') options.containers.push(readOptionValue(argv, (index += 1), arg));
         else throw new Error(`Unknown option: ${arg}`);
     }

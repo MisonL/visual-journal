@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
 import { readPositiveIntegerEnv } from './env-utils.mjs';
 import { validateSpaceUrl } from './hf-space-doctor-utils.mjs';
 
@@ -170,10 +171,13 @@ async function pingKeepaliveEndpoint() {
     throw new Error(`Keepalive attempt already reported: ${formatKeepaliveError(lastError, config.timeoutMs)}`);
 }
 
-pingKeepaliveEndpoint().catch((error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!message.startsWith('Keepalive attempt already reported: ')) {
-        console.error(JSON.stringify({ ok: false, error: message }, null, 2));
-    }
-    process.exit(1);
-});
+// 没有守卫的话，任何 import 这个模块的测试都会立刻打一轮线上 Space。
+if (isMainModule(import.meta.url, process.argv[1])) {
+    pingKeepaliveEndpoint().catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!message.startsWith('Keepalive attempt already reported: ')) {
+            console.error(JSON.stringify({ ok: false, error: message }, null, 2));
+        }
+        process.exit(1);
+    });
+}

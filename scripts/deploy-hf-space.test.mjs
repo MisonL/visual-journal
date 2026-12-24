@@ -19,8 +19,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const deployScriptUrl = pathToFileURL(join(process.cwd(), 'scripts', 'deploy-hf-space.mjs')).href;
 
@@ -50,7 +50,6 @@ describe('HF Space deploy script', () => {
         const leaked = after.filter((name) => !before.has(name));
         assert.deepEqual(leaked, []);
     });
-
 
     it('recognizes the existing Docker Space create-policy error for the Git deployment fallback', () => {
         const policyError = [
@@ -154,14 +153,8 @@ describe('HF Space deploy script', () => {
     });
 
     it('parses GitHub repository slugs from common origin URL formats', () => {
-        assert.equal(
-            parseRepositorySlug('https://github.com/MisonL/visual-journal.git'),
-            'MisonL/visual-journal'
-        );
-        assert.equal(
-            parseRepositorySlug('git@github.com:MisonL/visual-journal.git'),
-            'MisonL/visual-journal'
-        );
+        assert.equal(parseRepositorySlug('https://github.com/MisonL/visual-journal.git'), 'MisonL/visual-journal');
+        assert.equal(parseRepositorySlug('git@github.com:MisonL/visual-journal.git'), 'MisonL/visual-journal');
         assert.throws(() => parseRepositorySlug('not-a-github-url'), /Set REPO_SLUG=owner\/repo/);
     });
 
@@ -468,11 +461,16 @@ describe('HF Space deploy script', () => {
     it('only classifies transient Hugging Face management transport errors as retryable', () => {
         assert.equal(
             isRetryableSpaceInfoReadError(
-                new Error('httpcore.ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol')
+                new Error(
+                    'httpcore.ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol'
+                )
             ),
             true
         );
-        assert.equal(isRetryableSpaceInfoReadError(new Error('hf spaces info failed with HTTP 401 Unauthorized')), false);
+        assert.equal(
+            isRetryableSpaceInfoReadError(new Error('hf spaces info failed with HTTP 401 Unauthorized')),
+            false
+        );
     });
 
     it('does not retry a non-transient Space status failure', async () => {

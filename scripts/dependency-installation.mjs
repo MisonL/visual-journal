@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
+import { NPM_INSTALL_POLICY_CHECK_COMMAND } from './npm-install-policy.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { NPM_INSTALL_POLICY_CHECK_COMMAND } from './npm-install-policy.mjs';
 
-export const LOCAL_DEPENDENCY_INSTALL_COMMAND =
-    `npm run install-scripts:check && ${NPM_INSTALL_POLICY_CHECK_COMMAND} && npm ci --strict-allow-scripts && npm run dependencies:check`;
+export const LOCAL_DEPENDENCY_INSTALL_COMMAND = `npm run install-scripts:check && ${NPM_INSTALL_POLICY_CHECK_COMMAND} && npm ci --strict-allow-scripts && npm run dependencies:check`;
 
 export function inspectDependencyInstallation(cwd = process.cwd()) {
     const root = resolve(cwd);
@@ -22,7 +21,8 @@ export function inspectDependencyInstallation(cwd = process.cwd()) {
 
     const directDependencies = collectDirectDependencies(rootLockfile.value.packages['']);
     const rootLockMismatches = collectRootLockMismatches(directDependencies, rootLockfile.value.packages);
-    if (rootLockMismatches.length) return buildFailure('root_lockfile_direct_package_missing', { directDependencies, rootLockMismatches });
+    if (rootLockMismatches.length)
+        return buildFailure('root_lockfile_direct_package_missing', { directDependencies, rootLockMismatches });
 
     const hiddenLockMismatches = collectHiddenLockMismatches(
         directDependencies,
@@ -33,7 +33,11 @@ export function inspectDependencyInstallation(cwd = process.cwd()) {
         return buildFailure('hidden_lockfile_package_mismatch', { directDependencies, hiddenLockMismatches });
     }
 
-    const installedPackages = inspectDirectPackageManifests(nodeModulesPath, directDependencies, rootLockfile.value.packages);
+    const installedPackages = inspectDirectPackageManifests(
+        nodeModulesPath,
+        directDependencies,
+        rootLockfile.value.packages
+    );
     if (installedPackages.missingPackages.length) {
         return buildFailure('direct_package_missing', { directDependencies, ...installedPackages });
     }
@@ -50,7 +54,8 @@ export function inspectDependencyInstallation(cwd = process.cwd()) {
 }
 
 function readLockfile(path, isRootLockfile) {
-    if (!existsSync(path)) return { ok: false, reason: isRootLockfile ? 'root_lockfile_missing' : 'hidden_lockfile_missing' };
+    if (!existsSync(path))
+        return { ok: false, reason: isRootLockfile ? 'root_lockfile_missing' : 'hidden_lockfile_missing' };
     try {
         const value = JSON.parse(readFileSync(path, 'utf8'));
         if (!isLockfile(value, isRootLockfile)) {
@@ -116,7 +121,12 @@ function inspectDirectPackageManifests(nodeModulesPath, directDependencies, root
 function readPackageManifest(path) {
     try {
         const manifest = JSON.parse(readFileSync(path, 'utf8'));
-        if (!manifest || typeof manifest !== 'object' || typeof manifest.name !== 'string' || typeof manifest.version !== 'string') {
+        if (
+            !manifest ||
+            typeof manifest !== 'object' ||
+            typeof manifest.name !== 'string' ||
+            typeof manifest.version !== 'string'
+        ) {
             return undefined;
         }
         return manifest;
@@ -155,4 +165,4 @@ function main() {
     process.exitCode = 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+if (isMainModule(import.meta.url, process.argv[1])) main();

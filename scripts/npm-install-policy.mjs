@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
 export const STRICT_ALLOW_SCRIPTS_CONFIG_KEY = 'strict-allow-scripts';
 export const NPM_INSTALL_POLICY_CHECK_COMMAND = 'npm run npm-install-policy:check';
@@ -55,4 +55,4 @@ function main() {
     if (!result.ok) process.exitCode = 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (isMainModule(import.meta.url, process.argv[1])) main();
