@@ -1631,6 +1631,47 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('看不清目标位里还有没有东西时，既不动残骸也不撤哨兵', async () => {
+        if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+        if (process.platform === 'win32') return;
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-unreadable-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            await copyIfPresent(source, destination);
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+            const retired = `${destination}.old-${process.pid}`;
+            const stamp = `${destination}${'.synced'}`;
+            const before = await readFile(stamp, 'utf8').catch(() => null);
+            assert.ok(before, '前置：上一轮装好后应当写过哨兵');
+
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    afterStamp: async () => {
+                        // 内容都还在，只是目录项读不动（EACCES）：不能因此判成「空壳」。
+                        await chmod(destination, 0o000);
+                    }
+                }
+            });
+
+            const after = await readFile(stamp, 'utf8').catch(() => null);
+            assert.notEqual(after, null, '读不动不等于空：不该把这一轮的哨兵撤掉');
+            assert.notEqual(after, '', '读不动不等于空：也不该把它改写成永远对不上的空值');
+            assert.notEqual(after, before, '前置：这一轮确实换了新版本并重写了指纹');
+            assert.equal(
+                await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
+                'v1',
+                '同样不该把完整的那棵留在原地无人认领地长期挂着'
+            );
+        } finally {
+            await chmod(path.join(root, 'standalone', 'public'), 0o755).catch(() => {});
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('哨兵写不进去时也不能留下旧树和没划掉的账', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-stamp-blocked-'));
         try {

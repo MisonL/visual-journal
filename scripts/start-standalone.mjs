@@ -483,13 +483,29 @@ async function journalEntry(journalPath, name, ino = null) {
  * 服务就没有静态资源，光「留着另一份名字」并不会让 next-server 找到图），并撤掉哨兵让
  * 下一次一定重拷；目标位被文件/符号链接占住时不盖，留在原地交给下一次启动。
  */
+/**
+ * 目标位目录里是否还有东西：用来区分「别人装好的树」与「刚被清空的占位目录」。
+ * 读不动时不能算空：内容还在、只是 readdir 报了 EACCES/EIO 的可用树被当成空壳，
+ * 就会白撤掉一个有效哨兵（此后每次启动整棵重拷），还把残骸长期挂在一个说不清的名字下。
+ */
+async function probeInside(dir) {
+    try {
+        const items = await readdir(dir);
+        return { unreadable: false, nonEmpty: items.length > 0 };
+    } catch (error) {
+        console.warn(`[start-standalone] 读不动 ${path.basename(dir)} 的目录项（${error?.code}），按「还在」处理`);
+        return { unreadable: true, nonEmpty: false };
+    }
+}
+
 async function settleRetired({ destination, retired, staging, journalPath, stamp }) {
     const names = [path.basename(staging), path.basename(retired)];
     // 「目标位有真目录」不等于「有得用」：并发方刚 rename 出一个空目录（或占位目录）时，
     // 把唯一完整的旧树删掉就等于让服务空转。所以要它非目录或者目录里有东西才算数。
     // 注意「非空」只是最低门槛：剩一个垃圾文件也算过。更强的判据是 installedTreeIsOurs，
     // 它需要本进程的 staging/probe 上下文，收尾这条路拿不到，宁可由下一次重拷兜底。
-    if ((await isRealDirectory(destination)) && (await hasAnythingInside(destination))) {
+    const occupant = (await isRealDirectory(destination)) ? await probeInside(destination) : null;
+    if (occupant?.nonEmpty) {
         try {
             await rm(retired, { recursive: true, force: true });
         } catch (error) {
@@ -500,9 +516,17 @@ async function settleRetired({ destination, retired, staging, journalPath, stamp
     }
     const occupied = await lstat(destination).catch(() => null);
     if (occupied) {
-        // 能走到这里只有两种形状：目标位是个空目录（并发方刚挪出占位，或内容被清空），
-        // 或者压根不是目录（符号链接、文件）。两种都不盖、不挪——但一定要把哨兵弄失效：
-        // 「目标位存在 + 哨兵说它是新的」会让之后每一次启动都走快路径，服务永久没有静态资源。
+        // 读不动目录项时不做任何处置：内容很可能完好，撤哨兵与挪回都只会把好事办坏
+        // （白撤一次有效哨兵 = 之后每次启动整棵重拷，还把可用树说成「空目录」误导排障）。
+        if (occupant?.unreadable) {
+            console.warn(
+                `[start-standalone] 看不清 ${path.basename(destination)} 里还有没有东西，本轮不动哨兵，也不处理 ${path.basename(retired)}`
+            );
+            return;
+        }
+        // 能走到这里只有三种形状：目标位是个空目录（并发方刚挪出占位，或内容被清空）、
+        // 压根不是目录（符号链接、文件），或者目录读不动已在上面返回。前两种都不盖、不挪——
+        // 但一定要把哨兵弄失效：「目标位存在 + 哨兵说它是新的」会让之后每一次启动都走快路径。
         const shape = occupied.isDirectory() ? '空目录' : '非目录';
         if (!(await invalidateStamp(stamp))) {
             console.warn(
@@ -534,12 +558,6 @@ async function settleRetired({ destination, retired, staging, journalPath, stamp
         }
     );
     if (back) await unjournal(journalPath, path.dirname(destination), names);
-}
-
-/** 目录里是否还有东西：用来区分「别人装好的树」与「刚被清空的占位目录」。 */
-async function hasAnythingInside(dir) {
-    const items = await readdir(dir).catch(() => null);
-    return !!items && items.length > 0;
 }
 
 /** 让哨兵不可能再匹配上任何指纹：删掉，删不掉就写成空串，然后回头确认。 */
