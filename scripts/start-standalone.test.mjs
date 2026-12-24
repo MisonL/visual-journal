@@ -1343,6 +1343,51 @@ describe('standalone 资源同步', () => {
                 false,
                 '号对不上就按没记账处理：刚留下的半成品该被年龄闸收掉，而不是永久跳过'
             );
+            assert.equal(
+                await readFile(journal, 'utf8').catch(() => ''),
+                '',
+                '退回年龄闸的同时要把那行失效的账划掉，不然它下一轮还会来挡'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('对不上号的记账行也不该把中转账本钉在盘上', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-temp-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const residue = `${destination}.old-${deadPid}`;
+            await mkdir(residue);
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            await utimes(residue, weeksAgo, weeksAgo);
+            // 落位中转账本（旧版落位方式留下的 .tmp），记的号已经不是这一份了。
+            const temp = `${destination}.swap-journal-${deadPid}.tmp`;
+            await writeFile(temp, `${path.basename(residue)}|${(await lstat(residue)).ino + 777777}\n`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(residue).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '号对不上、又过了年龄闸的残骸不该被删'
+            );
+            assert.equal(
+                await stat(temp).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '但那行账已经没有后续价值，中转账本不该为它永久留着'
+            );
         } finally {
             await rm(root, { recursive: true, force: true });
         }
@@ -1385,9 +1430,13 @@ describe('standalone 资源同步', () => {
         }
     });
 
-    it('源目录是只读的也要拷得动', async (t) => {
+    it('源目录是只读的也要拷得动，但装出去的树得留属主写位', async (t) => {
         if (process.platform === 'win32') {
             t.skip('靠 POSIX 权限位设只读目录');
+            return;
+        }
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+            t.skip('root 下权限位既挡不住拷贝也挡不住删除，这条钉不住东西');
             return;
         }
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-readonly-source-'));
@@ -1403,7 +1452,12 @@ describe('standalone 资源同步', () => {
 
             assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
             const installed = await lstat(destination);
-            assert.equal(installed.mode & 0o777, 0o500, '目标树要保住源目录自身的权限位');
+            assert.equal(
+                installed.mode & 0o700,
+                0o700,
+                '目标树根目录必须保住属主读写位：否则下一次交换删不掉它，整棵旧树连账一起钉死'
+            );
+            assert.equal(installed.mode & 0o077, 0o000, '组内与其他人的位仍按源目录来');
         } finally {
             // 目标树忠实保留了源的只读位（这正是这条用例要验的），清理前得先解开，
             // 否则 rm 会在自己的临时目录里 EACCES。
@@ -1413,7 +1467,42 @@ describe('standalone 资源同步', () => {
         }
     });
 
-    it('哨兵写不进去时不能把已经装好的启动判成失败', async () => {
+    it('只读源的树换第二版时也要能把旧的那棵删掉', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('靠 POSIX 权限位设只读目录');
+            return;
+        }
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+            t.skip('root 下权限位挡不住删除');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-readonly-rotate-'));
+        const source = path.join(root, 'public');
+        const destination = path.join(root, 'standalone', 'public');
+        try {
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            await copyIfPresent(source, destination);
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+            await chmod(source, 0o555);
+            await utimes(`${destination}.synced`, new Date(0), new Date(0)).catch(() => {});
+
+            await copyIfPresent(source, destination);
+
+            const leftovers = (await readdir(path.join(root, 'standalone'))).filter((item) =>
+                /^public\.(copying|old)-\d+/.test(item)
+            );
+            assert.deepEqual(leftovers, [], `换第二版之后不该留下删不掉的旧树，实际剩：${leftovers.join(',')}`);
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v2');
+        } finally {
+            await chmod(source, 0o700).catch(() => {});
+            await chmod(destination, 0o700).catch(() => {});
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('哨兵写不进去时也不能留下旧树和没划掉的账', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-stamp-blocked-'));
         try {
             const source = path.join(root, 'public');
@@ -1425,11 +1514,26 @@ describe('standalone 资源同步', () => {
             await mkdir(`${destination}.synced`);
 
             await copyIfPresent(source, destination);
+            // 再来一轮，这轮会真的把上一棵挪成 retired：哨兵写不进去也不能跳过收尾。
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+            await copyIfPresent(source, destination);
 
             assert.equal(
                 await readFile(path.join(destination, 'a.txt'), 'utf8'),
-                'v1',
+                'v2',
                 '树已装好，不该因为凭证没落下而失败'
+            );
+            const leftovers = (await readdir(path.join(root, 'standalone'))).filter((item) =>
+                /^public\.(copying|old)-\d+/.test(item)
+            );
+            assert.deepEqual(leftovers, [], `哨兵写失败也要走完收尾，实际剩：${leftovers.join(',')}`);
+            assert.equal(
+                await stat(`${destination}.swap-journal-${process.pid}`).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '正常结束的一轮不该给自己的进程留下账本'
             );
         } finally {
             await rm(root, { recursive: true, force: true });

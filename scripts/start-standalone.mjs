@@ -220,9 +220,10 @@ async function sweepLeftovers(destination) {
         if (owner !== process.pid && isPidAlive(owner)) continue;
         const info = await lstat(entryPath).catch(() => null);
         if (!info) continue;
-        // 账本记名要配上 inode 才算「这一份确实是我们交换时挪出去的」。只凭名字的话，谁在产物
-        // 目录旁写一本形状合法的账本，就能让清扫把用户自己放的目录 rm -rf；inode 是创建时拿到
-        // 的号，改名换不掉，也不受 preserveTimestamps 影响。
+        // 账本记名要配上 inode 才算「这一份确实是我们交换时挪出去的」：一天以内本来就会按年龄
+        // 回收，账本真正管的是一天以外那一段——只凭名字的话，谁写一本形状合法的账本就能让
+        // 清扫把用户放了很久的目录 rm -rf。inode 是创建时拿到的号，改名换不掉，也不受
+        // preserveTimestamps 影响，所以它是这一段唯一的凭据。
         let bound = findBoundEntry(ledgers, name);
         if (bound && info.ino !== bound.ino) {
             // 号对不上就不是账上记的那一份，不能拿它授权「无视年龄」；但也不能永久跳过：
@@ -499,7 +500,9 @@ function journalHasIno(line) {
 /** 账本里的名字是否还在。没有 inode 凭据的旧格式行不算数（它不再授权任何删除）。 */
 async function ledgerNameStillThere(parent, line) {
     if (!journalHasIno(line)) return false;
-    return !(await isGone(path.join(parent, journalNameOf(line))));
+    const info = await lstat(path.join(parent, journalNameOf(line))).catch(() => null);
+    // 号已经不是那一份的，这本账就没有后续价值了：只看在不在会把账本永久钉住。
+    return !!info && info.ino === Number(line.split('|')[1]);
 }
 
 function findBoundEntry(ledgers, name) {
@@ -582,9 +585,12 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
                 preserveTimestamps: true
             });
         }
-        // 源目录自身的权限位在拷完之后才补：先设成只读会让往 staging 里拷东西直接失败。
+        // 源目录自身的权限位在拷完之后才补（先设成只读会让往 staging 里拷东西直接失败），
+        // 但必须保住属主写位：装出去的树一旦连写位都没有，下一次交换把它挪成 retired 之后
+        // rm -rf 会永久 EACCES（unlink 子项要父目录可写），整棵旧树连账本一起钉死，
+        // 每次启动多留一棵，连 npm run build 的递归删也挡不住。
         const sourceInfo = await stat(source).catch(() => null);
-        if (sourceInfo) await chmod(staging, sourceInfo.mode & 0o777).catch(() => {});
+        if (sourceInfo) await chmod(staging, (sourceInfo.mode & 0o777) | 0o700).catch(() => {});
     } catch (error) {
         // 失败就把自己摊开的半成品收掉：目标还没被碰过，下次启动重拷即可。
         await rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -637,10 +643,10 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
                     return false;
                 }
             );
-            if (!stamped) return;
             // 写完再核一次：校验与写文件之间目标又被换掉的话，这条指纹就成了别人树的凭证，
-            // 撤销它（下一次一定重拷）比留着安全。
-            if (!(await installedTreeIsOurs(destination, stagedInfo, probe))) {
+            // 撤销它（下一次一定重拷）比留着安全。哨兵写失败只是少一份凭证，
+            // 不能跳过下面的收尾，否则一次成功的启动会留下整棵 retired 和没划掉的账。
+            if (stamped && !(await installedTreeIsOurs(destination, stagedInfo, probe))) {
                 await rm(stamp, { force: true }).catch(() => {});
             }
         }
