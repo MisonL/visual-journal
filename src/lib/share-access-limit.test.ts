@@ -20,7 +20,7 @@ describe('share access failure buckets', () => {
         resetShareAccessFailuresForTests();
     });
 
-    it('keeps a still-blocked bucket and growing newcomers when the table is full', () => {
+    it('keeps a still-blocked bucket and growing newcomers inside the soft cap', () => {
         const now = Date.now();
         const request = new Request('http://localhost/api/shares/token/content', {
             method: 'POST',
@@ -44,7 +44,7 @@ describe('share access failure buckets', () => {
         );
     });
 
-    it('does not rescan the whole table inside the soft cap until the throttled prune runs', () => {
+    it('leaves expired buckets to the throttled prune while inside the soft cap', () => {
         const now = Date.now();
         // 先把节流计时器推到「刚刚扫过」，再让表涨到软上限之上。
         isAccessBlocked('warm-key', 'warm-token', now);
@@ -74,7 +74,7 @@ describe('share access failure buckets', () => {
         assert.equal(accessFailureBucketCountForTests(), 0, '到点必须把过期桶清掉');
     });
 
-    it('still tracks a newcomer when the table is full of active blocks', () => {
+    it('still tracks a newcomer below the hard cap when active blocks fill most of the table', () => {
         const now = Date.now();
         for (let index = 0; index < 1000; index += 1) {
             primeAccessFailureForTests(`b-${index}`, {
@@ -199,6 +199,38 @@ describe('share access failure buckets', () => {
             true,
             '窗口内洪水不能把还在封禁中的旧桶挤掉'
         );
+
+        // 窗口内条目丢最老留最新：最新的还带 1 次计数，再失败 99 次就到门槛。
+        for (let attempt = 0; attempt < 99; attempt += 1) {
+            recordAccessFailure(`kept-source-${attempt}`, 'fresh-1999', now);
+        }
+        assert.equal(isAccessBlocked('kept-source-0', 'fresh-1999', now), true, '最新的窗口内 token 要保留');
+        // 最老的已经被丢掉，重新累计 99 次还差一次才到门槛。
+        for (let attempt = 0; attempt < 99; attempt += 1) {
+            recordAccessFailure(`dropped-source-${attempt}`, 'fresh-0', now);
+        }
+        assert.equal(isAccessBlocked('dropped-source-0', 'fresh-0', now), false, '最老的窗口内 token 应被丢掉');
+    });
+
+    it('keeps a keepKey that is already an active block when the table is trimmed', () => {
+        const now = Date.now();
+        for (let index = 0; index < 2000; index += 1) {
+            primeAccessFailureForTests(`b-${index}`, {
+                count: 10,
+                firstFailedAt: now - 1000,
+                blockedUntil: now + 10 * 60_000
+            });
+        }
+        primeAccessFailureForTests('hot-key', {
+            count: 10,
+            firstFailedAt: now - 1000,
+            blockedUntil: now + 10 * 60_000
+        });
+
+        recordAccessFailure('hot-key', 'hot-token', now);
+
+        assert.equal(accessFailureBucketCountForTests(), 501, '裁剪后只留一半活跃封禁加 keepKey');
+        assert.equal(isAccessBlocked('hot-key', 'hot-token', now), true, '活跃封禁的 keepKey 不能被裁掉');
     });
 
     it('keeps an active block even when the counting window has moved on', () => {
