@@ -14,12 +14,32 @@ const LOOPBACK_HOSTS = new Set(['localhost', '::1', '[::1]']);
  */
 function readDeploymentEnv(env, name) {
     const suffixedName = name.replace(/^VJ_/, 'GIP_');
-    return env[name] ?? env[suffixedName];
+    const current = env[name];
+    // 空串等价于没设：`VJ_COMPOSE_DEPLOYMENT=` 这种写法（compose 里 `${VAR:-}` 展开成空）
+    // 会把整条访问策略静默关掉，而旧名 `GIP_COMPOSE_DEPLOYMENT=true` 可能正好设着。
+    return current?.trim() ? current : env[suffixedName];
 }
 
 export function isLoopbackBindHost(value) {
     const host = value?.trim().toLowerCase();
     return Boolean(host) && (LOOPBACK_HOSTS.has(host) || IPV4_LOOPBACK_PATTERN.test(host));
+}
+
+/**
+ * 容器内进程真正监听什么地址，由 `HOSTNAME` 决定（Dockerfile 里 `ENV HOSTNAME=0.0.0.0`），
+ * 跟 compose 的 `VJ_BIND_HOST`（宿主机往哪个地址发布）是两回事：`docker run` / k8s 直接跑
+ * 这个镜像时压根没有 VJ_BIND_HOST，而进程照样绑在 0.0.0.0 上。所以这层必须无条件判，
+ * 不能挂在 compose 开关后面——否则「无口令的公网实例」会照常起服务并报成功。
+ * 口径与 `npm run start`（start-standalone.mjs 的 resolveBindHost）保持一致。
+ */
+export function assertContainerBindPolicy(env = process.env) {
+    const bind = env.HOSTNAME?.trim();
+    if (!bind || isLoopbackBindHost(bind)) return;
+    if (env.APP_PASSWORD?.trim()) return;
+
+    throw new Error(
+        `拒绝在无访问码的情况下让服务监听 ${bind}：请设置 APP_PASSWORD，或将 HOSTNAME 设为 127.0.0.1 只监听本机。`
+    );
 }
 
 export function assertDockerComposeAccessPolicy(env = process.env) {
@@ -33,6 +53,7 @@ export function assertDockerComposeAccessPolicy(env = process.env) {
 }
 
 async function main() {
+    assertContainerBindPolicy();
     assertDockerComposeAccessPolicy();
     await import('../server.js');
 }

@@ -1,4 +1,8 @@
-import { assertDockerComposeAccessPolicy, isLoopbackBindHost } from './docker-entrypoint.mjs';
+import {
+    assertContainerBindPolicy,
+    assertDockerComposeAccessPolicy,
+    isLoopbackBindHost
+} from './docker-entrypoint.mjs';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -54,6 +58,47 @@ describe('Docker Compose access policy', () => {
         assert.throws(
             () => assertDockerComposeAccessPolicy({ GIP_COMPOSE_DEPLOYMENT: 'true', GIP_BIND_HOST: '0.0.0.0' }),
             /APP_PASSWORD/
+        );
+    });
+});
+
+describe('容器内监听地址的口令闸', () => {
+    it('镜像默认 HOSTNAME=0.0.0.0 时无口令必须拒起', () => {
+        // Dockerfile:28 就是 ENV HOSTNAME=0.0.0.0，而 docker run / k8s 不会带 compose 那些开关，
+        // 挂在 VJ_COMPOSE_DEPLOYMENT 后面的旧策略在这种情况下整条不执行。
+        assert.throws(
+            () => assertContainerBindPolicy({ HOSTNAME: '0.0.0.0' }),
+            /APP_PASSWORD/,
+            '绑到全网卡却没有访问码，必须当场拒绝'
+        );
+    });
+
+    it('回环监听与已设口令都要放行', () => {
+        assert.doesNotThrow(() => assertContainerBindPolicy({}));
+        assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '127.0.0.1' }));
+        assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: 'localhost' }));
+        assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '::1' }));
+        assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '0.0.0.0', APP_PASSWORD: 'x' }));
+    });
+
+    it('口令是空串不算已设', () => {
+        assert.throws(
+            () => assertContainerBindPolicy({ HOSTNAME: '0.0.0.0', APP_PASSWORD: '   ' }),
+            /APP_PASSWORD/,
+            '空口令等同于没有口令'
+        );
+    });
+
+    it('开关写成空串时回退旧名，不能把整条策略关掉', () => {
+        assert.throws(
+            () =>
+                assertDockerComposeAccessPolicy({
+                    VJ_COMPOSE_DEPLOYMENT: '',
+                    GIP_COMPOSE_DEPLOYMENT: 'true',
+                    VJ_BIND_HOST: '0.0.0.0'
+                }),
+            /APP_PASSWORD|VJ_BIND_HOST/,
+            '`VAR=` 展开成空串是 compose 常见写法，不该因此静默不判'
         );
     });
 });
