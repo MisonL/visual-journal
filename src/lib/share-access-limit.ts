@@ -45,40 +45,27 @@ function pruneExpiredAccessFailures(now: number, force = false) {
 }
 
 function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
-    // 只在超过两倍硬上限时淘汰：两倍以内的过期条目交给 60 秒节流的全表 prune，
-    // 否则桶条数一过 1000，每次失败尝试都要扫上千项（与「别每请求扫两千项」的设计相反）。
-    // 淘汰也只削到两倍上限，不再继续往 1× 削——每削一条都会再全表扫一遍。
-    while (bucket.size > limit * 2) {
-        // 先清理已经无用的：未封禁且过了计数窗口、或封禁已到期的桶。仍在窗口内
-        // 攒计数的新来源（未封禁）不能动，否则两个新来源交替失败会互相把对方清零。
-        // 表里全是活跃封禁或窗口内条目时按插入顺序丢最老的一条，保证表仍然有界。
-        // 刚记下失败的 keepKey 永远不能动。
-        let victim: string | undefined;
-        for (const [key, state] of bucket) {
-            if (!state.blockedUntil && now - state.firstFailedAt > ACCESS_FAILURE_WINDOW_MS) {
-                victim = key;
-                break;
-            }
+    // 只有超过两倍硬上限才做一次单遍裁剪，直接削回 limit：这样洪水期每 1000 次
+    // 插入才扫一次表，摊薄后是 O(1)，不会每请求扫两千项。
+    // 保留策略：过期未封禁与封禁到期的先清；活跃封禁最多留 limit 个（丢最老），
+    // 剩下的名额给窗口内未封禁的新来源（丢最老），刚记下失败的 keepKey 永远保留。
+    if (bucket.size <= limit * 2) return;
+    const inWindow: string[] = [];
+    const activeBlocks: string[] = [];
+    for (const [key, state] of bucket) {
+        if (key === keepKey) continue;
+        if (!state.blockedUntil) {
+            if (now - state.firstFailedAt <= ACCESS_FAILURE_WINDOW_MS) inWindow.push(key);
+        } else if (state.blockedUntil > now) {
+            activeBlocks.push(key);
         }
-        if (victim === undefined) {
-            for (const [key, state] of bucket) {
-                if (key === keepKey) continue;
-                if (state.blockedUntil && state.blockedUntil <= now) {
-                    victim = key;
-                    break;
-                }
-            }
-            if (victim === undefined) {
-                for (const key of bucket.keys()) {
-                    if (key !== keepKey) {
-                        victim = key;
-                        break;
-                    }
-                }
-            }
-        }
-        if (victim === undefined) return;
-        bucket.delete(victim);
+    }
+    const keepActive = activeBlocks.slice(Math.max(0, activeBlocks.length - limit));
+    const slotsLeft = Math.max(0, limit - keepActive.length);
+    const keepInWindow = inWindow.slice(Math.max(0, inWindow.length - slotsLeft));
+    const kept = new Set([keepKey, ...keepActive, ...keepInWindow]);
+    for (const key of bucket.keys()) {
+        if (!kept.has(key)) bucket.delete(key);
     }
 }
 
