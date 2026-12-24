@@ -485,30 +485,61 @@ async function journalEntry(journalPath, name, ino = null) {
  */
 async function settleRetired({ destination, retired, staging, journalPath, stamp }) {
     const names = [path.basename(staging), path.basename(retired)];
-    if (await isRealDirectory(destination)) {
-        await rm(retired, { recursive: true, force: true }).catch(() => {});
+    // 「目标位有真目录」不等于「有得用」：并发方刚 rename 出一个空目录（或占位目录）时，
+    // 把唯一完整的旧树删掉就等于让服务空转。所以要它非目录或者目录里有东西才算数。
+    if ((await isRealDirectory(destination)) && (await hasAnythingInside(destination))) {
+        try {
+            await rm(retired, { recursive: true, force: true });
+        } catch (error) {
+            console.warn(`[start-standalone] 收不掉 ${path.basename(retired)}（${error?.code}），留给下一次启动`);
+        }
         await unjournal(journalPath, path.dirname(destination), names);
         return;
     }
     const occupied = await lstat(destination).catch(() => null);
-    if (!occupied) {
-        const back = await rename(retired, destination).then(
-            () => true,
-            (error) => {
-                console.warn(
-                    `[start-standalone] 把 ${path.basename(retired)} 挪回 ${path.basename(destination)} 失败（${error?.code}）`
-                );
-                return false;
-            }
+    if (occupied) {
+        console.warn(
+            `[start-standalone] ${path.basename(destination)} 被非目录占住，保留 ${path.basename(retired)} 交给下一次启动`
         );
-        // 挪回去的是旧树，哨兵描述的是没装成的那一轮，必须撤掉，否则下次直接跳过重拷。
-        await rm(stamp, { force: true }).catch(() => {});
-        if (back) await unjournal(journalPath, path.dirname(destination), names);
         return;
     }
-    console.warn(
-        `[start-standalone] ${path.basename(destination)} 被非目录占住，保留 ${path.basename(retired)} 交给下一次启动`
+    // 先把旧凭证弄失效，再谈挪回：目标位摆着一棵旧树而哨兵说它是新的，会让之后每一次启动
+    // 都跳过重拷，永久供这一份。撤不动（删不掉也改写不了）就宁可不挪——少一轮静态资源是
+    // 一次启动的事，供错内容是长期的事。
+    if (!(await invalidateStamp(stamp))) {
+        console.warn(
+            `[start-standalone] 撤不掉 ${path.basename(stamp)}，不把 ${path.basename(retired)} 挪回 ${path.basename(destination)}：下一次启动会重拷`
+        );
+        return;
+    }
+    const back = await rename(retired, destination).then(
+        () => true,
+        (error) => {
+            console.warn(
+                `[start-standalone] 把 ${path.basename(retired)} 挪回 ${path.basename(destination)} 失败（${error?.code}）`
+            );
+            return false;
+        }
     );
+    if (back) await unjournal(journalPath, path.dirname(destination), names);
+}
+
+/** 目录里是否还有东西：用来区分「别人装好的树」与「刚被清空的占位目录」。 */
+async function hasAnythingInside(dir) {
+    const items = await readdir(dir).catch(() => null);
+    return !!items && items.length > 0;
+}
+
+/** 让哨兵不可能再匹配上任何指纹：删掉，删不掉就写成空串，然后回头确认。 */
+async function invalidateStamp(stamp) {
+    await rm(stamp, { force: true }).catch(() => {});
+    if (await isGone(stamp)) return true;
+    const wrote = await writeFile(stamp, '', 'utf8').then(
+        () => true,
+        () => false
+    );
+    if (!wrote) return false;
+    return (await readFile(stamp, 'utf8').catch(() => null)) === '';
 }
 
 /**
@@ -766,11 +797,10 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             }
         }
         if (movedAside) {
-            // 任何失败都不能把唯一完整的那份删掉：挪回去，让下一次启动重拷。
-            // 但目标位上已经有东西时不许盖（空目录也会让 rename 成功，那会把刚装好的
-            // 新树换成旧树）：这时候把旧树留在原地，交给下一次启动或清扫处理。
-            const occupied = await lstat(destination).catch(() => null);
-            if (!occupied) await rename(retired, destination).catch(() => {});
+            // 任何失败都不能把唯一完整的那份丢掉：走跟正常收尾同一条路——目标位有真目录就丢
+            // 旧树，空着就先弄失效凭证再挪回去，被非目录占住就留在原地告警。原来这里是这个
+            // 分支的弱化复制品：挪回去却不撤哨兵也不划账，等于让旧树顶着「已同步」供下去。
+            await settleRetired({ destination, retired, staging, journalPath, stamp });
         }
         throw error;
     }
