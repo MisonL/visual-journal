@@ -280,6 +280,8 @@ async function releaseSyncLock(lockPath, identity) {
     if (owner !== `${process.pid}`) return;
     // 内容对得上还不够：读锁与删锁之间这一份可能被接管后重新写过，比身份（ino + ctime）
     // 才确认「还是我们拿的那一把」，否则删的是别人的活锁。
+    // 两道判据是有意重叠的：内容比对挡「换成别的进程写的锁」，身份比对挡「同一份被就地重写」。
+    // 单删任一道另一道仍兜得住，所以注入只会有一条红；留着是为了少一个依赖对方守规矩的前提。
     if (!identity) return;
     const mine = await lstat(lockPath).catch(() => null);
     if (!mine || mine.ino !== identity.ino || mine.ctimeMs !== identity.ctimeMs) return;
@@ -368,6 +370,8 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     // （下次启动扫掉），不会出现「目标整棵没了」那种要重跑一次才能恢复的窗口。
     const journalPath = `${stamp}${SWEEP_JOURNAL_SUFFIX}`;
     await journalEntry(journalPath, path.basename(staging));
+    // 这里只删自己 pid 形状的名字（staging / retired 都带 process.pid），不看年龄也不查账本：
+    // 那两条是给「别人的残骸」定的规矩，本进程留下的东西自己清楚。
     await rm(retired, { recursive: true, force: true });
     let movedAside = false;
     try {
