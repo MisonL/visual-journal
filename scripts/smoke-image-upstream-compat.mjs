@@ -122,6 +122,12 @@ function assertPngPayload(value, label) {
         [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
         `${label} 的 b64_json 不是 PNG`
     );
+    // 只有文件头不算「供出了一张完整的图」：被截断的流一样过得了魔数校验。
+    assert.deepEqual(
+        [...bytes.subarray(-8)],
+        [0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82],
+        `${label} 的 b64_json 到不了 IEND，像是被截断的 PNG（${bytes.length} 字节）`
+    );
     return bytes.length;
 }
 

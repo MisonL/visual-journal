@@ -37,6 +37,7 @@
 - 账本那条「无视年龄」的豁免补了三道收口：号对不上时不再永久跳过，而是退回一天界限并把那行账划掉（否则同名重建的残骸和整本账互相钉死）；只有名字的旧格式行既不授权删除、也不再钉住账本；记过的对象形状从目录变成文件时不删别人的文件，改为划账放行。删除失败与收不掉的残骸都会点名是哪一份、什么错误码，不再静默。
 - 拷完子项才补源目录自身的权限位（先设只读会让往中转目录里拷东西直接失败）；中转目录读不动时按「清不干净」处理，不再当成空摊子；哨兵写不进去降级为告警——树已经装好，不该因为凭证没落下把整次启动判失败。
 - `scripts/check-version-metadata.mjs`、`scripts/smoke-image-upstream-compat.mjs`、`scripts/smoke-image-upstream-real.mjs` 补上入口守卫（后两个原来一被 import 就会起本地夹具、改写 `process.env`、甚至跑完整套真实上游冒烟；实测加守卫后 import 静默、`npm run smoke:image-upstream-real` 仍正常输出 `"ok": true` 并以 0 退出）。`clean-standalone` 的「import 静默」用例改成在临时 cwd 里看产物还在不在——原来的「无输出」断言在守卫被删时既挡不住真删仓库产物、又是假阴。
+- 兼容冒烟的 PNG 负载校验连尾部一起看（校验 IEND 块），只验文件头挡不住被截断的流。
 - `npm run smoke:image-upstream-compat` 在当前 HEAD 上是**整条恒红**的：三处断言还停在「夹具给什么就字节整等」的旧契约上，而服务在出口会重编码（`image-service.ts` 的 `normalizeImageBuffer`），`done` 事件也早就刻意不再重发 b64（`image-stream-service.ts:437` 的说明）。它不在 CI 覆盖里，所以一直没人看见。现在 JSON/SSE 两处改为「供出一张完整 PNG」（校验 base64 解出来的 PNG 魔数），done 的负载校验先撤掉——实测从 0 个用例通过变成全绿、退出码 0。**待决项（登记为阻塞项，不当作已修）**：`done.images[]` 到底该按哪几个字段校验，需要该链路负责人定；本轮不凭猜补断言。
 - 收尾丢 `retired` 之前同样要看目标位还在不在：写完哨兵到收尾之间目标也可能被并发方整棵删掉（`prebuild`、人工清理），那时手里那棵是唯一完整的；新增 `afterStamp` 注入点把这段钉住。补目录写位失败不再静默（readdir/chmod 都告警），前置删不动 `retired` 时先收掉自己的 staging 再抛错。
 - 仍记为已知限制：`scripts/smoke-hf-space-memory.mjs:86`、`scripts/test-postgres-live.mjs:77`、`scripts/check-node-syntax.mjs:29`（顶层扫全仓并可能 `process.exit(1)`）的顶层执行没有入口守卫（三个都无人 import，只被 npm script 当命令跑；被 import 的后果分别是一次本地清理、一次 docker 起库、一次全仓语法扫描加 `process.exit(1)`；前两个收口需要把整段脚本体包进 `main()`，与本轮主题不同）。
