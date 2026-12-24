@@ -216,22 +216,19 @@ export function readImageAutoCleanupValueFromComposeEnvFile(cwd = process.cwd())
 function resolveComposeInterpolation(value, envFileValues, shellEnv = process.env) {
     if (typeof value !== 'string' || !value.includes('$')) return value;
     let unresolved = false;
-    const resolved = value.replace(
-        /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g,
-        (_, bracedName, op, fallback, bareName) => {
-            const name = bracedName || bareName;
-            const shellValue = shellEnv?.[name];
-            const fileValue = envFileValues?.get(name);
-            const chosen = shellValue !== undefined ? shellValue : fileValue;
-            // Compose 语义：${VAR:-default} 在变量为空或未设置时用默认值，
-            // ${VAR-default} 只在未设置时用。空字符串不等于未设置。
-            const useFallback = op === ':-' ? chosen === undefined || chosen === '' : chosen === undefined;
-            if (!useFallback && chosen !== undefined) return chosen;
-            if (op) return fallback ?? '';
-            unresolved = true;
-            return '';
-        }
-    );
+    const resolved = value.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g, (_, bracedName, op, fallback, bareName) => {
+        const name = bracedName || bareName;
+        const shellValue = shellEnv?.[name];
+        const fileValue = envFileValues?.get(name);
+        const chosen = shellValue !== undefined ? shellValue : fileValue;
+        // Compose 语义：${VAR:-default} 在变量为空或未设置时用默认值，
+        // ${VAR-default} 只在未设置时用。空字符串不等于未设置。
+        const useFallback = op === ':-' ? chosen === undefined || chosen === '' : chosen === undefined;
+        if (!useFallback && chosen !== undefined) return chosen;
+        if (op) return fallback ?? '';
+        unresolved = true;
+        return '';
+    });
     if (unresolved) return 'true';
     return resolved;
 }

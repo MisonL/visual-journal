@@ -584,7 +584,9 @@ function readTarget(testCase) {
             baseUrl: serverBaseUrl?.value,
             baseUrlKey: serverBaseUrl?.key,
             serviceBaseUrl:
-                env(`${basePrefix}_SERVICE_BASE_URL`) || env('GPT_IMAGE_PLAYGROUND_URL') || 'http://127.0.0.1:4783',
+                env(`${basePrefix}_SERVICE_BASE_URL`) ||
+                env('GPT_IMAGE_PLAYGROUND_URL') ||
+                'http://127.0.0.1:4783',
             hasServerCredential: Boolean(env('OPENAI_API_KEY') || readFirstConfiguredServerApiKeys()),
             model: env(`${basePrefix}_MODEL`) || 'gpt-image-2',
             responsesModel: env(`${basePrefix}_RESPONSES_MODEL`) || env('OPENAI_RESPONSES_API_MODEL'),
@@ -941,10 +943,10 @@ async function deleteHttpAgentArtifacts(target, artifactIds) {
     if (!target.serverChannel || !Array.isArray(artifactIds) || artifactIds.length === 0) return;
     const headers = readAgentAuthHeaders();
     for (const artifactId of artifactIds) {
-        const response = await fetch(`${target.serviceBaseUrl}/api/agent/artifacts/${encodeURIComponent(artifactId)}`, {
-            method: 'DELETE',
-            headers
-        });
+        const response = await fetch(
+            `${target.serviceBaseUrl}/api/agent/artifacts/${encodeURIComponent(artifactId)}`,
+            { method: 'DELETE', headers }
+        );
         if (!response.ok && response.status !== 404) {
             throw new Error(`清理 Docker smoke 产物失败：HTTP ${response.status}。`);
         }

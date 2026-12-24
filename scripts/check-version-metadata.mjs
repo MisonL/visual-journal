@@ -68,10 +68,7 @@ function hasUnreleasedLink(changelog, version) {
 }
 
 function hasVersionLink(changelog, version) {
-    return new RegExp(
-        `^\\[${escapeRegExp(version)}\\]: ${escapeRegExp(CHANGELOG_BASE_URL)}/compare/.+v${escapeRegExp(version)}$`,
-        'm'
-    ).test(changelog);
+    return new RegExp(`^\\[${escapeRegExp(version)}\\]: ${escapeRegExp(CHANGELOG_BASE_URL)}/compare/.+v${escapeRegExp(version)}$`, 'm').test(changelog);
 }
 
 function main() {

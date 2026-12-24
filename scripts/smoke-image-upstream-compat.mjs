@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import http from 'node:http';
-
-const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
+const PNG_BASE64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
 const originalEnv = { ...process.env };
 function restoreProcessEnv() {
     for (const key of Object.keys(process.env)) {
@@ -140,10 +140,7 @@ function completedImageEvent(type, data) {
 function responsesOutputItemDone(result) {
     return {
         event: 'response.output_item.done',
-        data: {
-            type: 'response.output_item.done',
-            item: { type: 'image_generation_call', status: 'completed', result }
-        }
+        data: { type: 'response.output_item.done', item: { type: 'image_generation_call', status: 'completed', result } }
     };
 }
 const cases = [
@@ -183,11 +180,7 @@ const cases = [
     },
     {
         name: 'gaoren new-api Images SSE keepalive',
-        form: {
-            stream: true,
-            imageStreamingStrategy: 'newapi-keepalive-sse',
-            clientRequestId: 'smoke-gaoren-keepalive'
-        },
+        form: { stream: true, imageStreamingStrategy: 'newapi-keepalive-sse', clientRequestId: 'smoke-gaoren-keepalive' },
         handle: ({ body, request, response }) => {
             assertPath(request, '/v1/images/generations');
             const requestJson = JSON.parse(body);
@@ -209,16 +202,10 @@ const cases = [
     },
     {
         name: 'gaoren new-api JSON-as-SSE completed event',
-        form: {
-            stream: true,
-            imageStreamingStrategy: 'newapi-keepalive-sse',
-            clientRequestId: 'smoke-gaoren-json-as-sse'
-        },
+        form: { stream: true, imageStreamingStrategy: 'newapi-keepalive-sse', clientRequestId: 'smoke-gaoren-json-as-sse' },
         handle: ({ request, response }) => {
             assertPath(request, '/v1/images/generations');
-            sendSse(response, [
-                completedImageEvent('image_generation.completed', { data: [{ b64_json: PNG_BASE64 }] })
-            ]);
+            sendSse(response, [completedImageEvent('image_generation.completed', { data: [{ b64_json: PNG_BASE64 }] })]);
         },
         verify: async (response) => {
             await readSseImages(response, ['completed', 'done']);

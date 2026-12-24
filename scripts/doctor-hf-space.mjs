@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { inspectDependencyInstallation } from './dependency-installation.mjs';
 import {
     assertKnownOptions,
     buildNextActions,
@@ -12,6 +11,7 @@ import {
     runDoctorCommand,
     validateSpaceUrl
 } from './hf-space-doctor-utils.mjs';
+import { inspectDependencyInstallation } from './dependency-installation.mjs';
 import { isSupportedNodeVersion, MIN_NODE_VERSION_RANGE } from './node-version.mjs';
 import { inspectNpmInstallPolicy } from './npm-install-policy.mjs';
 

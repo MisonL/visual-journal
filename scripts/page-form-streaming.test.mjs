@@ -74,7 +74,13 @@ describe('Page form streaming defaults', () => {
                 async (baseUrl) => {
                     const result = await runSkillScript(
                         'edit-image.mjs',
-                        ['--allow-billable', '--idempotency-key', 'edit-page-json-key', imagePath, 'edit prompt'],
+                        [
+                            '--allow-billable',
+                            '--idempotency-key',
+                            'edit-page-json-key',
+                            imagePath,
+                            'edit prompt'
+                        ],
                         { GPT_IMAGE_PLAYGROUND_URL: baseUrl }
                     );
 
@@ -135,7 +141,10 @@ describe('Page form streaming defaults', () => {
                     const body = JSON.parse(result.stdout);
                     assert.equal(body.results[0].status, 'succeeded');
                     assert.equal(body.results[0].response.images[0].filename, 'batch.webp');
-                    assert.equal(body.results[0].response.images[0].absolute_path, `${baseUrl}/api/image/batch.webp`);
+                    assert.equal(
+                        body.results[0].response.images[0].absolute_path,
+                        `${baseUrl}/api/image/batch.webp`
+                    );
                     assert.doesNotMatch(requestBody, /name="stream"/);
                 }
             );

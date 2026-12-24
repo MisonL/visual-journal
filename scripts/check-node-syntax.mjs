@@ -10,9 +10,7 @@ const CHECK_DIRS = ['scripts', 'skills'];
 const SCRIPT_SUFFIXES = ['.mjs', '.cjs'];
 
 function listScriptFiles() {
-    return CHECK_DIRS.flatMap((dir) => listScriptFilesUnder(join(REPO_ROOT, dir))).sort((a, b) =>
-        a.label.localeCompare(b.label)
-    );
+    return CHECK_DIRS.flatMap((dir) => listScriptFilesUnder(join(REPO_ROOT, dir))).sort((a, b) => a.label.localeCompare(b.label));
 }
 
 function listScriptFilesUnder(dir) {

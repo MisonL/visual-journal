@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
-import { isMainModule, pickFailureOutput, printJson, runCommand } from './command-center-utils.mjs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { isMainModule, pickFailureOutput, printJson, runCommand } from './command-center-utils.mjs';
 
 const LEGACY_FIXTURE_CONTAINER = 'gipc-local-image-fixture';
 const LEGACY_FIXTURE_DESTINATION = '/workspace';
