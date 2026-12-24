@@ -1177,6 +1177,10 @@ describe('standalone 资源同步', () => {
             t.skip('靠 POSIX 权限位制造删不掉的目录');
             return;
         }
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+            t.skip('root 下权限位挡不住删除，这条注入不成立');
+            return;
+        }
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-keep-'));
         try {
             const source = path.join(root, 'public');
@@ -1200,12 +1204,50 @@ describe('standalone 资源同步', () => {
             } finally {
                 await chmod(residue, 0o700);
             }
+            if (
+                await stat(residue).then(
+                    () => true,
+                    () => false
+                )
+            )
+                return; // 上面那句 chmod 没能真的挡住删除（挂载卷不执行权限位），这条不该判负
 
             assert.equal(
                 await readFile(journal, 'utf8').catch(() => ''),
                 `${path.basename(residue)}\n`,
                 '没删掉就不能划账，不然下次只能看年龄，而它的年龄是假的'
             );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('账本落位留下的临时名和旧版共享账本也要收掉', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-misc-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const temp = `${destination}.swap-journal-${deadPid}.tmp`;
+            const legacy = `${destination}.synced.swap-journal`;
+            await writeFile(temp, 'public.old-1\n');
+            await writeFile(legacy, 'public.old-2\n');
+
+            await copyIfPresent(source, destination);
+
+            for (const gone of [temp, legacy]) {
+                assert.equal(
+                    await stat(gone).then(
+                        () => true,
+                        () => false
+                    ),
+                    false,
+                    `${path.basename(gone)} 该被回收，不然每次升级都留一个`
+                );
+            }
         } finally {
             await rm(root, { recursive: true, force: true });
         }

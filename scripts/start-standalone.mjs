@@ -140,6 +140,8 @@ async function sweepLeftovers(destination) {
     const parent = path.dirname(destination);
     const base = path.basename(destination);
     const journalPrefix = `${base}${SWEEP_JOURNAL_SUFFIX}`;
+    // 旧版账本（所有进程共用 `public.synced.swap-journal`）也要收掉，不然升级一次就永久留一个。
+    const legacyJournal = `${destination}${SYNC_STAMP_SUFFIX}${SWEEP_JOURNAL_SUFFIX.slice(0, -1)}`;
     let entries;
     try {
         entries = await readdir(parent, { withFileTypes: true });
@@ -149,12 +151,29 @@ async function sweepLeftovers(destination) {
     // 先把各家账本读齐：记过的名字不看年龄直接收，没记过的才用一天界限兜着。
     const journaled = new Map();
     for (const entry of entries) {
-        if (!entry.name.startsWith(journalPrefix) || !/^\d+$/.test(entry.name.slice(journalPrefix.length))) continue;
-        journaled.set(entry.name, await readJournalLines(path.join(parent, entry.name)));
+        const name = entry.name;
+        const entryPath = path.join(parent, name);
+        if (name === path.basename(legacyJournal)) {
+            // 旧版是所有进程共用一本 `public.synced.swap-journal`，改名成每进程一份之后
+            // 没人再写它，留着的价值只有「别占着名字」，直接收。
+            await rm(entryPath, { force: true }).catch(() => {});
+            continue;
+        }
+        const rest = name.startsWith(journalPrefix) ? name.slice(journalPrefix.length) : null;
+        const shape = /^(\d+)(\.tmp)?$/.exec(rest);
+        if (!shape) continue;
+        const owner = Number(shape[1]);
+        if (owner !== process.pid && isPidAlive(owner)) continue;
+        if (rest.endsWith('.tmp')) {
+            // 落位时的中转名：写一半被杀留下的那一份，账本主体在不在都收掉它。
+            await rm(entryPath, { force: true }).catch(() => {});
+            continue;
+        }
+        journaled.set(name, await readJournalLines(entryPath));
     }
-    const present = new Set(entries.map((entry) => entry.name));
+    const present = new Set(entries.map((item) => item.name));
     for (const [journalName, names] of journaled) {
-        const owner = Number(/-(\d+)$/.exec(journalName)[1]);
+        const owner = Number(/^(\d+)$/.exec(journalName.slice(journalPrefix.length))[1]);
         if (owner === process.pid || isPidAlive(owner)) continue;
         // 属主没了、记的名字也都不在了：这本账没有后续价值，收掉。
         if (names.some((name) => present.has(name))) continue;
