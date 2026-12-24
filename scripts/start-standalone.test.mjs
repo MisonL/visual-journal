@@ -1480,24 +1480,59 @@ describe('standalone 资源同步', () => {
         const source = path.join(root, 'public');
         const destination = path.join(root, 'standalone', 'public');
         try {
-            await mkdir(source, { recursive: true });
+            // 源在第一次拷贝之前就已经只读，嵌套目录也一样：cp 会把这些位带到装出去的树上。
+            await mkdir(path.join(source, 'sub'), { recursive: true });
             await writeFile(path.join(source, 'a.txt'), 'v1');
+            await writeFile(path.join(source, 'sub', 'b.txt'), 'b1');
+            await chmod(path.join(source, 'sub'), 0o555);
+            await chmod(source, 0o555);
             await mkdir(path.dirname(destination), { recursive: true });
             await copyIfPresent(source, destination);
-            await writeFile(path.join(source, 'a.txt'), 'v2');
-            await chmod(source, 0o555);
-            await utimes(`${destination}.synced`, new Date(0), new Date(0)).catch(() => {});
 
+            await writeFile(path.join(source, 'sub', 'b.txt'), 'b2');
             await copyIfPresent(source, destination);
 
             const leftovers = (await readdir(path.join(root, 'standalone'))).filter((item) =>
                 /^public\.(copying|old)-\d+/.test(item)
             );
             assert.deepEqual(leftovers, [], `换第二版之后不该留下删不掉的旧树，实际剩：${leftovers.join(',')}`);
-            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v2');
+            assert.equal(await readFile(path.join(destination, 'sub', 'b.txt'), 'utf8'), 'b2');
         } finally {
+            await chmod(path.join(source, 'sub'), 0o700).catch(() => {});
             await chmod(source, 0o700).catch(() => {});
             await chmod(destination, 0o700).catch(() => {});
+            await chmod(path.join(destination, 'sub'), 0o700).catch(() => {});
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('目标在交换之间整个消失时不许把唯一完整的旧树也丢掉', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-vanished-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            await copyIfPresent(source, destination);
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+            const retired = `${destination}.old-${process.pid}`;
+
+            // 装好之后、复核之前目标被并发方整棵删掉（prebuild 或人工清理的形状）。
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    afterInstall: async () => {
+                        await rm(destination, { recursive: true, force: true });
+                    }
+                }
+            });
+
+            assert.equal(
+                await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
+                'v1',
+                '目标位上已经什么都没有时，retired 是唯一完整的一份，丢了服务就没有静态资源'
+            );
+        } finally {
             await rm(root, { recursive: true, force: true });
         }
     });

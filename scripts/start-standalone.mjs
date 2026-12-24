@@ -161,7 +161,7 @@ async function sweepLeftovers(destination) {
     } catch {
         return;
     }
-    // 先把各家账本读齐：记过的名字不看年龄直接收，没记过的才用一天界限兜着。
+    // 先把各家账本读齐：记过、inode 对得上、且仍是目录的直接收，其余只看一天年龄界限。
     const journaled = new Map();
     let legacyNames = [];
     let legacyJournalPath = null;
@@ -189,7 +189,6 @@ async function sweepLeftovers(destination) {
         }
         journaled.set(name, await readJournalLines(entryPath));
     }
-    const present = new Set(entries.map((item) => item.name));
     // 主账本、落位中转账本、旧版共用账本都算账；后两种只做整本删除，不做增量回写。
     const ledgers = [...journaled.entries()].map(([journalName, lines]) => ({ journalName, lines }));
     for (const temp of tempJournals) ledgers.push({ journalName: null, lines: temp.names });
@@ -199,7 +198,15 @@ async function sweepLeftovers(destination) {
         if (owner === process.pid || isPidAlive(owner)) continue;
         // 属主没了、记的名字也都不在了：这本账没有后续价值，收掉。
         // 没有 inode 凭据的旧格式行不算数：它既不授权删除，也不该把账本永久钉在盘上。
-        if (names.some((line) => present.has(journalNameOf(line)) && journalHasIno(line))) continue;
+        // 逐行 await：some() 配异步回调会把 Promise 当成真值，账本就永远剪不掉了。
+        let stillLedged = false;
+        for (const line of names) {
+            if (await ledgerNameStillThere(parent, line)) {
+                stillLedged = true;
+                break;
+            }
+        }
+        if (stillLedged) continue;
         await rm(path.join(parent, journalName), { force: true }).catch(() => {});
         journaled.delete(journalName);
     }
@@ -260,11 +267,11 @@ async function sweepLeftovers(destination) {
     // 旧账本要等它记的名字真的没了才删：还在就说明这一轮没收回干净，
     // 删了账本等于让下一轮只能改看那份不可信的 mtime。
     for (const temp of tempJournals) {
-        if ((await Promise.all(temp.names.map((item) => ledgerNameStillThere(parent, item)))).some(Boolean)) continue;
+        if (await anyLedgerNameStillThere(parent, temp.names)) continue;
         await rm(temp.path, { force: true }).catch(() => {});
     }
     if (legacyJournalPath) {
-        const still = (await Promise.all(legacyNames.map((item) => ledgerNameStillThere(parent, item)))).some(Boolean);
+        const still = await anyLedgerNameStillThere(parent, legacyNames);
         if (!still) await rm(legacyJournalPath, { force: true }).catch(() => {});
     }
 }
@@ -470,6 +477,27 @@ async function journalEntry(journalPath, name, ino = null) {
     await writeJournalLines(journalPath, [...names, line]);
 }
 
+/** 拷完之后把 staging 里所有目录补上属主写位（文件位不动，保持与源一致）。 */
+async function ensureWritableDirs(dir) {
+    const queue = [dir];
+    while (queue.length) {
+        const current = queue.pop();
+        let items;
+        try {
+            items = await readdir(current, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const item of items) {
+            if (item.isDirectory()) {
+                const child = path.join(current, item.name);
+                await chmod(child, ((await lstat(child).catch(() => null))?.mode ?? 0o755) | 0o700).catch(() => {});
+                queue.push(child);
+            }
+        }
+    }
+}
+
 /** 把一行账划掉：主账本增量回写，中转账本与旧版共用账本只做整本删除。 */
 async function releaseLedgerLine(bound, parent, journaled) {
     if (!bound?.journalName) return;
@@ -498,6 +526,13 @@ function journalHasIno(line) {
 }
 
 /** 账本里的名字是否还在。没有 inode 凭据的旧格式行不算数（它不再授权任何删除）。 */
+async function anyLedgerNameStillThere(parent, lines) {
+    for (const line of lines) {
+        if (await ledgerNameStillThere(parent, line)) return true;
+    }
+    return false;
+}
+
 async function ledgerNameStillThere(parent, line) {
     if (!journalHasIno(line)) return false;
     const info = await lstat(path.join(parent, journalNameOf(line))).catch(() => null);
@@ -585,10 +620,12 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
                 preserveTimestamps: true
             });
         }
-        // 源目录自身的权限位在拷完之后才补（先设成只读会让往 staging 里拷东西直接失败），
-        // 但必须保住属主写位：装出去的树一旦连写位都没有，下一次交换把它挪成 retired 之后
-        // rm -rf 会永久 EACCES（unlink 子项要父目录可写），整棵旧树连账本一起钉死，
-        // 每次启动多留一棵，连 npm run build 的递归删也挡不住。
+        // 源目录的权限位在拷完之后才补（先设成只读会让往 staging 里拷东西直接失败），
+        // 但每一层目录都要保住属主写位：cp 是按源的 mode 建子目录的，只读化的源（tar/rsync
+        // 还原、镜像里 chmod -R a-w 过的资产目录很常见）会让装出去的树在某些层不可 unlink，
+        // 下一次交换 rm(retired) 就永久 EACCES——整棵旧树连账本一起钉死，每次启动多留一棵，
+        // 连 npm run build 的递归删也挡不住。只补目录位，文件位照源。
+        await ensureWritableDirs(staging);
         const sourceInfo = await stat(source).catch(() => null);
         if (sourceInfo) await chmod(staging, (sourceInfo.mode & 0o777) | 0o700).catch(() => {});
     } catch (error) {
@@ -600,7 +637,15 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     // （下次启动扫掉），不会出现「目标整棵没了」那种要重跑一次才能恢复的窗口。
     // 这里只删自己 pid 形状的名字（staging / retired 都带 process.pid），不看年龄也不查账本：
     // 那两条是给「别人的残骸」定的规矩，本进程留下的东西自己清楚。
-    await rm(retired, { recursive: true, force: true });
+    try {
+        await rm(retired, { recursive: true, force: true });
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            throw new Error(
+                `清不掉本进程上一轮遗留的 ${path.basename(retired)}（${error?.code}），请手动删除或重跑 npm run build`
+            );
+        }
+    }
     let movedAside = false;
     try {
         await hooks?.beforeSwap?.();
@@ -624,16 +669,26 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
         // 除了 inode 还要比 ctime——内核会把刚释放的 inode 号立刻发给新目录，
         // 单看号会把别人的树认成自己的。
         if (!(await installedTreeIsOurs(destination, stagedInfo, probe))) {
-            // 目标已经是别人的完整镜像了：我们的树没处放，但挪开的那份旧树用不上也不能留
-            // （它带的是本进程 pid，活着的时候别的启动会刻意跳过它，能占着一整份运行时体积）。
-            await rm(retired, { recursive: true, force: true }).catch(() => {});
-            await unjournal(journalPath, path.dirname(destination), [path.basename(staging), path.basename(retired)]);
+            // 目标已经是别人的完整镜像了：我们的树没处放，挪开的那份旧树用不上也不能留。
+            // 但只有「目标确实又变成一棵完整树」才允许丢——目标在这中间被并发方整棵删掉时
+            // （prebuild 或人工清理），retired 是唯一完整的一份，丢了服务就没有静态资源。
+            if (await isRealDirectory(destination)) {
+                await rm(retired, { recursive: true, force: true }).catch(() => {});
+                await unjournal(journalPath, path.dirname(destination), [
+                    path.basename(staging),
+                    path.basename(retired)
+                ]);
+            } else {
+                console.warn(
+                    `[start-standalone] ${path.basename(destination)} 在交换之间被换走又消失，保留 ${path.basename(retired)} 交给下一次启动`
+                );
+            }
             return;
         }
         // 超大目录（指纹拿不到）不写哨兵：宁可每次重拷，也不留下「已经同步」的假凭证。
         if (fingerprint) {
             // 哨兵只是「下次可以不重拷」的凭证，写不进去不该让一次已经装好树的启动失败：
-            // 代价是下次多拷一遍，比服务起不来便宜得多。
+            // 代价是这一棵树之后每次启动都重拷一遍，比服务起不来便宜得多。
             const stamped = await writeFile(stamp, fingerprint).then(
                 () => true,
                 (error) => {
