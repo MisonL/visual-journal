@@ -1592,6 +1592,45 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('收尾时目标位只剩一个空目录，也要把哨兵弄失效', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-empty-dir-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            await copyIfPresent(source, destination);
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+            const retired = `${destination}.old-${process.pid}`;
+            const stamp = `${destination}${'.synced'}`;
+
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    // 并发方/prebuild 把内容清空却留着目录：目标位「在」，但里面什么都没有。
+                    afterStamp: async () => {
+                        for (const entry of await readdir(destination)) {
+                            await rm(path.join(destination, entry), { recursive: true, force: true });
+                        }
+                    }
+                }
+            });
+
+            assert.equal(
+                await readFile(stamp, 'utf8').catch(() => null),
+                null,
+                '空目录撑不起「已同步」：哨兵必须失效，否则每一次启动都跳过重拷，服务永久没有静态资源'
+            );
+            assert.equal(
+                await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
+                'v1',
+                '完整的那棵要留着，等下一次启动或清扫处理'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('哨兵写不进去时也不能留下旧树和没划掉的账', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-stamp-blocked-'));
         try {

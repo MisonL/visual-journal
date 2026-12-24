@@ -487,6 +487,8 @@ async function settleRetired({ destination, retired, staging, journalPath, stamp
     const names = [path.basename(staging), path.basename(retired)];
     // 「目标位有真目录」不等于「有得用」：并发方刚 rename 出一个空目录（或占位目录）时，
     // 把唯一完整的旧树删掉就等于让服务空转。所以要它非目录或者目录里有东西才算数。
+    // 注意「非空」只是最低门槛：剩一个垃圾文件也算过。更强的判据是 installedTreeIsOurs，
+    // 它需要本进程的 staging/probe 上下文，收尾这条路拿不到，宁可由下一次重拷兜底。
     if ((await isRealDirectory(destination)) && (await hasAnythingInside(destination))) {
         try {
             await rm(retired, { recursive: true, force: true });
@@ -498,9 +500,19 @@ async function settleRetired({ destination, retired, staging, journalPath, stamp
     }
     const occupied = await lstat(destination).catch(() => null);
     if (occupied) {
-        console.warn(
-            `[start-standalone] ${path.basename(destination)} 被非目录占住，保留 ${path.basename(retired)} 交给下一次启动`
-        );
+        // 能走到这里只有两种形状：目标位是个空目录（并发方刚挪出占位，或内容被清空），
+        // 或者压根不是目录（符号链接、文件）。两种都不盖、不挪——但一定要把哨兵弄失效：
+        // 「目标位存在 + 哨兵说它是新的」会让之后每一次启动都走快路径，服务永久没有静态资源。
+        const shape = occupied.isDirectory() ? '空目录' : '非目录';
+        if (!(await invalidateStamp(stamp))) {
+            console.warn(
+                `[start-standalone] ${path.basename(destination)} 被${shape}占住，又撤不掉 ${path.basename(stamp)}：下一次可能仍会跳过重拷，请人工处理`
+            );
+        } else {
+            console.warn(
+                `[start-standalone] ${path.basename(destination)} 被${shape}占住，保留 ${path.basename(retired)} 并撤销哨兵，下一次启动会重拷`
+            );
+        }
         return;
     }
     // 先把旧凭证弄失效，再谈挪回：目标位摆着一棵旧树而哨兵说它是新的，会让之后每一次启动
@@ -645,10 +657,13 @@ async function unjournal(journalPath, dir, names) {
 async function copyMirror(source, destination, stamp, fingerprint, probe, hooks = null) {
     // 先撤销「已同步」凭证再动手：拷贝失败或被信号打断时，下一次必须重拷，
     // 不能靠上一轮留下的哨兵走快路径，把那半份结果一直供下去。
-    await rm(stamp, { force: true }).catch((error) => {
-        // 撤不掉旧凭证不该拦住启动：这一轮结束时它会按新树重写。
-        console.warn(`[start-standalone] 撤销 ${path.basename(stamp)} 失败（${error?.code}），继续同步`);
-    });
+    // 撤不掉旧凭证不该拦住启动：正常情况下这一轮结束会按新树重写。但「结束时会重写」不能
+    // 全信——抢锁失败、挪不回这些出口都不写哨兵，所以这里也走带兜底的撤销，而不是裸 rm。
+    if (!(await invalidateStamp(stamp))) {
+        console.warn(
+            `[start-standalone] 撤销 ${path.basename(stamp)} 失败，继续同步（结束时若没写上新哨兵，需要人工删这个文件）`
+        );
+    }
     // 每个进程一份临时目录：并发启动（e2e 用 freePort 起第二个实例、或两个终端同时
     // npm run start）共用同一路径时，一方会删掉另一方正在写的半成品，甚至把对方已经
     // 装好的目标树整棵 rm 掉，服务起来的 server.js 从此没有 public 与 static。
@@ -773,7 +788,11 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             // 撤销它（下一次一定重拷）比留着安全。哨兵写失败只是少一份凭证，
             // 不能跳过下面的收尾，否则一次成功的启动会留下整棵 retired 和没划掉的账。
             if (stamped && !(await installedTreeIsOurs(destination, stagedInfo, probe))) {
-                await rm(stamp, { force: true }).catch(() => {});
+                // 这里的撤销是「凭证可能是给别人的树背了书」，必须真把哨兵弄失效：
+                // 裸 rm 被 sticky/属主/符号链接挡住时，旧指纹会一直让快路径放行。
+                if (!(await invalidateStamp(stamp))) {
+                    console.warn(`[start-standalone] 撤不掉 ${path.basename(stamp)}，下一次启动可能仍按旧指纹跳过重拷`);
+                }
             }
             await hooks?.afterStamp?.();
         }
@@ -786,15 +805,10 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             for (let attempt = 0; attempt < 20 && !(await isRealDirectory(destination)); attempt += 1) {
                 await delay(100);
             }
-            // 顺序要紧：先确认目标位上又是一棵真目录了，才允许丢掉自己手里那份旧树。
-            if (await isRealDirectory(destination)) {
-                await rm(retired, { recursive: true, force: true }).catch(() => {});
-                await unjournal(journalPath, path.dirname(destination), [
-                    path.basename(staging),
-                    path.basename(retired)
-                ]);
-                return;
-            }
+            // 落地之后一律交给同一条收尾：它比这里多两条判断——目录还得非空才允许丢旧树，
+            // 丢不掉/挪不回时会把哨兵弄失效，而不是留着一个「有目录就等于有内容」的假凭证。
+            await settleRetired({ destination, retired, staging, journalPath, stamp });
+            return;
         }
         if (movedAside) {
             // 任何失败都不能把唯一完整的那份丢掉：走跟正常收尾同一条路——目标位有真目录就丢
