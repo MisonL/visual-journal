@@ -36,6 +36,16 @@ export function assertContainerBindPolicy(env = process.env) {
     const bind = env.HOSTNAME?.trim();
     if (!bind || isLoopbackBindHost(bind)) return;
     if (env.APP_PASSWORD?.trim()) return;
+    // 容器内进程看到自己绑 0.0.0.0，是分辨不出宿主机把它发布到哪个地址的——`docker-compose.yml`
+    // 的 `127.0.0.1:4783:4783` 与 `--network host` 在里面长得一模一样。唯一能表明的只有部署方
+    // 自己的声明：compose 部署已经断言过宿主机发布地址是回环（下面那条检查），这里就放行；
+    // 什么开关都没有的 `docker run` / k8s 拿不到这个信任，必须给访问码。
+    if (
+        readDeploymentEnv(env, 'VJ_COMPOSE_DEPLOYMENT')?.trim().toLowerCase() === 'true' &&
+        isLoopbackBindHost(readDeploymentEnv(env, 'VJ_BIND_HOST'))
+    ) {
+        return;
+    }
 
     throw new Error(
         `拒绝在无访问码的情况下让服务监听 ${bind}：请设置 APP_PASSWORD，或将 HOSTNAME 设为 127.0.0.1 只监听本机。`

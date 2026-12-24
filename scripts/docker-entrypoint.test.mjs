@@ -81,6 +81,27 @@ describe('容器内监听地址的口令闸', () => {
         assert.doesNotThrow(() => assertContainerBindPolicy({ HOSTNAME: '0.0.0.0', APP_PASSWORD: 'x' }));
     });
 
+    it('compose 已声明只发布回环时放行容器内的 0.0.0.0', () => {
+        // docker-compose.yml 发布的是 127.0.0.1:4783，容器内进程仍必须绑 0.0.0.0 才收得到。
+        assert.doesNotThrow(() =>
+            assertContainerBindPolicy({
+                HOSTNAME: '0.0.0.0',
+                VJ_COMPOSE_DEPLOYMENT: 'true',
+                VJ_BIND_HOST: '127.0.0.1'
+            })
+        );
+        // 声明的是公网发布，那就还是得有口令。
+        assert.throws(
+            () =>
+                assertContainerBindPolicy({
+                    HOSTNAME: '0.0.0.0',
+                    VJ_COMPOSE_DEPLOYMENT: 'true',
+                    VJ_BIND_HOST: '0.0.0.0'
+                }),
+            /APP_PASSWORD/
+        );
+    });
+
     it('口令是空串不算已设', () => {
         assert.throws(
             () => assertContainerBindPolicy({ HOSTNAME: '0.0.0.0', APP_PASSWORD: '   ' }),
