@@ -485,15 +485,24 @@ async function ensureWritableDirs(dir) {
         let items;
         try {
             items = await readdir(current, { withFileTypes: true });
-        } catch {
+        } catch (error) {
+            // 补不上位就等于装了一棵以后删不动的树，必须留下话，不能静默跳过。
+            console.warn(
+                `[start-standalone] 读不动 ${path.relative(dir, current) || path.basename(current)} 的子项（${error?.code}），这一层的写位没补上`
+            );
             continue;
         }
         for (const item of items) {
-            if (item.isDirectory()) {
-                const child = path.join(current, item.name);
-                await chmod(child, ((await lstat(child).catch(() => null))?.mode ?? 0o755) | 0o700).catch(() => {});
-                queue.push(child);
+            if (!item.isDirectory()) continue;
+            const child = path.join(current, item.name);
+            const info = await lstat(child).catch(() => null);
+            const wanted = ((info?.mode ?? 0o755) & 0o777) | 0o700;
+            try {
+                await chmod(child, wanted);
+            } catch (error) {
+                console.warn(`[start-standalone] 补 ${path.basename(child)} 的属主写位失败（${error?.code}）`);
             }
+            queue.push(child);
         }
     }
 }
@@ -525,7 +534,7 @@ function journalHasIno(line) {
     return Number.isInteger(ino) && ino > 0;
 }
 
-/** 账本里的名字是否还在。没有 inode 凭据的旧格式行不算数（它不再授权任何删除）。 */
+/** 任意一行账还钉着盘上的对象。 */
 async function anyLedgerNameStillThere(parent, lines) {
     for (const line of lines) {
         if (await ledgerNameStillThere(parent, line)) return true;
@@ -533,6 +542,7 @@ async function anyLedgerNameStillThere(parent, lines) {
     return false;
 }
 
+/** 账本里的名字是否还在。没有 inode 凭据的旧格式行不算数（它不再授权任何删除）。 */
 async function ledgerNameStillThere(parent, line) {
     if (!journalHasIno(line)) return false;
     const info = await lstat(path.join(parent, journalNameOf(line))).catch(() => null);
@@ -581,7 +591,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     } catch (error) {
         if (error?.code !== 'ENOENT') {
             // sweep 那一边删不动是「保守跳过」，这一边删不动没法继续：点名是哪一份遗留，
-            // 别让人对着一个裸 EACCES 猜来路。
+            // 别让人对着一个裸错误码猜来路。
             throw new Error(
                 `清不掉上一轮遗留的 ${path.basename(staging)}（${error?.code}），请手动删除或重跑 npm run build`
             );
@@ -623,7 +633,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
         // 源目录的权限位在拷完之后才补（先设成只读会让往 staging 里拷东西直接失败），
         // 但每一层目录都要保住属主写位：cp 是按源的 mode 建子目录的，只读化的源（tar/rsync
         // 还原、镜像里 chmod -R a-w 过的资产目录很常见）会让装出去的树在某些层不可 unlink，
-        // 下一次交换 rm(retired) 就永久 EACCES——整棵旧树连账本一起钉死，每次启动多留一棵，
+        // 下一次交换 rm(retired) 就永久失败（rm 报的是 ENOTEMPTY 一类，不是 EACCES）——整棵旧树连账本一起钉死，每次启动多留一棵，
         // 连 npm run build 的递归删也挡不住。只补目录位，文件位照源。
         await ensureWritableDirs(staging);
         const sourceInfo = await stat(source).catch(() => null);
@@ -641,6 +651,8 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
         await rm(retired, { recursive: true, force: true });
     } catch (error) {
         if (error?.code !== 'ENOENT') {
+            // 抛错前把自己刚摊开的 staging 收掉，别在报错之后再留一整棵半成品。
+            await rm(staging, { recursive: true, force: true }).catch(() => {});
             throw new Error(
                 `清不掉本进程上一轮遗留的 ${path.basename(retired)}（${error?.code}），请手动删除或重跑 npm run build`
             );
@@ -670,7 +682,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
         // 单看号会把别人的树认成自己的。
         if (!(await installedTreeIsOurs(destination, stagedInfo, probe))) {
             // 目标已经是别人的完整镜像了：我们的树没处放，挪开的那份旧树用不上也不能留。
-            // 但只有「目标确实又变成一棵完整树」才允许丢——目标在这中间被并发方整棵删掉时
+            // 但只有「目标位上确实还有一棵真目录」才允许丢——目标在这中间被并发方整棵删掉时
             // （prebuild 或人工清理），retired 是唯一完整的一份，丢了服务就没有静态资源。
             if (await isRealDirectory(destination)) {
                 await rm(retired, { recursive: true, force: true }).catch(() => {});
@@ -704,6 +716,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             if (stamped && !(await installedTreeIsOurs(destination, stagedInfo, probe))) {
                 await rm(stamp, { force: true }).catch(() => {});
             }
+            await hooks?.afterStamp?.();
         }
     } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -714,7 +727,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             for (let attempt = 0; attempt < 20 && !(await isRealDirectory(destination)); attempt += 1) {
                 await delay(100);
             }
-            // 顺序要紧：先确认目标又是一棵完整树了，才允许丢掉自己手里那份旧树。
+            // 顺序要紧：先确认目标位上又是一棵真目录了，才允许丢掉自己手里那份旧树。
             if (await isRealDirectory(destination)) {
                 await rm(retired, { recursive: true, force: true }).catch(() => {});
                 await unjournal(journalPath, path.dirname(destination), [
@@ -734,8 +747,16 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
         throw error;
     }
     // 旧树留到最后清：它只是占地方，不该插在「装好新树」和「记下指纹」中间。
-    await rm(retired, { recursive: true, force: true }).catch(() => {});
-    await unjournal(journalPath, path.dirname(destination), [path.basename(staging), path.basename(retired)]);
+    // 但和上面的出口一样：只有目标位上确实还有一棵真目录才允许丢——写哨兵到收尾之间目标
+    // 也可能被并发方整棵删掉（prebuild、人工清理），那时 retired 是唯一完整的一份。
+    if (await isRealDirectory(destination)) {
+        await rm(retired, { recursive: true, force: true }).catch(() => {});
+        await unjournal(journalPath, path.dirname(destination), [path.basename(staging), path.basename(retired)]);
+    } else {
+        console.warn(
+            `[start-standalone] ${path.basename(destination)} 在收尾前又没了，保留 ${path.basename(retired)} 交给下一次启动`
+        );
+    }
 }
 
 /** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */

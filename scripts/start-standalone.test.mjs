@@ -1498,6 +1498,14 @@ describe('standalone 资源同步', () => {
             assert.deepEqual(leftovers, [], `换第二版之后不该留下删不掉的旧树，实际剩：${leftovers.join(',')}`);
             assert.equal(await readFile(path.join(destination, 'sub', 'b.txt'), 'utf8'), 'b2');
         } finally {
+            // 红了的话盘上可能还留着只读的 staging / retired，先把它们的目录位解开，
+            // 否则 rm 自己抛错会把真正的断言信息顶掉。
+            const parent = path.join(root, 'standalone');
+            for (const name of await readdir(parent).catch(() => [])) {
+                if (!/^public\.(copying|old)-\d+$/.test(name)) continue;
+                await chmod(path.join(parent, name), 0o700).catch(() => {});
+                await chmod(path.join(parent, name, 'sub'), 0o700).catch(() => {});
+            }
             await chmod(path.join(source, 'sub'), 0o700).catch(() => {});
             await chmod(source, 0o700).catch(() => {});
             await chmod(destination, 0o700).catch(() => {});
@@ -1531,6 +1539,37 @@ describe('standalone 资源同步', () => {
                 await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
                 'v1',
                 '目标位上已经什么都没有时，retired 是唯一完整的一份，丢了服务就没有静态资源'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('写完哨兵到收尾之间目标也没了时同样不许丢旧树', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-late-vanish-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            await copyIfPresent(source, destination);
+            await writeFile(path.join(source, 'a.txt'), 'v2');
+            const retired = `${destination}.old-${process.pid}`;
+
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    // 打在「装好 + 写完哨兵」之后、「丢旧树」之前：这一段没有任何校验。
+                    afterStamp: async () => {
+                        await rm(destination, { recursive: true, force: true });
+                    }
+                }
+            });
+
+            assert.equal(
+                await readFile(path.join(retired, 'a.txt'), 'utf8').catch(() => null),
+                'v1',
+                '目标位空了的时候 retired 是唯一完整的一份，收尾也必须留住它'
             );
         } finally {
             await rm(root, { recursive: true, force: true });
