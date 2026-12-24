@@ -1317,6 +1317,125 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('号对不上时退回年龄闸，别把新重建的同一份永久钉住', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-reuse-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const residue = `${destination}.old-${deadPid}`;
+            await mkdir(residue);
+            await writeFile(path.join(residue, 'junk.txt'), 'partial');
+            // 账上记的是一个已经被回收的号（进程崩过一次、号被复用给别的目录）。
+            const journal = `${destination}.swap-journal-${deadPid}`;
+            await writeFile(journal, `${path.basename(residue)}|${(await lstat(residue)).ino + 999999}\n`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(residue).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '号对不上就按没记账处理：刚留下的半成品该被年龄闸收掉，而不是永久跳过'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('只有名字的旧格式账本不该把账本永久钉在盘上', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-legacy-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const residue = `${destination}.old-${deadPid}`;
+            await mkdir(residue);
+            await writeFile(path.join(residue, 'mine.txt'), 'keep me');
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            await utimes(residue, weeksAgo, weeksAgo);
+            const journal = `${destination}.swap-journal-${deadPid}`;
+            await writeFile(journal, `${path.basename(residue)}\n`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await readFile(path.join(residue, 'mine.txt'), 'utf8').catch(() => null),
+                'keep me',
+                '旧格式记名不再授权无视年龄删除'
+            );
+            assert.equal(
+                await stat(journal).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '但它也不该永远占着账本：没有凭据的行要放行，账本跟着收掉'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('源目录是只读的也要拷得动', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('靠 POSIX 权限位设只读目录');
+            return;
+        }
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-readonly-source-'));
+        const source = path.join(root, 'public');
+        const destination = path.join(root, 'standalone', 'public');
+        try {
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await chmod(source, 0o500);
+            await mkdir(path.dirname(destination), { recursive: true });
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
+            const installed = await lstat(destination);
+            assert.equal(installed.mode & 0o777, 0o500, '目标树要保住源目录自身的权限位');
+        } finally {
+            // 目标树忠实保留了源的只读位（这正是这条用例要验的），清理前得先解开，
+            // 否则 rm 会在自己的临时目录里 EACCES。
+            await chmod(source, 0o700).catch(() => {});
+            await chmod(destination, 0o700).catch(() => {});
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('哨兵写不进去时不能把已经装好的启动判成失败', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-stamp-blocked-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            // 哨兵路径上是个目录（rsync/tar 还原产物常见的形状）：写不进去。
+            await mkdir(`${destination}.synced`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await readFile(path.join(destination, 'a.txt'), 'utf8'),
+                'v1',
+                '树已装好，不该因为凭证没落下而失败'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('账本上的名字要配上对得上的 inode 才算数', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-forged-'));
         try {
@@ -1333,15 +1452,13 @@ describe('standalone 资源同步', () => {
             await writeFile(path.join(unbound, 'mine.txt'), 'user data');
             await utimes(unbound, weeksAgo, weeksAgo);
             // 2) 记了 inode 但不是这一份的：同样不算。
-            const wrong = `${destination}.old-${deadPid + 1}`;
+            const otherDeadPid = await deadProcessPid();
+            const wrong = `${destination}.old-${otherDeadPid}`;
             await mkdir(wrong);
             await writeFile(path.join(wrong, 'mine.txt'), 'user data');
             await utimes(wrong, weeksAgo, weeksAgo);
             const journal = `${destination}.swap-journal-${deadPid}`;
-            await writeFile(
-                journal,
-                `${path.basename(unbound)}\n${path.basename(wrong)}|${(await lstat(unbound)).ino + 12345}\n`
-            );
+            await writeFile(journal, `${path.basename(unbound)}\n${path.basename(wrong)}|1\n`);
 
             await copyIfPresent(source, destination);
 
@@ -1357,7 +1474,7 @@ describe('standalone 资源同步', () => {
         }
     });
 
-    it('记过账的残骸被换成文件也要收', async () => {
+    it('记过账的残骸被换成文件时不删，但要把那行账划掉', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-file-'));
         try {
             const source = path.join(root, 'public');
@@ -1376,12 +1493,14 @@ describe('standalone 资源同步', () => {
             await copyIfPresent(source, destination);
 
             assert.equal(
-                await stat(residue).then(
-                    () => true,
-                    () => false
-                ),
+                await readFile(residue, 'utf8').catch(() => null),
+                'was a tree, now a file',
+                '账本记的是目录，盘上是个文件：不能只凭号对上就 rm 掉别人的文件'
+            );
+            assert.equal(
+                (await readFile(journal, 'utf8').catch(() => '')).includes(path.basename(residue)),
                 false,
-                '形状变了不代表不是我们留下的，inode 对得上就该收干净'
+                '收不掉的形状要划账，不然这份残骸和整本账永久互相钉住'
             );
         } finally {
             await rm(root, { recursive: true, force: true });
