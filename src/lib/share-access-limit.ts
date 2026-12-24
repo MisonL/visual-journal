@@ -51,6 +51,10 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
     // 一次遍历分类：过期桶不进名单直接丢弃；活跃封禁最多占一半名额，窗口内未封禁的
     // 新来源至少占一半名额，两类都按 Map 迭代序丢最久未记账的条目，刚记下失败的
     // keepKey 永远保留。
+    // 固有取舍（记录，不修）：表有界，所以封禁可被「再造满一半名额的新封禁」挤掉。
+    // 造一个新封禁要同一 token|来源 攒满 10 次失败，而 token 全局桶在 100 次就锁死该
+    // token，所以挤掉一个既有封禁至少要 50 个不同 token 各自打满 10 次，且反代部署下
+    // 还要 50 个不同来源地址；这比「洪水即可解锁」高一个量级，属于可接受的残留。
     if (bucket.size <= limit * 2) return;
     const inWindow: string[] = [];
     const activeBlocks: string[] = [];
