@@ -2,6 +2,7 @@
 import { commandFailureMessage, parseJsonPayload, printJson } from './command-center-utils.mjs';
 import { createFixtureServer } from './local-image-upstream-fixture.mjs';
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -98,7 +99,7 @@ function readLocalFinalGateParentTimeoutMs(timeoutMs) {
     return timeoutMs * LOCAL_FINAL_GATE_CASE_COUNT + LOCAL_FINAL_GATE_PARENT_TIMEOUT_BUFFER_MS;
 }
 
-function runCommandAsync(command, args, options = {}) {
+export function runCommandAsync(command, args, options = {}) {
     const startedAt = Date.now();
     return new Promise((resolve) => {
         const child = spawn(command, args, {
@@ -109,9 +110,17 @@ function runCommandAsync(command, args, options = {}) {
         let stdout = '';
         let stderr = '';
         let timedOut = false;
+        // 超时先好声好气；子进程（真浏览器 / 真上游连接）吞掉 SIGTERM 时升级强杀，
+        // 否则这条 gate 自己会一直挂着不退出。
+        const killGraceMs = options.killGraceMs ?? 5_000;
+        let escalation = null;
         const timeout = setTimeout(() => {
             timedOut = true;
             child.kill('SIGTERM');
+            escalation = setTimeout(() => {
+                if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            }, killGraceMs);
+            escalation.unref?.();
         }, options.timeoutMs);
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
@@ -123,6 +132,7 @@ function runCommandAsync(command, args, options = {}) {
         });
         child.on('error', (error) => {
             clearTimeout(timeout);
+            if (escalation) clearTimeout(escalation);
             resolve({
                 ok: false,
                 command,
@@ -135,6 +145,7 @@ function runCommandAsync(command, args, options = {}) {
         });
         child.on('close', (status, signal) => {
             clearTimeout(timeout);
+            if (escalation) clearTimeout(escalation);
             resolve({
                 ok: status === 0,
                 command,
@@ -269,7 +280,11 @@ function readHost(value) {
     }
 }
 
-main().catch((error) => {
-    printJson({ ok: false, error: error instanceof Error ? error.message : String(error) });
-    process.exit(1);
-});
+// 只有被当成脚本跑时才启动整条 gate：模块一被 import 就打出几十秒的真实流程，
+// 会让任何想复用它的调用（包括测试）都变成一次隐式冒烟。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    main().catch((error) => {
+        printJson({ ok: false, error: error instanceof Error ? error.message : String(error) });
+        process.exit(1);
+    });
+}

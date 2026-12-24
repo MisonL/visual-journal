@@ -1,3 +1,4 @@
+import { runCommandAsync } from './smoke-image-upstream-local-final-gate.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
@@ -10,6 +11,24 @@ const DEFAULT_LOCAL_GATE_CASE_TIMEOUT_MS = '120000';
 const LOCAL_GATE_CASE_TIMEOUT_MS =
     process.env.LOCAL_IMAGE_UPSTREAM_GATE_TIMEOUT_MS || DEFAULT_LOCAL_GATE_CASE_TIMEOUT_MS;
 const RUN_LOCAL_FINAL_GATE = process.env.GPT_IMAGE_RUN_LOCAL_FINAL_GATE === '1';
+
+describe('local gate command runner shutdown', () => {
+    it('子进程吞掉 SIGTERM 时超时收尾升级强杀', async () => {
+        // 3 秒后自己退出：拿不到 SIGKILL 时这条用例最多等 3 秒就会红，不会拖满测试超时。
+        const result = await runCommandAsync(
+            process.execPath,
+            ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 3000)"],
+            // 超时给到 1.5 秒：并发跑测试时子进程启动可能就要几百毫秒，
+            // 太紧会在「还没装好 SIGTERM 处理器」之前就把信号发出去，测不到升级路径。
+            { timeoutMs: 1500, killGraceMs: 500 }
+        );
+
+        assert.equal(result.ok, false);
+        assert.equal(result.signal, 'SIGKILL', '只发 SIGTERM 的话这条 gate 会一直挂着');
+        assert.ok(result.elapsed_ms < 10_000, `超时收尾没有封顶，实际耗时 ${result.elapsed_ms}ms`);
+        assert.ok(result.elapsed_ms >= 1500, `没等满超时就被提前结束：${result.elapsed_ms}ms`);
+    });
+});
 
 describe('local image upstream final gate smoke launcher', () => {
     it(
