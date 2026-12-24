@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { CHANNEL_REQUEST_MODES } from '../src/lib/channel-request-mode-values.mjs';
+import { isMainModule } from './command-center-utils.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
@@ -139,90 +140,92 @@ let options;
 let exitCode = 0;
 let forceExitAfterReport = false;
 let routeHandlersLoaded = false;
-try {
-    if (!isHelpRequested(argv)) loadDotEnvFiles(argv);
-    options = parseArgs(argv);
-    if (options.help) {
-        printUsage();
-    } else {
-        configureRouteEnv();
-        const availableCases = options.includeServerChannel ? [...CASES, ...SERVER_CHANNEL_CASES] : CASES;
-        const selectedCases = availableCases.filter((testCase) => matchesCaseSelection(testCase, options.caseId));
-        if (selectedCases.length === 0) throw new Error(`未知真实 smoke 场景：${options.caseId}`);
-        const billablePreflight = buildBillablePreflight(selectedCases);
-        const results = [];
-        const routeHandlersByEndpoint = {};
-        for (const testCase of selectedCases) {
-            const loadHandlers = async (caseConfig) => {
-                const endpoint = readRouteHandlerEndpoint(caseConfig);
-                routeHandlersByEndpoint[endpoint] ||= await loadRouteHandlers(endpoint);
-                routeHandlersLoaded = true;
-                return routeHandlersByEndpoint[endpoint];
+if (isMainModule(import.meta.url, process.argv[1])) {
+    try {
+        if (!isHelpRequested(argv)) loadDotEnvFiles(argv);
+        options = parseArgs(argv);
+        if (options.help) {
+            printUsage();
+        } else {
+            configureRouteEnv();
+            const availableCases = options.includeServerChannel ? [...CASES, ...SERVER_CHANNEL_CASES] : CASES;
+            const selectedCases = availableCases.filter((testCase) => matchesCaseSelection(testCase, options.caseId));
+            if (selectedCases.length === 0) throw new Error(`未知真实 smoke 场景：${options.caseId}`);
+            const billablePreflight = buildBillablePreflight(selectedCases);
+            const results = [];
+            const routeHandlersByEndpoint = {};
+            for (const testCase of selectedCases) {
+                const loadHandlers = async (caseConfig) => {
+                    const endpoint = readRouteHandlerEndpoint(caseConfig);
+                    routeHandlersByEndpoint[endpoint] ||= await loadRouteHandlers(endpoint);
+                    routeHandlersLoaded = true;
+                    return routeHandlersByEndpoint[endpoint];
+                };
+                const result = await runCase(loadHandlers, testCase, billablePreflight);
+                results.push(result);
+                if (result.timed_out) break;
+            }
+            const independentTargetSummary = buildIndependentTargetSummary(results, options.requireIndependentTargets);
+            const unselectedRequiredCases = options.requireIndependentTargets
+                ? independentTargetSummary?.unselected_required_cases || []
+                : [];
+            const invalidRequiredCases = options.requireIndependentTargets
+                ? independentTargetSummary?.invalid_cases || []
+                : [];
+            const blockedCases = results.filter((item) => item.blocked).map((item) => item.id);
+            const blockedRequiredCases = options.requireIndependentTargets
+                ? blockedCases.filter((id) => CASES.some((testCase) => testCase.id === id))
+                : [];
+            const skippedRequiredCases = options.requireIndependentTargets
+                ? results.filter((item) => item.skipped && !item.blocked && !item.server_channel).map((item) => item.id)
+                : [];
+            const missingRequiredCaseSet = new Set([...unselectedRequiredCases, ...skippedRequiredCases]);
+            const missingRequiredCases = CASES.map((testCase) => testCase.id).filter((id) =>
+                missingRequiredCaseSet.has(id)
+            );
+            const finalGateSatisfied = isFinalGateSatisfied(results, missingRequiredCases);
+            const requestModeSummary = buildRequestModeSummary(results);
+            const report = {
+                ok:
+                    results.every((item) => item.ok || item.skipped) &&
+                    missingRequiredCases.length === 0 &&
+                    invalidRequiredCases.length === 0,
+                billable: options.allowBillable,
+                final_gate_satisfied: finalGateSatisfied,
+                request_modes: requestModeSummary,
+                ...(independentTargetSummary ? { independent_targets: independentTargetSummary } : {}),
+                suggested_channel_config: requestModeSummary.suggested_channel_config,
+                ...(unselectedRequiredCases.length > 0 ? { unselected_required_cases: unselectedRequiredCases } : {}),
+                ...(invalidRequiredCases.length > 0 ? { invalid_required_count: invalidRequiredCases.length } : {}),
+                ...(invalidRequiredCases.length > 0 ? { invalid_required_cases: invalidRequiredCases } : {}),
+                ...(blockedCases.length > 0 ? { blocked_count: blockedCases.length } : {}),
+                ...(blockedCases.length > 0 ? { blocked_cases: blockedCases } : {}),
+                ...(blockedRequiredCases.length > 0 ? { blocked_required_count: blockedRequiredCases.length } : {}),
+                ...(blockedRequiredCases.length > 0 ? { blocked_required_cases: blockedRequiredCases } : {}),
+                ...(skippedRequiredCases.length > 0 ? { skipped_required_cases: skippedRequiredCases } : {}),
+                ...(missingRequiredCases.length > 0 ? { missing_required_count: missingRequiredCases.length } : {}),
+                ...(missingRequiredCases.length > 0 ? { missing_required_cases: missingRequiredCases } : {}),
+                results
             };
-            const result = await runCase(loadHandlers, testCase, billablePreflight);
-            results.push(result);
-            if (result.timed_out) break;
+            forceExitAfterReport = results.some((item) => item.timed_out);
+            await writeStdout(`${JSON.stringify(report, null, 2)}\n`);
+            exitCode = report.ok ? 0 : 1;
         }
-        const independentTargetSummary = buildIndependentTargetSummary(results, options.requireIndependentTargets);
-        const unselectedRequiredCases = options.requireIndependentTargets
-            ? independentTargetSummary?.unselected_required_cases || []
-            : [];
-        const invalidRequiredCases = options.requireIndependentTargets
-            ? independentTargetSummary?.invalid_cases || []
-            : [];
-        const blockedCases = results.filter((item) => item.blocked).map((item) => item.id);
-        const blockedRequiredCases = options.requireIndependentTargets
-            ? blockedCases.filter((id) => CASES.some((testCase) => testCase.id === id))
-            : [];
-        const skippedRequiredCases = options.requireIndependentTargets
-            ? results.filter((item) => item.skipped && !item.blocked && !item.server_channel).map((item) => item.id)
-            : [];
-        const missingRequiredCaseSet = new Set([...unselectedRequiredCases, ...skippedRequiredCases]);
-        const missingRequiredCases = CASES.map((testCase) => testCase.id).filter((id) =>
-            missingRequiredCaseSet.has(id)
-        );
-        const finalGateSatisfied = isFinalGateSatisfied(results, missingRequiredCases);
-        const requestModeSummary = buildRequestModeSummary(results);
-        const report = {
-            ok:
-                results.every((item) => item.ok || item.skipped) &&
-                missingRequiredCases.length === 0 &&
-                invalidRequiredCases.length === 0,
-            billable: options.allowBillable,
-            final_gate_satisfied: finalGateSatisfied,
-            request_modes: requestModeSummary,
-            ...(independentTargetSummary ? { independent_targets: independentTargetSummary } : {}),
-            suggested_channel_config: requestModeSummary.suggested_channel_config,
-            ...(unselectedRequiredCases.length > 0 ? { unselected_required_cases: unselectedRequiredCases } : {}),
-            ...(invalidRequiredCases.length > 0 ? { invalid_required_count: invalidRequiredCases.length } : {}),
-            ...(invalidRequiredCases.length > 0 ? { invalid_required_cases: invalidRequiredCases } : {}),
-            ...(blockedCases.length > 0 ? { blocked_count: blockedCases.length } : {}),
-            ...(blockedCases.length > 0 ? { blocked_cases: blockedCases } : {}),
-            ...(blockedRequiredCases.length > 0 ? { blocked_required_count: blockedRequiredCases.length } : {}),
-            ...(blockedRequiredCases.length > 0 ? { blocked_required_cases: blockedRequiredCases } : {}),
-            ...(skippedRequiredCases.length > 0 ? { skipped_required_cases: skippedRequiredCases } : {}),
-            ...(missingRequiredCases.length > 0 ? { missing_required_count: missingRequiredCases.length } : {}),
-            ...(missingRequiredCases.length > 0 ? { missing_required_cases: missingRequiredCases } : {}),
-            results
-        };
-        forceExitAfterReport = results.some((item) => item.timed_out);
-        await writeStdout(`${JSON.stringify(report, null, 2)}\n`);
-        exitCode = report.ok ? 0 : 1;
+    } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        exitCode = 1;
+    } finally {
+        restoreProcessEnv();
+        if (routeHandlersLoaded) {
+            const { closeOpenAIImageTransportResources } = await import('../src/lib/openai-image-transport.ts');
+            await closeOpenAIImageTransportResources();
+        }
     }
-} catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    exitCode = 1;
-} finally {
-    restoreProcessEnv();
-    if (routeHandlersLoaded) {
-        const { closeOpenAIImageTransportResources } = await import('../src/lib/openai-image-transport.ts');
-        await closeOpenAIImageTransportResources();
+    if (forceExitAfterReport) {
+        process.exit(exitCode);
     }
+    process.exitCode = exitCode;
 }
-if (forceExitAfterReport) {
-    process.exit(exitCode);
-}
-process.exitCode = exitCode;
 
 function writeStdout(text) {
     return new Promise((resolve, reject) => {
@@ -584,9 +587,7 @@ function readTarget(testCase) {
             baseUrl: serverBaseUrl?.value,
             baseUrlKey: serverBaseUrl?.key,
             serviceBaseUrl:
-                env(`${basePrefix}_SERVICE_BASE_URL`) ||
-                env('GPT_IMAGE_PLAYGROUND_URL') ||
-                'http://127.0.0.1:4783',
+                env(`${basePrefix}_SERVICE_BASE_URL`) || env('GPT_IMAGE_PLAYGROUND_URL') || 'http://127.0.0.1:4783',
             hasServerCredential: Boolean(env('OPENAI_API_KEY') || readFirstConfiguredServerApiKeys()),
             model: env(`${basePrefix}_MODEL`) || 'gpt-image-2',
             responsesModel: env(`${basePrefix}_RESPONSES_MODEL`) || env('OPENAI_RESPONSES_API_MODEL'),
@@ -943,10 +944,10 @@ async function deleteHttpAgentArtifacts(target, artifactIds) {
     if (!target.serverChannel || !Array.isArray(artifactIds) || artifactIds.length === 0) return;
     const headers = readAgentAuthHeaders();
     for (const artifactId of artifactIds) {
-        const response = await fetch(
-            `${target.serviceBaseUrl}/api/agent/artifacts/${encodeURIComponent(artifactId)}`,
-            { method: 'DELETE', headers }
-        );
+        const response = await fetch(`${target.serviceBaseUrl}/api/agent/artifacts/${encodeURIComponent(artifactId)}`, {
+            method: 'DELETE',
+            headers
+        });
         if (!response.ok && response.status !== 404) {
             throw new Error(`清理 Docker smoke 产物失败：HTTP ${response.status}。`);
         }

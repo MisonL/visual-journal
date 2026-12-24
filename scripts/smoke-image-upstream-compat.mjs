@@ -1,8 +1,9 @@
 #!/usr/bin/env node
+import { isMainModule } from './command-center-utils.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-const PNG_BASE64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
+
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC';
 const originalEnv = { ...process.env };
 function restoreProcessEnv() {
     for (const key of Object.keys(process.env)) {
@@ -140,7 +141,10 @@ function completedImageEvent(type, data) {
 function responsesOutputItemDone(result) {
     return {
         event: 'response.output_item.done',
-        data: { type: 'response.output_item.done', item: { type: 'image_generation_call', status: 'completed', result } }
+        data: {
+            type: 'response.output_item.done',
+            item: { type: 'image_generation_call', status: 'completed', result }
+        }
     };
 }
 const cases = [
@@ -180,7 +184,11 @@ const cases = [
     },
     {
         name: 'gaoren new-api Images SSE keepalive',
-        form: { stream: true, imageStreamingStrategy: 'newapi-keepalive-sse', clientRequestId: 'smoke-gaoren-keepalive' },
+        form: {
+            stream: true,
+            imageStreamingStrategy: 'newapi-keepalive-sse',
+            clientRequestId: 'smoke-gaoren-keepalive'
+        },
         handle: ({ body, request, response }) => {
             assertPath(request, '/v1/images/generations');
             const requestJson = JSON.parse(body);
@@ -202,10 +210,16 @@ const cases = [
     },
     {
         name: 'gaoren new-api JSON-as-SSE completed event',
-        form: { stream: true, imageStreamingStrategy: 'newapi-keepalive-sse', clientRequestId: 'smoke-gaoren-json-as-sse' },
+        form: {
+            stream: true,
+            imageStreamingStrategy: 'newapi-keepalive-sse',
+            clientRequestId: 'smoke-gaoren-json-as-sse'
+        },
         handle: ({ request, response }) => {
             assertPath(request, '/v1/images/generations');
-            sendSse(response, [completedImageEvent('image_generation.completed', { data: [{ b64_json: PNG_BASE64 }] })]);
+            sendSse(response, [
+                completedImageEvent('image_generation.completed', { data: [{ b64_json: PNG_BASE64 }] })
+            ]);
         },
         verify: async (response) => {
             await readSseImages(response, ['completed', 'done']);
@@ -304,8 +318,11 @@ async function main() {
     }
 }
 
-main().catch((error) => {
-    restoreProcessEnv();
-    console.error(error instanceof Error ? error.stack || error.message : String(error));
-    process.exit(1);
-});
+// 守卫：这条链会起本地夹具并改写 process.env，被误 import 一次就是一次真跑。
+if (isMainModule(import.meta.url, process.argv[1])) {
+    main().catch((error) => {
+        restoreProcessEnv();
+        console.error(error instanceof Error ? error.stack || error.message : String(error));
+        process.exit(1);
+    });
+}

@@ -2341,9 +2341,10 @@ describe('entry guard wiring', () => {
         'scripts/docker-entrypoint.mjs',
         'scripts/local-image-upstream-fixture.mjs',
         'scripts/patch-standalone-runtime.mjs',
-        // 这两个的入口有破坏性：一个 rm -rf .next/standalone，一个起浏览器打真服务。
-        'scripts/clean-standalone.mjs',
-        'scripts/e2e-browser-flow.mjs'
+        'scripts/e2e-browser-flow.mjs',
+        // 这两个原来一被 import 就起本地夹具 / 跑整套冒烟，现在都收进守卫。
+        'scripts/smoke-image-upstream-compat.mjs',
+        'scripts/smoke-image-upstream-real.mjs'
     ];
     for (const rel of silentOnImport) {
         it(`只 import ${rel} 不该执行入口`, async () => {
@@ -2357,6 +2358,33 @@ describe('entry guard wiring', () => {
             assert.equal(`${result.stdout}${result.stderr}`.trim(), '', `import ${rel} 产生了输出，说明入口被执行了`);
         });
     }
+
+    it('import clean-standalone 不许动 cwd 下的产物树', async () => {
+        // 这一条不能用「无输出」判定：rm 本来就没输出，守卫被删掉时它会真的把仓库的
+        // .next/standalone 删了，用例照样绿——既假阴又破坏现场。改成在临时 cwd 里跑，
+        // 直接看那份产物还在不在。
+        const root = await mkdtemp(path.join(os.tmpdir(), 'gipc-clean-import-'));
+        try {
+            await mkdir(path.join(root, '.next', 'standalone', 'chunks'), { recursive: true });
+            await writeFile(path.join(root, '.next', 'standalone', 'server.js'), 'x');
+            const file = path.join(repoRoot, 'scripts', 'clean-standalone.mjs');
+            const result = await runNode(
+                ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(file).href)});`],
+                root,
+                { timeoutMs: 60_000 }
+            );
+
+            assert.equal(result.code, 0, `import 退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
+            assert.equal(result.stdout + result.stderr, '', `import 不该有输出：${result.stdout.slice(0, 160)}`);
+            assert.equal(
+                await readFile(path.join(root, '.next', 'standalone', 'server.js'), 'utf8').catch(() => null),
+                'x',
+                '只 import 就把产物树删了，守卫等于没生效'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 
     it('作为命令跑 clean-standalone 必须真删掉 standalone', async () => {
         // prebuild 全靠它清产物：守卫判假时构建会带着上一轮的旧 chunk 继续跑，门禁一个字都不红。
