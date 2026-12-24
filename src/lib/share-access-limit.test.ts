@@ -163,6 +163,24 @@ describe('share access failure buckets', () => {
         assert.equal(isAccessBlocked('new-b', 'token-b', now), true, 'B 攒满门槛后要封禁');
     });
 
+    it('never lets the table grow past the trim trigger, however long the flood runs', () => {
+        resetShareAccessFailuresForTests();
+        const now = 1_700_000_000_000;
+        // 先把节流计时器推到「刚刚扫过」，让 prune 不插手，只看裁剪自己的上界。
+        primeAccessFailureForTests('warm-key', { count: 1, firstFailedAt: now });
+        isAccessBlocked('warm-key', 'warm-token', now);
+        let peak = 0;
+        for (let index = 0; index < 5000; index += 1) {
+            recordAccessFailure(`flood-key-${index}`, `flood-token-${index}`, now);
+            peak = Math.max(peak, accessFailureBucketCountForTests());
+        }
+
+        // 触发线是 2*limit，插入后立刻裁回 limit+1：任何时刻表都不该越过触发线，
+        // 把触发线放宽（例如 3*limit）这里就会顶到新的峰值而变红。
+        assert.ok(peak <= 2 * 1000, `表大小峰值 ${peak} 越过了触发线`);
+        assert.ok(peak >= 1001, `峰值 ${peak} 低到根本没触发裁剪，这条断言就失去意义了`);
+    });
+
     it('reserves capacity for in-window sources when active blocks fill the table', () => {
         const now = Date.now();
         for (let index = 0; index < 2000; index += 1) {
