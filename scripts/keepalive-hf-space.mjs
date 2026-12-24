@@ -59,7 +59,8 @@ function readKeepaliveConfig() {
         retryDelayMs
     );
     const expectedPasswordRequired = readExpectedPasswordRequired();
-    if (expectedPasswordRequired !== undefined && !path.endsWith('/api/auth-status')) {
+    const authStatusPath = path.split('?')[0].replace(/\/+$/, '');
+    if (expectedPasswordRequired !== undefined && !authStatusPath.endsWith('/api/auth-status')) {
         // 只有 /api/auth-status 的响应体里有 passwordRequired（/api/health 故意不带字段，
         // 免得把鉴权状态暴露给未认证探针），配在别的路径上这个期望永远满足不了。
         throw new Error(

@@ -37,7 +37,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
             // 单个文件落在无响应的卷上时，不该让整条 lint:scripts 无限等下去。
-            timeout: 20_000,
+            timeout: 60_000,
             killSignal: 'SIGKILL'
         });
         checked += 1;
