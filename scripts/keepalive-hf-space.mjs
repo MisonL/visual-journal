@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
+import { isMainModule } from './command-center-utils.mjs';
 import { readPositiveIntegerEnv } from './env-utils.mjs';
 import { validateSpaceUrl } from './hf-space-doctor-utils.mjs';
-import { isMainModule } from './command-center-utils.mjs';
 
 const DEFAULT_SPACE_URL = 'https://misonl-visual-journal.hf.space';
 const KEEPALIVE_USER_AGENT = 'visual-journal-keepalive/1.0';
@@ -59,6 +59,13 @@ function readKeepaliveConfig() {
         retryDelayMs
     );
     const expectedPasswordRequired = readExpectedPasswordRequired();
+    if (expectedPasswordRequired !== undefined && !path.endsWith('/api/auth-status')) {
+        // 只有 /api/auth-status 的响应体里有 passwordRequired（/api/health 故意不带字段，
+        // 免得把鉴权状态暴露给未认证探针），配在别的路径上这个期望永远满足不了。
+        throw new Error(
+            'HF_SPACE_KEEPALIVE_EXPECT_PASSWORD_REQUIRED 只对 /api/auth-status 有效，请同时设 HF_SPACE_KEEPALIVE_PATH=/api/auth-status'
+        );
+    }
     const url = normalizeUrl(spaceUrl, path);
 
     return { url, timeoutMs, maxAttempts, retryDelayMs, retryMaxDelayMs, expectedPasswordRequired };

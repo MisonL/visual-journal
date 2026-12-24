@@ -143,11 +143,23 @@ export function buildTestArguments(
 }
 
 function detectNodeOptionSupport(option) {
-    const result = spawnSync(process.execPath, [option, '--help'], { stdio: 'ignore' });
-    if (result.error) throw result.error;
+    // 探测在 npm test 的最前面，一旦挂住整个测试门就静默卡死；node 被 volta/nvm 之类
+    // 包装层接管时最容易发生。给足超时，并把 stderr 摘要带进异常，否则报错里没有原因。
+    const result = spawnSync(process.execPath, [option, '--help'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10_000,
+        killSignal: 'SIGKILL'
+    });
+    if (result.error) {
+        throw new Error(`Node 参数能力探测失败（${option}）：${result.error.code || result.error.message}`);
+    }
     if (result.status === 0) return true;
     if (result.status === 9) return false;
-    throw new Error(`Node 参数能力探测失败（${option}），退出码 ${result.status ?? 'unknown'}`);
+    const hint = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().split('\n').slice(0, 3).join(' | ');
+    throw new Error(
+        `Node 参数能力探测失败（${option}），退出码 ${result.status ?? 'unknown'}${hint ? `：${hint.slice(0, 200)}` : ''}`
+    );
 }
 
 export function detectTestConcurrencySupport() {

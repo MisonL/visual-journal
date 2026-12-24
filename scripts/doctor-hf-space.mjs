@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { inspectDependencyInstallation } from './dependency-installation.mjs';
 import {
     assertKnownOptions,
     buildNextActions,
@@ -11,7 +12,6 @@ import {
     runDoctorCommand,
     validateSpaceUrl
 } from './hf-space-doctor-utils.mjs';
-import { inspectDependencyInstallation } from './dependency-installation.mjs';
 import { isSupportedNodeVersion, MIN_NODE_VERSION_RANGE } from './node-version.mjs';
 import { inspectNpmInstallPolicy } from './npm-install-policy.mjs';
 
@@ -285,7 +285,11 @@ function main() {
     checkRemote(checks, options.skipRemote, hfAvailable, Boolean(hfAuth.ok));
 
     const failed = checks.some((check) => check.status === 'fail');
-    console.log(JSON.stringify({ ok: !failed, checks, nextActions: buildNextActions(checks) }, null, 2));
+    // 远端整半没跑时（--skip-remote，或没有 hf CLI / 没登录），下面这些检查压根不产生条目，
+    // 只看 ok 的消费方会读成「变量与 Secrets 齐全」。把这件事写进报告，别让它静默。
+    const remoteChecks = checks.filter((check) => check.name.startsWith('remote-'));
+    const remoteChecked = remoteChecks.some((check) => check.status !== 'skip');
+    console.log(JSON.stringify({ ok: !failed, remoteChecked, checks, nextActions: buildNextActions(checks) }, null, 2));
     if (failed) process.exit(1);
 }
 

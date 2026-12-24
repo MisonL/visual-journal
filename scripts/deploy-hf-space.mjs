@@ -19,6 +19,7 @@ const DEPLOY_MARKER_SERVICE_PATH = '/api/deploy-marker';
 const HF_SPACE_GIT_REMOTE_URL = `https://huggingface.co/spaces/${HF_SPACE_ID}`;
 export const GIT_DEPLOY_AUTHOR_NAME = 'Visual Journal deploy';
 export const GIT_DEPLOY_AUTHOR_EMAIL = 'deploy@visual-journal.local';
+export const GIT_ARCHIVE_TIMEOUT_MS = 180_000;
 export const GIT_ARCHIVE_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 const SPACE_DEPLOY_EXCLUDED_PATH_PREFIXES = ['readme-images/'];
 
@@ -68,13 +69,18 @@ export function parseRepositorySlug(remoteUrl) {
     throw new Error('Unable to detect repository slug from git origin URL. Set REPO_SLUG=owner/repo.');
 }
 
-function runBinary(command, args) {
+function runBinary(command, args, options = {}) {
     const result = spawnSync(command, args, {
         encoding: 'buffer',
         maxBuffer: GIT_ARCHIVE_MAX_BUFFER_BYTES,
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // 同文件的文本命令都走 runText，那里显式带 timeout；这里以前没有，`git archive`
+        // 等 .git/index.lock 或卡在仓库盘上时会把整个同步 spawn 冻住，连日志都出不来。
+        timeout: options.timeoutMs || GIT_ARCHIVE_TIMEOUT_MS
     });
-    if (result.error) throw new Error(`${command} ${args.join(' ')} failed: ${result.error.message}`);
+    if (result.error) {
+        throw new Error(`${command} ${args.join(' ')} failed: ${result.error.code || result.error.message}`);
+    }
     if (result.status !== 0) {
         const output = result.stderr.toString('utf8').trim();
         throw new Error(output || `${command} ${args.join(' ')} failed`);

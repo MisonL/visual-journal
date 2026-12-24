@@ -35,11 +35,18 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     for (const file of listScriptFiles()) {
         const result = spawnSync(process.execPath, ['--check', file.path], {
             encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe']
+            stdio: ['ignore', 'pipe', 'pipe'],
+            // 单个文件落在无响应的卷上时，不该让整条 lint:scripts 无限等下去。
+            timeout: 20_000,
+            killSignal: 'SIGKILL'
         });
         checked += 1;
-        if (result.status === 0) continue;
+        if (!result.error && result.status === 0) continue;
         failed = true;
+        if (result.error) {
+            console.error(`Syntax check errored: ${file.label} (${result.error.code || result.error.message})`);
+            continue;
+        }
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
         console.error(output || `Syntax check failed: ${file.label}`);
     }

@@ -14,7 +14,8 @@ export function readOptionValue(argv, name) {
     const inlineValue = argv.find((arg) => arg.startsWith(prefix));
     if (inlineValue !== undefined) {
         const value = inlineValue.slice(prefix.length).trim();
-        if (!value) throw new Error(`${name} requires a value`);
+        // 与分离式同一套校验：`--x=--other` 不能算合法值，否则下一个选项会被当成值吞掉。
+        if (!value || value.startsWith('--')) throw new Error(`${name} requires a value`);
         return value;
     }
 

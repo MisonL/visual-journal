@@ -32,7 +32,10 @@ export function createSignalForwarder(target = process, options = {}) {
         const own = handlers.get(signal);
         if (own) target.removeListener(signal, own);
         if (target.listenerCount(signal) > 0) {
-            const number = os.constants.signals?.[signal];
+            // Windows 的 os.constants.signals 里没有 SIGHUP，查不到号时退化成 1，
+            // 让上位进程分不清「被信号停的」和「自己失败的」。内置一份常见号兜底。
+            const FALLBACK = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15, SIGQUIT: 3 };
+            const number = os.constants.signals?.[signal] ?? FALLBACK[signal];
             target.exit(number ? 128 + number : 1);
             return;
         }
@@ -53,7 +56,13 @@ export function createSignalForwarder(target = process, options = {}) {
             exitBySignal(signal);
             return;
         }
-        if (!isChildAlive()) return;
+        if (!isChildAlive()) {
+            // 子进程已退出时保持不动是刻意的：既不再对它发信号，也不摘监听、不自行按信号退出
+            // ——父进程此刻正在收尾（刷 stdout、等 timer），有监听在才不会被中途变成默认处置
+            // 丢掉输出。代价是这一拍收到终止信号后仍要等自己收尾完才退，属已知取舍，
+            // 由 start-standalone.test.mjs 的「子进程已经退出时不再转发」钉住。
+            return;
+        }
         if (forwardedOnce) {
             // 已经催过一次还不退：第二个终止信号不必再等宽限期。
             stopGrace();
