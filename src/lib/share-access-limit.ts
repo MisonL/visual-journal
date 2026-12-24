@@ -45,10 +45,10 @@ function pruneExpiredAccessFailures(now: number, force = false) {
 }
 
 function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now: number, keepKey: string) {
-    // 只有超过两倍硬上限才做一次单遍裁剪，直接削回 limit：这样洪水期每 1000 次
-    // 插入才扫一次表，摊薄后是 O(1)，不会每请求扫两千项。
-    // 保留策略：过期未封禁与封禁到期的先清；活跃封禁最多留 limit 个（丢最老），
-    // 剩下的名额给窗口内未封禁的新来源（丢最老），刚记下失败的 keepKey 永远保留。
+    // 只有超过两倍硬上限才做一次单遍裁剪，削回 limit（keepKey 另算，最多 limit+1）：
+    // 这样洪水期每 1000 次插入才扫一次表，摊薄后是 O(1)，不会每请求扫两千项。
+    // 保留策略：过期未封禁与封禁到期的先清；活跃封禁最多占一半名额（丢最老），
+    // 至少一半名额留给窗口内未封禁的新来源（丢最老），刚记下失败的 keepKey 永远保留。
     if (bucket.size <= limit * 2) return;
     const inWindow: string[] = [];
     const activeBlocks: string[] = [];
@@ -60,7 +60,8 @@ function trimBucket(bucket: Map<string, AccessFailureState>, limit: number, now:
             activeBlocks.push(key);
         }
     }
-    const keepActive = activeBlocks.slice(Math.max(0, activeBlocks.length - limit));
+    const activeQuota = Math.floor(limit / 2);
+    const keepActive = activeBlocks.slice(Math.max(0, activeBlocks.length - activeQuota));
     const slotsLeft = Math.max(0, limit - keepActive.length);
     const keepInWindow = inWindow.slice(Math.max(0, inWindow.length - slotsLeft));
     const kept = new Set([keepKey, ...keepActive, ...keepInWindow]);
