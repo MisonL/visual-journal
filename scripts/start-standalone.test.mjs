@@ -1,5 +1,5 @@
 import { createSignalForwarder } from './child-signal-forwarder.mjs';
-import { copyIfPresent, nextVersionMismatch } from './start-standalone.mjs';
+import { copyIfPresent, nextVersionMismatch, SYNC_LOCK_POLL_MS_FOR_TESTS } from './start-standalone.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -806,7 +806,11 @@ describe('standalone 资源同步', () => {
         }
     });
 
-    it('接管之后又被别人抢先装锁时，要原样放回而不是删掉', async () => {
+    it('接管之后又被别人抢先装锁时，要原样放回而不是删掉', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('用例拿 pid 1 伪造活锁属主，pid 判活是 POSIX 语义');
+            return;
+        }
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-claim-'));
         try {
             const source = path.join(root, 'public');
@@ -1073,6 +1077,114 @@ describe('standalone 资源同步', () => {
         }
     });
 
+    it('账本记过的残骸即使时间戳跟源一样旧也要收掉', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-journal-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const residue = `${destination}.old-${deadPid}`;
+            await mkdir(residue);
+            await writeFile(path.join(residue, 'stale.txt'), 'crash residue');
+            // preserveTimestamps 的拷贝沿用源目录 mtime，残骸可能看起来「几周前就有」。
+            const weeksAgo = new Date(Date.now() - 7 * 86_400_000);
+            await utimes(residue, weeksAgo, weeksAgo);
+            const journal = `${destination}.synced.swap-journal`;
+            await writeFile(journal, `${path.basename(residue)}\n`);
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(residue).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '账本记过的名字必须能收回来，不然几十 MB 的旧树永久留在产物里'
+            );
+            assert.equal(await readFile(journal, 'utf8'), '', '收掉之后账本里的这一行要划掉');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('复制中的名字要是被占成文件，形状相同也不归我们删', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-copyfile-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            await mkdir(path.dirname(destination), { recursive: true });
+            const deadPid = await deadProcessPid();
+            const foreign = `${destination}.copying-${deadPid}`;
+            await writeFile(foreign, 'not a staging dir');
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(await readFile(foreign, 'utf8'), 'not a staging dir', '我们的临时目录是目录形状');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('释放之前锁内容被改写成别人的 pid 时，不许删', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-reowned-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(source, { recursive: true });
+            await writeFile(path.join(source, 'a.txt'), 'v1');
+            const lock = `${destination}.syncing`;
+
+            await copyIfPresent(source, destination, {
+                hooks: {
+                    beforeRelease: async () => {
+                        // 就地改写内容（inode 不变）：这一把已经不是我们拿的那份了。
+                        await writeFile(lock, '999999\n');
+                    }
+                }
+            });
+
+            assert.equal((await readFile(lock, 'utf8')).trim(), '999999', '内容变了就不是我们的锁');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('源里一个常规文件都没有时不写哨兵，宁可每次重拷', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-nofile-'));
+        try {
+            const source = path.join(root, 'public');
+            const destination = path.join(root, 'standalone', 'public');
+            await mkdir(path.join(source, 'only-empty-dir'), { recursive: true });
+
+            await copyIfPresent(source, destination);
+
+            assert.equal(
+                await stat(`${destination}.synced`).then(
+                    () => true,
+                    () => false
+                ),
+                false,
+                '没东西可核对就不给这棵树背书'
+            );
+            assert.equal(
+                await stat(path.join(destination, 'only-empty-dir')).then(
+                    () => true,
+                    () => false
+                ),
+                true,
+                '目录本身还是要拷出来'
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('中转锁形状以外的 stale 文件不在清扫范围', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-staleshape-'));
         try {
@@ -1120,13 +1232,13 @@ describe('standalone 资源同步', () => {
                 false,
                 '超期的目录形锁要一并收掉'
             );
-            assert.ok(Date.now() - started < 5000, `本该直接接管，却等满了预算：${Date.now() - started}ms`);
+            assert.ok(Date.now() - started < 2000, `本该直接接管，却等满了预算：${Date.now() - started}ms`);
         } finally {
             await rm(root, { recursive: true, force: true });
         }
     });
 
-    it('每轮都被别人换掉锁时也要在预算内退出来，不能忙等', async () => {
+    it('每轮都被别人换掉锁时也要在预算内退出来，不能忙等', { timeout: 20_000 }, async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'gipc-standalone-spin-'));
         try {
             const source = path.join(root, 'public');
@@ -1158,6 +1270,8 @@ describe('standalone 资源同步', () => {
             const elapsed = Date.now() - started;
 
             assert.ok(swaps > 3, `注入没有反复生效，只换了 ${swaps} 次`);
+            // 每轮都要吃掉一格预算：换锁次数远超预算轮数就说明循环没有按轮次收敛。
+            assert.ok(swaps <= 1000 / SYNC_LOCK_POLL_MS_FOR_TESTS + 4, `重试轮次超出了预算：${swaps} 次`);
             assert.ok(elapsed < 6000, `等锁没有按轮次封顶，实际耗时 ${elapsed}ms`);
             assert.equal(await readFile(path.join(destination, 'a.txt'), 'utf8'), 'v1');
         } finally {

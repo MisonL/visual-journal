@@ -26,16 +26,27 @@ const SYNC_LOCK_SUFFIX = '.syncing';
 const SYNC_LOCK_WAIT_MS = 30_000;
 /** 锁文件刚建好、属主还没写上内容时的宽限：这段时间不能把它当陈旧锁抢走。 */
 const SYNC_LOCK_INIT_GRACE_MS = 15_000;
-/** 连续接管这么多次还拿不到锁就放弃排队，退化成自己拷一份。 */
+/**
+ * 最多给「真正挪走过锁」的尝试留几次，超过就不再走 delay(0) 快路；
+ * 循环本身仍由 waitMs 换算的轮数封顶，拿不到锁最终退成自己拷一份。
+ */
 const SYNC_LOCK_TAKEOVER_LIMIT = 3;
-/** 等锁的轮询间隔；总预算换算成轮次，避免依赖墙上时钟。 */
+/** 等锁的轮询间隔；总预算换算成轮次，避免依赖墙上时钟。单轮的 I/O 时长不在这份预算里。 */
 const SYNC_LOCK_POLL_MS = 100;
+/** 只给测试核对预算轮数用，生产不读。 */
+export const SYNC_LOCK_POLL_MS_FOR_TESTS = SYNC_LOCK_POLL_MS;
 // 指纹要覆盖每个文件的路径 / 大小 / mtime，文件太多时扫描本身就成了启动开销；
 // 文件数或目录数超过上限（或某个子目录读不了）就放弃快路径、每次整棵重拷
 // （正确性优先，快路径只是省时间）。
 const SYNC_SCAN_LIMIT = 5000;
-/** 残骸回收的年龄上限：超过一天的 `*.old-<数字>` 更可能是人自己放的，别按 pid 形状就删。 */
+/** 残骸回收的年龄上限：没有账本可查、又放了一天的 `*.old-<数字>` 更可能是人自己放的。 */
 const SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * 交换账本：记下「这个临时目录 / 旧树是同步过程自己挪出去的」。残骸自身的时间戳不能用来
+ * 判年龄——`cp` 带 preserveTimestamps，拷出来的目录沿用源目录的 mtime（可能是几周前），
+ * 按 mtime 判会把我们自己的残骸永久保护下来。
+ */
+const SWEEP_JOURNAL_SUFFIX = '.swap-journal';
 
 /**
  * 源目录指纹：相对路径 + 大小 + mtime 的摘要。
@@ -126,6 +137,8 @@ async function isRealDirectory(target) {
 async function sweepLeftovers(destination) {
     const parent = path.dirname(destination);
     const base = path.basename(destination);
+    const journalPath = `${destination}${SYNC_STAMP_SUFFIX}${SWEEP_JOURNAL_SUFFIX}`;
+    const journaled = new Set((await readFile(journalPath, 'utf8').catch(() => '')).split('\n').filter(Boolean));
     let entries;
     try {
         entries = await readdir(parent, { withFileTypes: true });
@@ -148,11 +161,20 @@ async function sweepLeftovers(destination) {
         if (kind === 'stale' ? !(entry.isFile() || entry.isDirectory()) : !entry.isDirectory()) continue;
         // 年龄界限：接管时挪走的脏锁可能本身就是个目录，形状一样；但放了一天以上的
         // `*.old-<数字>` 更可能是人自己留的东西，不能只按名字形状就 rm -rf。
-        const info = await lstat(entryPath).catch(() => null);
-        if (!info || Date.now() - info.mtimeMs > SWEEP_MAX_AGE_MS) continue;
         const owner = Number(match[3]);
         if (owner !== process.pid && isPidAlive(owner)) continue;
+        // 账本里记过的名字一定来自我们自己的交换，不看年龄；没记过的只在一天之内回收，
+        // 放得更久的一律当人自己留的东西不碰。
+        if (!journaled.has(name)) {
+            const info = await lstat(entryPath).catch(() => null);
+            if (!info || Date.now() - info.mtimeMs > SWEEP_MAX_AGE_MS) continue;
+        }
         await rm(entryPath, { recursive: true, force: true }).catch(() => {});
+        if (journaled.delete(name)) {
+            await writeFile(journalPath, `${[...journaled].join('\n')}${journaled.size ? '\n' : ''}`, {
+                mode: 0o644
+            }).catch(() => {});
+        }
     }
 }
 
@@ -302,9 +324,26 @@ export async function copyIfPresent(source, destination, options = {}) {
 async function installedTreeIsOurs(destination, stagedInfo, probe) {
     const installed = await lstat(destination).catch(() => null);
     if (!installed || installed.ino !== stagedInfo.ino) return false;
-    if (!probe) return true;
+    // 树里一个常规文件都拿不出来（空源、只有目录或符号链接的源）时没有可核对的东西，
+    // 单看 inode 号不足以认树：宁可每次重拷，也不给不确定的树写「已同步」。
+    if (!probe) return false;
     const info = await stat(path.join(destination, probe.rel)).catch(() => null);
     return Boolean(info) && info.size === probe.size && Math.round(info.mtimeMs) === probe.mtime;
+}
+
+/** 往交换账本追加一个名字；写失败不拦交换，顶多那份残骸要等年龄界限才被回收。 */
+async function journalEntry(journalPath, name) {
+    const existing = await readFile(journalPath, 'utf8').catch(() => '');
+    if (existing.split('\n').includes(name)) return;
+    await writeFile(journalPath, `${existing}${name}\n`, { mode: 0o644 }).catch(() => {});
+}
+
+/** 交换收尾后把自己记的两个名字从账本划掉：账本只留真正没人收的残骸。 */
+async function unjournal(journalPath, names) {
+    const kept = (await readFile(journalPath, 'utf8').catch(() => ''))
+        .split('\n')
+        .filter((line) => line && !names.includes(line));
+    await writeFile(journalPath, kept.length ? `${kept.join('\n')}\n` : '', { mode: 0o644 }).catch(() => {});
 }
 
 async function copyMirror(source, destination, stamp, fingerprint, probe, hooks = null) {
@@ -327,10 +366,13 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     }
     // 整体替换：先挪开旧树再改名进来，而不是先删再拷。中途崩溃最多留下一个 .old-*
     // （下次启动扫掉），不会出现「目标整棵没了」那种要重跑一次才能恢复的窗口。
+    const journalPath = `${stamp}${SWEEP_JOURNAL_SUFFIX}`;
+    await journalEntry(journalPath, path.basename(staging));
     await rm(retired, { recursive: true, force: true });
     let movedAside = false;
     try {
         await hooks?.beforeSwap?.();
+        await journalEntry(journalPath, path.basename(retired));
         if (await isRealDirectory(destination)) {
             await rename(destination, retired);
             movedAside = true;
@@ -373,6 +415,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
             // 顺序要紧：先确认目标又是一棵完整树了，才允许丢掉自己手里那份旧树。
             if (await isRealDirectory(destination)) {
                 await rm(retired, { recursive: true, force: true }).catch(() => {});
+                await unjournal(journalPath, [path.basename(staging), path.basename(retired)]);
                 return;
             }
         }
@@ -387,6 +430,7 @@ async function copyMirror(source, destination, stamp, fingerprint, probe, hooks 
     }
     // 旧树留到最后清：它只是占地方，不该插在「装好新树」和「记下指纹」中间。
     await rm(retired, { recursive: true, force: true }).catch(() => {});
+    await unjournal(journalPath, [path.basename(staging), path.basename(retired)]);
 }
 
 /** 端到端测试要自己掌控上游，不能被仓库里的 .env.local 顶掉。 */
