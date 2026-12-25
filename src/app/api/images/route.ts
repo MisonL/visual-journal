@@ -663,12 +663,33 @@ function warnMissingPasswordHash(): void {
     appLogger.warn('收到缺少访问码哈希的图片请求，已按未鉴权处理（同类日志每分钟最多一条）。');
 }
 
-function readUploadAttemptMax(): number {
+const uploadAttemptConfigWarnings = new Set<string>();
+function warnUploadAttemptOnce(message: string): void {
+    if (uploadAttemptConfigWarnings.has(message)) return;
+    uploadAttemptConfigWarnings.add(message);
+    console.warn(message);
+}
+
+export function readUploadAttemptMax(): number {
     // 空值按「未设置走默认」处理（与其它 VJ_* 变量一致），不能让一个空行静默关掉防线。
     const raw = process.env.VJ_UPLOAD_ATTEMPT_MAX?.trim();
     if (!raw) return 30;
     const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 30;
+    if (!Number.isFinite(parsed) || parsed < 0) {
+        warnUploadAttemptOnce(
+            `[upload-attempt] 配置 VJ_UPLOAD_ATTEMPT_MAX=${raw.slice(0, 24)} 不是非负数，按 30 处理。`
+        );
+        return 30;
+    }
+    // 与其它额度旋钮同一档：越界往「更宽但仍有界」夹，不按未配回落（回落等于把求宽松的调用方
+    // 反向收紧），但不封顶的话 `1e9` 就是「尝试次数不设上限」，这个桶也就名存实亡了。
+    if (parsed > 100_000) {
+        warnUploadAttemptOnce(
+            `[upload-attempt] 配置 VJ_UPLOAD_ATTEMPT_MAX=${raw.slice(0, 24)} 超出上界 100000，按 100000 处理。`
+        );
+        return 100_000;
+    }
+    return Math.floor(parsed);
 }
 const UPLOAD_ATTEMPT_WINDOW_MS = 60_000;
 const UPLOAD_ATTEMPT_GLOBAL_KEY = 'upload:__global__';

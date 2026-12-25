@@ -1,3 +1,4 @@
+import { readUploadAttemptMax } from './route';
 import {
     PNG_MATSCA_BASE64,
     PNG_BASE64,
@@ -14,9 +15,40 @@ import {
 import { registerRouteTestLifecycle } from './route-test-setup';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 registerRouteTestLifecycle();
+
+describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
+    const snapshot = process.env.VJ_UPLOAD_ATTEMPT_MAX;
+    afterEach(() => {
+        if (snapshot === undefined) delete process.env.VJ_UPLOAD_ATTEMPT_MAX;
+        else process.env.VJ_UPLOAD_ATTEMPT_MAX = snapshot;
+    });
+
+    it('非法与越界都按有界处理并各打一条告警', () => {
+        // 第 135 轮登记：这个旋钮此前既不在「有界上界」清单里，也不在任何告警口径里，
+        // 写 `1e9` 就等于「上传尝试次数不设上限」，而这条防线是防撞刷的唯一入口。
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            process.env.VJ_UPLOAD_ATTEMPT_MAX = 'abc';
+            assert.equal(readUploadAttemptMax(), 30);
+            process.env.VJ_UPLOAD_ATTEMPT_MAX = '1000000000';
+            assert.equal(readUploadAttemptMax(), 100_000);
+            process.env.VJ_UPLOAD_ATTEMPT_MAX = '500';
+            assert.equal(readUploadAttemptMax(), 500);
+            process.env.VJ_UPLOAD_ATTEMPT_MAX = '';
+            assert.equal(readUploadAttemptMax(), 30);
+        } finally {
+            console.warn = original;
+        }
+        assert.equal(warnings.length, 2, `两个非法/越界值应各告警一次，实际 ${warnings.length} 行`);
+        assert.match(warnings.join('\n'), /VJ_UPLOAD_ATTEMPT_MAX=abc/);
+        assert.match(warnings.join('\n'), /VJ_UPLOAD_ATTEMPT_MAX=1000000000 超出上界/);
+    });
+});
 
 describe('POST /api/images Images API streaming', { concurrency: false }, () => {
     beforeEach(async () => {

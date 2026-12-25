@@ -24,6 +24,12 @@ export type RequestRateLimitDecision = { allowed: true } | { allowed: false; ret
  * 「非正数与非整数按未配」，没有做十进制字面量白名单；`auth-attempt-limit.ts` 里的同名
  * 函数是各自文件里的副本（同样宽松），改动时要两处一起看。
  */
+/** 日志里放原文，但要截断：一条超长字面会把 300 条日志环整个占掉。 */
+function shown(value: string): string {
+    const trimmed = value.trim();
+    return trimmed.length > 24 ? trimmed.slice(0, 24) + '…' : trimmed;
+}
+
 /** 同一个越界值只说一次：配置读取在每个请求的热路径上，逐请求刷日志会淹掉日志环。 */
 const warnedCaps = new Set<string>();
 function warnOnce(message: string): void {
@@ -50,7 +56,7 @@ function readPositiveInt(
         // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
         // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
         // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
-        warnOnce(`[rate-limit] 配置 ${name ?? '未知键'}=${parsed} 超出上界 ${cap}，按上界处理。`);
+        warnOnce(`[rate-limit] 配置 ${name ?? '未知键'}=${shown(raw ?? '')} 超出上界 ${cap}，按 ${cap} 生效。`);
         return cap;
     }
     return parsed;
@@ -60,7 +66,13 @@ export function readTrustedProxyHops(env: Record<string, string | undefined> = p
     const raw = env.VJ_TRUSTED_PROXY_HOPS?.trim();
     if (!raw) return 1;
     const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 0) return 1;
+    if (!Number.isInteger(parsed) || parsed < 0) {
+        // 这个旋钮直接决定「从 XFF 右端往左数第几个地址当客户端」，写错就等于把限流键
+        // 指到错误的来源上。回落 1 是对的，但必须出声——同文件的额度旋钮都已按「非法/越界必告警」
+        // 处理，这里原来是全文件唯一一处静默回落。
+        warnOnce(`[rate-limit] 配置 VJ_TRUSTED_PROXY_HOPS=${shown(raw)} 不是非负整数，按 1 跳处理。`);
+        return 1;
+    }
     return parsed;
 }
 

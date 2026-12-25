@@ -3,6 +3,7 @@ import {
     getRequestRateWindow,
     MAX_TRACKED_CLIENTS,
     resetWriteRateLimitWindowsForTests,
+    readTrustedProxyHops,
     readRequestRateLimitConfig,
     RequestRateWindow,
     resolveClientKey
@@ -176,6 +177,27 @@ describe('consumeWriteRateLimit', () => {
         assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '1000000000000' })?.windowMs, 86_400_000);
         // 窗口按「一天」封顶，合法的大窗口不能被同一个上限误杀。
         assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '3600000' })?.windowMs, 3_600_000);
+    });
+
+    it('可信代理跳数写错也会出声，并且只出一次', () => {
+        // 这个旋钮决定限流键取 XFF 里的哪一项，写错等于把额度记到错误的来源上。
+        // 原来它是整个文件里唯一一处静默回落：额度旋钮都告警了，它没有。
+        resetWriteRateLimitWindowsForTests();
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            for (let index = 0; index < 30; index += 1) {
+                assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: 'two' }), 1);
+            }
+            assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '2' }), 2);
+            assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '-1' }), 1);
+        } finally {
+            console.warn = original;
+        }
+        assert.equal(warnings.length, 2, `两个非法值应各告警一次，实际 ${warnings.length} 行`);
+        assert.match(warnings.join('\n'), /VJ_TRUSTED_PROXY_HOPS=two/);
+        assert.match(warnings.join('\n'), /VJ_TRUSTED_PROXY_HOPS=-1/);
     });
 
     it('同一个越界值只告警一次，不在请求热路径上刷日志', { concurrency: false }, () => {
