@@ -23,7 +23,10 @@ function assertPublishShape(source) {
     assert.ok(bindHost !== undefined, '必须声明 VJ_BIND_HOST，否则容器闸会按公网绑址处理');
     for (const match of source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)) {
         const host = match[1].replace(/^[\[`'"]|[\]`'"]$/g, '');
+        // 别名归一：localhost / 127.0.0.1 / ::1 都是回环，脚本两侧写不同别名不该被判不一致。
+        const loopbackAliases = new Set(['127.0.0.1', '::1', 'localhost']);
         const declared = bindHost.replace(/^\[|\]$/g, '');
+        if (loopbackAliases.has(declared) && loopbackAliases.has(host)) continue;
         assert.equal(declared, host, `声明的绑址 ${bindHost} 与端口发布宿主 ${match[1]} 不一致`);
     }
     // 穷举而不是黑名单：上一版只列了 0.0.0.0 / :: / example.com 三条字面，于是 0.0.0.1、
@@ -72,7 +75,13 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
             // 这三条断言只有合成片段能打红：真脚本只有一处回环发布，永远不会走到它们。
             ['删掉 -p 参数', base.replace("'-p', ", '')],
             ['删掉端口发布元组', base.replace('127.0.0.1:' + '$' + '{hostPort}:4783', 'no-publish')],
-            ['追加一处 --publish 独立项', `${base}, '--publish', '0.0.0.0:4784:4784'`]
+            ['追加一处 --publish 独立项', `${base}, '--publish', '0.0.0.0:4784:4784'`],
+            // 一致性循环会先抛，穷举白名单在上一批夹具里永远轮不到：这条让绑址与发布宿主
+            // **同为公网**（一致性通过），逼白名单成为那条真正失败的断言。
+            [
+                '绑址与宿主同为公网（只有白名单能拦）',
+                base.replace('127.0.0.1', '203.0.113.9').replace('VJ_BIND_HOST=203.0.113.9', 'VJ_BIND_HOST=203.0.113.9')
+            ]
         ];
         for (const [label, source] of bypasses) {
             assert.throws(

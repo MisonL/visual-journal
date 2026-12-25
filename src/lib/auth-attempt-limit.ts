@@ -106,10 +106,16 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
         ...(() => {
             const derived = Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax));
             if (globalMultiplier > derived) {
+                // 打印的是**夹后生效值**，不是原始 env 串：写 50000 时生效的是 10000，
+                // 写 0/0.5/空串时生效的是默认 10——直接插 env 会把用户从没生效过的值报出来。
+                const configured = env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER;
+                const label =
+                    configured === undefined || configured.trim() === ''
+                        ? `${globalMultiplier}（未配，取默认）`
+                        : `${globalMultiplier}（配置值 ${configured.trim()}）`;
                 warnOnce(
-                    `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=` +
-                        `${env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER}(默认) ` +
-                        `会让全局桶容量达到 ${resolvedMax * globalMultiplier}（每来源上限 ${resolvedMax}），` +
+                    `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER 生效值 ${label}，` +
+                        `每来源上限 ${resolvedMax} 时全局桶容量 ${resolvedMax * globalMultiplier} ` +
                         `超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，倍率按 ${derived} 处理。`
                 );
                 return { globalMultiplier: Math.max(1, derived) };
@@ -154,9 +160,6 @@ function resetCachedWindows(): void {
     cachedSignature = '';
     cachedGlobalWindow = null;
     cachedGlobalSignature = '';
-    // 必须在函数体内：上一版这行落在函数的右花括号之后，成了模块顶层语句，
-    // 只在 import 时执行一次——重置钩子根本没清去重集合（用例只是侥幸挑了没用过的字面量）。
-    warnedCaps.clear();
 }
 
 /** 来源桶的来源前缀：Agent 口与页面登录分开计数，避免脚本失败把同 IP 的用户锁在登录页。 */
@@ -210,6 +213,10 @@ export function clearAuthAttempts(request: NextRequest, env: Record<string, stri
 /** 测试用：丢弃缓存的窗口实例。 */
 export function resetAuthAttemptLimitForTests(): void {
     resetCachedWindows();
+    // 去重状态只在这里清。**不能**放进 `resetCachedWindows`：那个函数在 `max===0`
+    // 的关闭分支上被每个请求调用（`enforceAuthAttemptLimitForHeaders` 等三处），
+    // 放进去等于把「一次告警」变回「每请求一条」，正是上一轮要避免的刷屏。
+    warnedCaps.clear();
 }
 
 /**

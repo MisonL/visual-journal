@@ -23,9 +23,12 @@ describe('auth attempt limits', () => {
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0' }).max, 0);
     });
 
-    it('越界告警按值去重，且带得上变量名', () => {
+    it('越界告警按值去重、重置后能再打一次，且带得上变量名', () => {
         // 配置读取在每个请求的热路径上（一次登录最多走到 4 次），逐请求 console.warn 会
         // 在几分钟内冲光 300 条日志环；同时只打数值不按键名，运维不知道该查哪个变量。
+        // 先制造一条历史告警再重置：钉住「重置确实清了去重集合」这件事本身——
+        // 上一轮那行 clear 被放在函数外（只在 import 时跑一次），全靠用例侥幸才绿。
+        readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '777000000000' });
         resetAuthAttemptLimitForTests();
         const warnings: string[] = [];
         const original = console.warn;
@@ -33,14 +36,22 @@ describe('auth attempt limits', () => {
         try {
             for (let index = 0; index < 40; index += 1) {
                 // 用「不影响乘积」的两个键：max 一旦被夹到 100000，默认倍率 10 的乘积就会撞上
-                // 联合上界，多出一条倒推告警，这条用例数到的行数就与它要钉的行为无关了（CR 抓到）。
+                // 联合上界，多出一条倒推告警，这条用例数到的行数就与它要钉的行为无关了。
                 readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '200000000' });
                 readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '50000' });
             }
+            assert.equal(warnings.length, 2, `两个越界键应各告警一次，实际 ${warnings.length} 行`);
+            // 重置后再读同一个越界值：必须再打一行，否则说明去重集合没被重置钩子清过。
+            resetAuthAttemptLimitForTests();
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '777000000000' });
+            assert.equal(
+                warnings.length,
+                3,
+                `重置后同一个越界值应再告警一次，实际 ${warnings.length} 行——去重集合没被清`
+            );
         } finally {
             console.warn = original;
         }
-        assert.equal(warnings.length, 2, `两个越界键应各告警一次，实际 ${warnings.length} 行`);
         assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_WINDOW_MS=200000000/);
         assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=50000/);
     });
@@ -62,6 +73,23 @@ describe('auth attempt limits', () => {
         assert.ok(
             warnings.some((line) => /联合上界|倍率按/.test(line)),
             `乘积被倒推夹小却没有告警：${JSON.stringify(warnings)}`
+        );
+        // 报的必须是夹后生效值：9000 没超过倍率上界，所以生效值就是 9000，联合上界再把它压到 1。
+        assert.match(warnings.join('\n'), /生效值 9000（配置值 9000）/);
+        assert.match(warnings.join('\n'), /倍率按 1 处理/);
+        // 没配倍率时不能印出一个用户从没填过的 undefined。
+        const unsetWarnings: string[] = [];
+        const originalWarn = console.warn;
+        console.warn = (...args: unknown[]) => unsetWarnings.push(args.join(' '));
+        try {
+            resetAuthAttemptLimitForTests();
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '100000' });
+        } finally {
+            console.warn = originalWarn;
+        }
+        assert.ok(
+            unsetWarnings.some((line) => /未配，取默认/.test(line) && !/undefined/.test(line)),
+            `默认倍率告警文案不对：${JSON.stringify(unsetWarnings)}`
         );
     });
 
