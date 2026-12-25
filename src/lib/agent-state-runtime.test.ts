@@ -167,13 +167,19 @@ describe('agent-state-runtime recovery scheduling', () => {
         const ready = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z')).then(() => {
             readySettled = true;
         });
-        await delay(40);
-        // 启动恢复一直不结束：就绪检查最多等上限，不能无限挂住。
+        // 观察「有没有在合理时间内落地」不能靠固定 delay：整轮 npm test 并发跑起来、
+        // 机器负载高的时候 40 毫秒的墙钟窗口会被事件循环饿死（实测负载 146+ 时本用例假红，
+        // 单独跑一直通过）。改成与 ready 本身赛跑，窗口给到 2 秒——上限值只有 10 毫秒，
+        // 所以「真挂住」和「只是被调度拖慢」仍然分得开。
+        const settledInTime = await Promise.race([ready.then(() => true), delay(2000).then(() => false)]);
         assert.equal(store.recoveryCalls, 1, '定期恢复不能另起一轮');
+        assert.equal(settledInTime, true, '等待要有上限');
         assert.equal(readySettled, true, '等待要有上限');
         // 后续请求不能再逐个重等一遍：第二次就绪检查要立刻返回，且不再重复告警。
         const secondReady = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z'));
-        const settledQuickly = await Promise.race([secondReady.then(() => true), delay(10).then(() => false)]);
+        // 10 毫秒的窗口同样是负载敏感的调度赌注；这里真正钉住「不再重等」的是下面的告警只有一条
+        // （重等就会再超时、再告警），窗口本身放宽到 1 秒。
+        const settledQuickly = await Promise.race([secondReady.then(() => true), delay(1000).then(() => false)]);
         assert.equal(settledQuickly, true, '超时后的就绪检查不能再次等待启动恢复');
         const timeoutWarnings = readAppLogEntries().filter(
             (entry) => entry.level === 'warn' && entry.message.includes('等待启动恢复超时')

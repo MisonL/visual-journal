@@ -2424,17 +2424,17 @@ describe('entry guard wiring', () => {
         ['scripts/check-node-syntax.mjs', 'Syntax check finished']
     ]) {
         // 上限按共享机器的实测负载定：脚本本身只要 1–2 秒，但负载 190+ 的机器上光是
-        // `node --import tsx` 起进程就能吃掉 30 秒（实测负载 194 时 30.25 秒超时、单独复跑
-        // 与低负载下都通过）。断言与退出码检查一字未动，只给进程启动留余量。
-        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 55_000 }, async () => {
+        // `node --import tsx` 起进程就能吃掉 30 秒以上（实测负载 194 时 30.25 秒超时、
+        // 负载 256 时 45 秒预算下子进程已打印 5 条 [pass] 仍被 kill）。断言一字未动。
+        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 120_000 }, async () => {
             // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
             const script = path.join(repoRoot, rel);
             const args = expect === 'tsx' ? ['--import', 'tsx', script] : [script, '--help'];
-            // 子进程预算必须明显小于 CI 的 --test-timeout=60000（ci.yml:49/81）：外层先到会做成
-            // 一条「test timed out」的红，断言根本没机会说话——所以这里取 45 秒，既给高负载机器
-            // 上 `node --import tsx` 的进程启动留余量（实测 30 秒在负载 194 下不够），又不会顶到
-            // 外层上限。实测这个冒烟本身只要 1.2 秒。
-            const result = await runNode(args, repoRoot, { timeoutMs: 45_000 });
+            // 两层预算显式给：node:test 的 `--test-timeout`（CI 传 60000）只是**默认值**，用例
+            // 显式写的 timeout 优先——实测显式 15 秒能让 4 秒用例通过、显式 1 秒会先于默认 3 秒
+            // 掐断。所以用例抬到 120 秒、子进程 90 秒：子进程一定先到期，红的时候带自己的退出码
+            // 与输出摘要，而不是外层一句「test timed out」。取 45 秒试过仍不够（见上面的注释）。
+            const result = await runNode(args, repoRoot, { timeoutMs: 90_000 });
             const output = (result.stdout + result.stderr).trim();
 
             // 要挡的形状是「守卫判假 → 零输出、退出码 0」：门禁会把它读成通过。
@@ -2462,7 +2462,7 @@ describe('entry guard wiring', () => {
     }
 
     it('作为命令跑 check-install-script-policy 必须真出报告', async () => {
-        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 120_000 });
+        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 60_000 });
 
         assert.equal(result.code, 0, `真跑退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
         assert.match(result.stdout, /"ok"/, '守卫判假时这里一个字都不会打，退出码却还是 0');

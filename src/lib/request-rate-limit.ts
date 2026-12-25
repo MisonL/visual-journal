@@ -175,6 +175,8 @@ export function consumeWriteRateLimit(
         writeGlobalWindows.clear();
         return null;
     }
+    // 只收正整数：`Number()` 会认 '0x10'→16、'1e3'→1000 这类写法（与 auth 侧同一实现，
+    // 跨文件一致），要按十进制白名单另行收紧。
     const signature = `${config.max}:${config.windowMs}`;
     let entry = writeWindows.get(scope);
     if (!entry || entry.signature !== signature) {
