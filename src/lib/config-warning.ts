@@ -1,0 +1,30 @@
+/**
+ * 配置类告警的统一口径。
+ *
+ * 限流相关的三个模块（写闸、防撞库、上传尝试）各自写过一份「同一个越界值只说一次」的小工具，
+ * 三份副本在截断长度、是否带省略号、去重键怎么选、有没有测试重置钩子上都分叉了——第 136 轮
+ * 评审把这些逐条点了出来。收到一份公共实现，行为口径就只有一处可以漂。
+ */
+
+/** 同一个键 + 同一档处理只说一次：键里**不放**用户填的字面量，否则两个前缀相同的不同
+ *  越界值会被截断成同一条消息、被去重吃掉（第 136 轮 P3）。 */
+export type ConfigWarner = (field: string, cap: string, message: string) => void;
+
+const warned = new Set<string>();
+
+/** 日志里放原文，但要截断：一条超长字面会把 300 条日志环整个占掉。 */
+export function shown(value: string | undefined): string {
+    const trimmed = (value ?? '').trim();
+    return trimmed.length > 24 ? trimmed.slice(0, 24) + '…' : trimmed;
+}
+
+export function warnConfigOnce(key: string, message: string): void {
+    if (warned.has(key)) return;
+    warned.add(key);
+    console.warn(message);
+}
+
+/** 测试用：清空去重状态，否则「只说一次」这件事在用例之间互相依赖声明顺序。 */
+export function resetConfigWarningsForTests(): void {
+    warned.clear();
+}

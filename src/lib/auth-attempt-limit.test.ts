@@ -97,19 +97,38 @@ describe('auth attempt limits', () => {
         assert.match(text, /VJ_AUTH_ATTEMPT_MAX=1e9 超出上界/);
         assert.match(text, /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=5e4 超出上界/);
         assert.doesNotMatch(text, /=1000000000 超出上界/);
-        // 原文进日志必须有长度上限，否则一条手滑的超长字面就能占满 300 条日志环。
+        // 原文进日志必须有长度上限。上一版的算术不对：喂 62 字符时不截断也只有 135 字符，
+        // 断言 `< 200` 照样通过，等于这条从来没测过截断（而且空数组会让 every 恒真）。
+        // 现在喂 200 个 9：不截断必然 >200，且先断明确实打出过一行，排除恒真。
         resetAuthAttemptLimitForTests();
         const longWarnings: string[] = [];
         console.warn = (...args: unknown[]) => longWarnings.push(args.join(' '));
         try {
-            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: `${'9'.repeat(60)}e1` });
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(200) });
         } finally {
             console.warn = original;
         }
+        // 两行都是预期的：越界夹取一行；夹到 100000 之后默认倍率又撞联合上界一行。
+        assert.equal(longWarnings.length, 2, `超长原文应告警两行，实际 ${longWarnings.length} 行`);
         assert.ok(
-            longWarnings.every((line) => line.length < 200),
-            `超长原文没被截断：${JSON.stringify(longWarnings.map((l) => l.length))}`
+            longWarnings.every((line) => line.length < 150),
+            `超长原文没被截断（长度 ${longWarnings.map((line) => line.length).join('/')}）`
         );
+        // 去重键是「哪个旋钮」而不是「填了什么」：两个只差尾数的超长值也只说一次，
+        // 既不会因截断把不同字面量折叠掉，也不会逐值刷屏。
+        resetAuthAttemptLimitForTests();
+        const twinWarnings: string[] = [];
+        console.warn = (...args: unknown[]) => twinWarnings.push(args.join(' '));
+        try {
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(40) + '1' });
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(40) + '2' });
+        } finally {
+            console.warn = original;
+        }
+        // 只看夹取那一行：同一次调用还会因默认倍率撞联合上界多说一行，那是另一个键。
+        const clampLines = twinWarnings.filter((line) => /超出上界/.test(line));
+        assert.equal(clampLines.length, 1, `同一旋钮的越界只该说一次（键里不含字面量），实际 ${clampLines.length} 行`);
+        assert.match(clampLines[0], /VJ_AUTH_ATTEMPT_MAX=999999999999999999999999…/);
     });
 
     it('联合上界触发时也要出声，不能只改数值', () => {

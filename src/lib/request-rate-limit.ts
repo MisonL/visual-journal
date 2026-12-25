@@ -3,6 +3,7 @@
 // 之前只有渠道并发队列（capacityPerCredential / maxSize），它限制的是“同时跑几个”，
 // 不限制“单位时间内能提交多少”。访问码是共享的，码一旦扩散，任何人都能无限刷生成请求。
 // 这里补一层滑动窗口限流：按来源 IP 计数，可配置额度，超限返回 429 并给出 Retry-After。
+import { resetConfigWarningsForTests, shown, warnConfigOnce } from './config-warning';
 
 const DEFAULT_MAX_REQUESTS = 60;
 const DEFAULT_WINDOW_MS = 60_000;
@@ -24,19 +25,6 @@ export type RequestRateLimitDecision = { allowed: true } | { allowed: false; ret
  * 「非正数与非整数按未配」，没有做十进制字面量白名单；`auth-attempt-limit.ts` 里的同名
  * 函数是各自文件里的副本（同样宽松），改动时要两处一起看。
  */
-/** 日志里放原文，但要截断：一条超长字面会把 300 条日志环整个占掉。 */
-function shown(value: string): string {
-    const trimmed = value.trim();
-    return trimmed.length > 24 ? trimmed.slice(0, 24) + '…' : trimmed;
-}
-
-/** 同一个越界值只说一次：配置读取在每个请求的热路径上，逐请求刷日志会淹掉日志环。 */
-const warnedCaps = new Set<string>();
-function warnOnce(message: string): void {
-    if (warnedCaps.has(message)) return;
-    warnedCaps.add(message);
-    console.warn(message);
-}
 
 function readPositiveInt(
     raw: string | undefined,
@@ -56,7 +44,10 @@ function readPositiveInt(
         // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
         // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
         // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
-        warnOnce(`[rate-limit] 配置 ${name ?? '未知键'}=${shown(raw ?? '')} 超出上界 ${cap}，按 ${cap} 生效。`);
+        warnConfigOnce(
+            `rate-limit:cap:${name}:${cap}`,
+            `[rate-limit] 配置 ${name ?? '未知键'}=${shown(raw)} 超出上界 ${cap}，按 ${cap} 处理`
+        );
         return cap;
     }
     return parsed;
@@ -70,7 +61,10 @@ export function readTrustedProxyHops(env: Record<string, string | undefined> = p
         // 这个旋钮直接决定「从 XFF 右端往左数第几个地址当客户端」，写错就等于把限流键
         // 指到错误的来源上。回落 1 是对的，但必须出声——同文件的额度旋钮都已按「非法/越界必告警」
         // 处理，这里原来是全文件唯一一处静默回落。
-        warnOnce(`[rate-limit] 配置 VJ_TRUSTED_PROXY_HOPS=${shown(raw)} 不是非负整数，按 1 跳处理。`);
+        warnConfigOnce(
+            'rate-limit:hops:invalid',
+            `[rate-limit] 配置 VJ_TRUSTED_PROXY_HOPS=${shown(raw)} 不是非负整数，按 1 跳处理`
+        );
         return 1;
     }
     return parsed;
@@ -280,7 +274,7 @@ function ensureWriteGlobalWindow(scope: string, config: RequestRateLimitConfig):
 export function resetWriteRateLimitWindowsForTests(): void {
     writeWindows.clear();
     writeGlobalWindows.clear();
-    warnedCaps.clear();
+    resetConfigWarningsForTests();
 }
 
 export function getRequestRateWindow(env: Record<string, string | undefined> = process.env): RequestRateWindow | null {

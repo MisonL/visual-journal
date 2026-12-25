@@ -1,4 +1,5 @@
 import { appLogger } from './app-logger';
+import { resetConfigWarningsForTests, shown, warnConfigOnce } from './config-warning';
 import { createLogThrottle } from './log-throttle';
 import { RequestRateWindow, readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
@@ -33,22 +34,9 @@ function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
 }
 
-/** 日志里放原文，但要截断：一条超长字面会把 300 条日志环整个占掉。 */
-function shown(value: string): string {
-    const trimmed = value.trim();
-    return trimmed.length > 24 ? trimmed.slice(0, 24) + '…' : trimmed;
-}
-
-/** 同一个越界值只说一次：这些读取在每个请求的热路径上，逐请求刷日志会淹掉 300 条日志环。 */
-const warnedCaps = new Set<string>();
-function warnOnce(message: string): void {
-    if (warnedCaps.has(message)) return;
-    // 值域只有运维写过的字面量（readPositiveInt 的入参一律来自 env，没有任何调用把请求可控
-    // 对象当 env 传进来），所以这个集合不会无界增长；真要出问题也是「将来谁把 header 拼成 env」，
-    // 那时它同时变成无界内存与日志注入，需要连带改。
-    warnedCaps.add(message);
-    console.warn(message);
-}
+// 去重与截断收在 src/lib/config-warning.ts：第 136 轮之前三个模块各写了一份副本，
+// 截断长度、省略号、去重键、测试重置钩子全部分叉。去重键不含用户字面量——否则两个前 24
+// 字符相同的不同越界值会被截成同一条消息而只报一次。
 
 function readPositiveInt(
     raw: string | undefined,
@@ -61,12 +49,18 @@ function readPositiveInt(
     // 安全闸不该因为配错方向而 fail-open，非整数一律当没配、退回默认值。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
         // 填了个非整数/负数却一声不吭，用户只会看到额度「没生效」，找不到是哪个键写错了。
-        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 不是非负整数，按未配处理。`);
+        warnConfigOnce(
+            `auth-attempt:invalid:${name}`,
+            `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 不是非负整数，按未配处理。`
+        );
         return undefined;
     }
     if (parsed === 0 && !allowZero) {
         // 0 在 allowZero 的键上是显式关闭，在倍率/窗口上则按未配回落默认——同样要出声。
-        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 按未配处理（该键不把 0 当关闭）。`);
+        warnConfigOnce(
+            `auth-attempt:zero:${name}`,
+            `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 按未配处理（该键不把 0 当关闭）`
+        );
         return undefined;
     }
     // `VJ_AUTH_ATTEMPT_MAX=1e9` 等于没有上限，`WINDOW_MS=1e12` 会让 Retry-After 报出「三十一世纪」：
@@ -77,7 +71,12 @@ function readPositiveInt(
         // 按未配回落会把刻意设大值求宽松的调用方（含 scripts/run-tests.mjs 预置的
         // VJ_RATE_LIMIT_MAX=1000000）反向收紧成默认额度，实测会造成整片假红。
         // 带上变量名：只打「配置值 200000 超出上界 100000」，运维不知道是哪一个键被夹了。
-        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 超出上界 ${cap}，按 ${cap} 生效。`);
+        warnConfigOnce(
+            `auth-attempt:cap:${name}:${cap}`,
+            // 说清楚这只是本键的夹取结果：倍率随后还可能被联合上界再倒推一次，
+            // 上一条版本把这里写成「按 N 生效」，与下一条的「倍率按 M 生效」互相打脸。
+            `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 超出上界 ${cap}，该键按 ${cap} 处理`
+        );
         return cap;
     }
     return parsed;
@@ -125,7 +124,8 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
                 // 而走进这个分支就意味着它一定比实际生效值大（未配时报 10、实际是 1），
                 // 运维照日志排障会查错方向。
                 const effective = Math.max(1, derived);
-                warnOnce(
+                warnConfigOnce(
+                    `auth-attempt:joint:${resolvedMax}:${configuredMultiplier ?? 'unset'}`,
                     `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ` +
                         (configuredMultiplier === undefined
                             ? `未配或非法（按默认 ${DEFAULT_GLOBAL_BUCKET_MULTIPLIER}）`
@@ -234,7 +234,7 @@ export function resetAuthAttemptLimitForTests(): void {
     // 去重状态只在这里清。**不能**放进 `resetCachedWindows`：那个函数在 `max===0`
     // 的关闭分支上被每个请求调用（`enforceAuthAttemptLimitForHeaders` 等三处），
     // 放进去等于把「一次告警」变回「每请求一条」，正是上一轮要避免的刷屏。
-    warnedCaps.clear();
+    resetConfigWarningsForTests();
 }
 
 /**

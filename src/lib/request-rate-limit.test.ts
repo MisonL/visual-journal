@@ -195,9 +195,10 @@ describe('consumeWriteRateLimit', () => {
         } finally {
             console.warn = original;
         }
-        assert.equal(warnings.length, 2, `两个非法值应各告警一次，实际 ${warnings.length} 行`);
-        assert.match(warnings.join('\n'), /VJ_TRUSTED_PROXY_HOPS=two/);
-        assert.match(warnings.join('\n'), /VJ_TRUSTED_PROXY_HOPS=-1/);
+        // 键是「哪个旋钮」而不是「填了什么」：同一旋钮不管写错几次只说一次（否则两个只差尾数的
+        // 超长值会因截断折叠成同一条而漏报），30 次读取也只有一行。
+        assert.equal(warnings.length, 1, `跳数旋钮应只告警一次，实际 ${warnings.length} 行`);
+        assert.match(warnings[0], /VJ_TRUSTED_PROXY_HOPS=two/);
     });
 
     it('同一个越界值只告警一次，不在请求热路径上刷日志', { concurrency: false }, () => {
