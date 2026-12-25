@@ -24,6 +24,14 @@ export type RequestRateLimitDecision = { allowed: true } | { allowed: false; ret
  * 「非正数与非整数按未配」，没有做十进制字面量白名单；`auth-attempt-limit.ts` 里的同名
  * 函数是各自文件里的副本（同样宽松），改动时要两处一起看。
  */
+/** 同一个越界值只说一次：配置读取在每个请求的热路径上，逐请求刷日志会淹掉日志环。 */
+const warnedCaps = new Set<string>();
+function warnOnce(message: string): void {
+    if (warnedCaps.has(message)) return;
+    warnedCaps.add(message);
+    console.warn(message);
+}
+
 function readPositiveInt(raw: string | undefined, cap = MAX_CONFIG_REQUESTS): number | undefined {
     const value = raw?.trim();
     if (!value) return undefined;
@@ -39,7 +47,7 @@ function readPositiveInt(raw: string | undefined, cap = MAX_CONFIG_REQUESTS): nu
         // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
         // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
         // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
-        console.warn(`[rate-limit] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
+        warnOnce(`[rate-limit] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
         return cap;
     }
     return parsed;

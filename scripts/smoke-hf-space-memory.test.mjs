@@ -34,12 +34,16 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         // 于是 0.0.0.1、任意公网 IP、任意域名发布全都能静默通过。改成穷举法：源码里凡是形如
         // `<宿主>:<宿端口>:<容器端口 4783>` 的发布写法，宿主一律必须是 127.0.0.1；
         // 顺手把 `-p`/`--publish` 两种拼法都算进来，避免换写法绕过计数。
-        const publishes = [...source.matchAll(/([\w.:-]+):[^:,\s]*:4783/g)];
+        const publishes = [...source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)];
         for (const match of publishes) {
-            assert.equal(match[1], '127.0.0.1', `端口发布宿主必须是回环，实际写的是 ${match[0]}`);
+            const host = match[1].replace(/^[\[`'"]|[\]`'"]$/g, '');
+            assert.ok(
+                host === '127.0.0.1' || host === '::1' || host === 'localhost',
+                `端口发布宿主必须是回环，实际写的是 ${match[0]}`
+            );
         }
         assert.ok(publishes.length >= 1, 'docker run 必须带一处端口发布');
-        const publishFlags = (source.match(/['"](?:-p|--publish)['"]/g) || []).length;
+        const publishFlags = (source.match(/['"](?:-p|--publish)(?:=|['"])/g) || []).length;
         assert.equal(publishFlags, 1, '只允许一处端口发布，追加一处就能绕过上面的逐条核对');
     });
 });

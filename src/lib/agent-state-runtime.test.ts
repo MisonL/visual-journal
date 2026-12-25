@@ -173,10 +173,7 @@ describe('agent-state-runtime recovery scheduling', () => {
         const startupRecovery = recoverAgentStateOnStartup(env);
         await delay(10);
         assert.equal(store.recoveryCalls, 1);
-        let readySettled = false;
-        const ready = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z')).then(() => {
-            readySettled = true;
-        });
+        const ready = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z'));
         // 观察「有没有在合理时间内落地」不能靠固定 delay：整轮 npm test 并发跑起来、
         // 机器负载高的时候 40 毫秒的墙钟窗口会被事件循环饿死（实测负载 146+ 时本用例假红，
         // 单独跑一直通过）。改成与 ready 本身赛跑，窗口给到 2 秒——上限值只有 10 毫秒，

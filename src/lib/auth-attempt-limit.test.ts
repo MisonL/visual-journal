@@ -23,6 +23,19 @@ describe('auth attempt limits', () => {
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0' }).max, 0);
     });
 
+    it('倍率与次数的乘积也有联合上界', () => {
+        // 各自封顶挡不住乘积：max 夹到 100000、倍率夹到 10000，乘起来是 1e9 个时间戳，
+        // 全塞在同一个单键数组里，比被否掉的「未配回落」更宽。
+        const wide = readAuthAttemptConfig({
+            VJ_AUTH_ATTEMPT_MAX: '100000',
+            VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '10000'
+        });
+        assert.ok(wide.max * wide.globalMultiplier <= 1_000_000, `联合容量越界：${wide.max * wide.globalMultiplier}`);
+        // 默认额度下倍率仍可自由放大到上界，联合上界不该把正常配置也夹掉。
+        const normal = readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '500' });
+        assert.equal(normal.globalMultiplier, 500);
+    });
+
     it('全局桶倍率只收正整数，0 按未配回落并夹住上界', () => {
         // 0 必须按未配回落，不能夹成 1：全局桶是聚合所有来源的单键桶，×1 = 全站 15 分钟
         // 合计 10 次失败就锁掉所有登录，比不设还严；而写 0 的人多半是照 VJ_AUTH_ATTEMPT_MAX=0

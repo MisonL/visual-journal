@@ -19,13 +19,25 @@ const limitLogThrottle = createLogThrottle();
 // 全局兜底桶的容量 = 每来源上限 × 这个倍率。默认 10；共用出口 IP 的部署被整站锁住时，
 // 可以只调大它（而不是把防撞库整个关掉——VJ_AUTH_ATTEMPT_MAX=0 是关全部）。
 const DEFAULT_GLOBAL_BUCKET_MULTIPLIER = 10;
-// 与 request-rate-limit 同档：次数超过十万、窗口超过一天都按未配处理。
+// 与 request-rate-limit 同档：次数超过十万、窗口超过一天都夹到上界并告警一次。
 const MAX_ATTEMPT_COUNT = 100_000;
 const MAX_ATTEMPT_WINDOW_MS = 86_400_000;
+// 桶容量是「每来源上限 × 倍率」的乘积，两边各自封顶还留着一个联合缺口：
+// 100000 × 10000 = 1e9 个时间戳全塞在同一个键的数组里（单键桶，聚合所有来源），
+// 比被否掉的「未配回落」更宽。所以派生出来的容量再夹一刀。
+const MAX_GLOBAL_BUCKET_CAPACITY = 1_000_000;
 const MAX_GLOBAL_BUCKET_MULTIPLIER = 10_000;
 // 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。
 function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
+}
+
+/** 同一个越界值只说一次：这些读取在每个请求的热路径上，逐请求刷日志会淹掉 300 条日志环。 */
+const warnedCaps = new Set<string>();
+function warnOnce(message: string): void {
+    if (warnedCaps.has(message)) return;
+    warnedCaps.add(message);
+    console.warn(message);
 }
 
 function readPositiveInt(
@@ -40,12 +52,13 @@ function readPositiveInt(
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) return undefined;
     if (parsed === 0 && !allowZero) return undefined;
     // `VJ_AUTH_ATTEMPT_MAX=1e9` 等于没有上限，`WINDOW_MS=1e12` 会让 Retry-After 报出「三十一世纪」：
-    // 超出上界一律按未配处理，宁可回落默认也不要一个名存实亡的闸。
+    // 越界一律**向上夹到 cap**，不按未配回落——回落到默认等于把「求宽松」的调用方悄悄收紧，
+    // 实测那样会让预置 `VJ_RATE_LIMIT_MAX=1000000` 的整套测试红出 33 条 429。
     if (parsed > cap) {
         // 与 request-rate-limit 同一条规则：越界往「更宽但仍有界」的方向夹。
         // 按未配回落会把刻意设大值求宽松的调用方（含 scripts/run-tests.mjs 预置的
         // VJ_RATE_LIMIT_MAX=1000000）反向收紧成默认额度，实测会造成整片假红。
-        console.warn(`[auth-attempt] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
+        warnOnce(`[auth-attempt] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
         return cap;
     }
     return parsed;
@@ -59,21 +72,27 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     // 0 表示显式关闭：共用出口 IP、或者就是不想被锁定的时候用。
     // 0 是文档里写明的「显式关闭」开关，必须原样收下；小数一律当没配（见 readPositiveInt）。
     const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX, { allowZero: true });
-    // 倍率只收正整数：0 与负数一律按未配回落默认。绝不能把 0 夹成 1 或收下——全局桶是聚合
+    // 倍率只收正整数：0 与负数按「未配」回落默认（与上面「越界夹到上界」是两件事：未配 = 用户没给出
     // 所有来源的单键桶，×0 会让判定式变成 `recent.length >= 0` 恒真（锁死所有来源），×1 则
     // 严到「全站 15 分钟合计 10 次失败就锁完」，而写 0 的人多半是照邻条 VJ_AUTH_ATTEMPT_MAX=0
     // 理解成「关掉兜底」。上限只防手滑写成七位数把兜底变成摆设，不是功能边界。
-    // 倍率的上界就是 MAX_GLOBAL_BUCKET_MULTIPLIER：越界按未配回落默认 10（与 request-rate-limit
-    // 同一「越界即未配」处理），不用 Math.min 静默改写用户填的值——50000 这种数会把兜底桶
-    // 撑到 max×50000，等于把「兜底」变成摆设，而用户以为自己在收紧。
+    // 倍率的上界就是 MAX_GLOBAL_BUCKET_MULTIPLIER：越界夹到 10000 并告警（与 request-rate-limit
+    // 同一方向：只放宽、不收紧）。不静默改写、也不回落默认 10——回落会把「求宽松」变成收紧，
+    // 而 50000 原样生效又会让兜底桶撑到 max×50000 形同虚设，夹到 10000 是两者之间唯一自洽的解。
     const globalMultiplier =
         readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, { cap: MAX_GLOBAL_BUCKET_MULTIPLIER }) ??
         DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
+    const resolvedMax = max === undefined ? DEFAULT_MAX_ATTEMPTS : max;
+    // readPositiveInt 已经把越界夹到 MAX_GLOBAL_BUCKET_MULTIPLIER、把未配/非正数换成默认值，
+    // 这里拿到的必然是正整数，不需要再兜一次 undefined。
     return {
-        max: max === undefined ? DEFAULT_MAX_ATTEMPTS : max,
+        max: resolvedMax,
         windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS, { cap: MAX_ATTEMPT_WINDOW_MS }) || DEFAULT_WINDOW_MS,
-        // 上界已在 readPositiveInt 处按「越界即未配」处理，这里原样透出（没有 Math.max(1,…) 死分支）。
-        globalMultiplier
+        // 联合上界：倍率本身合规、乘积也可能爆表（100000 × 10000），这里把乘积倒推回倍率。
+        globalMultiplier: Math.min(
+            globalMultiplier,
+            Math.max(1, Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax)))
+        )
     };
 }
 

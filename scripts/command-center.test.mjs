@@ -2299,7 +2299,7 @@ function readRequestText(request) {
     });
 }
 
-describe('entry guard wiring', { timeout: 900_000 }, () => {
+describe('entry guard wiring', () => {
     const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
     const runNode = (args, cwd, options = {}) =>
         new Promise((resolve) => {
@@ -2426,7 +2426,7 @@ describe('entry guard wiring', { timeout: 900_000 }, () => {
         // 上限按共享机器的实测负载定：脚本本身只要 1–2 秒，但负载 190+ 的机器上光是
         // `node --import tsx` 起进程就能吃掉 30 秒以上（实测负载 194 时 30.25 秒超时、
         // 负载 256 时 45 秒预算下子进程已打印 5 条 [pass] 仍被 kill）。断言一字未动。
-        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 120_000 }, async () => {
+        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 240_000 }, async () => {
             // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
             const script = path.join(repoRoot, rel);
             const args = expect === 'tsx' ? ['--import', 'tsx', script] : [script, '--help'];
@@ -2434,7 +2434,10 @@ describe('entry guard wiring', { timeout: 900_000 }, () => {
             // 显式写的 timeout 优先——实测显式 15 秒能让 4 秒用例通过、显式 1 秒会先于默认 3 秒
             // 掐断。所以用例抬到 120 秒、子进程 90 秒：子进程一定先到期，红的时候带自己的退出码
             // 与输出摘要，而不是外层一句「test timed out」。取 45 秒试过仍不够（见上面的注释）。
-            const result = await runNode(args, repoRoot, { timeoutMs: 90_000 });
+            // 180 秒：参数化清单里含 `scripts/npm-install-policy.mjs`，它自己 `npm ci --help`
+            // 的预算是 120 秒（npm-install-policy.mjs:11），外层给 90 秒会让那个预算永远用不上，
+            // 慢机器照旧假红——子进程预算必须大于它内部那层。
+            const result = await runNode(args, repoRoot, { timeoutMs: 180_000 });
             const output = (result.stdout + result.stderr).trim();
 
             // 要挡的形状是「守卫判假 → 零输出、退出码 0」：门禁会把它读成通过。
@@ -2463,13 +2466,18 @@ describe('entry guard wiring', { timeout: 900_000 }, () => {
 
     it('作为命令跑 check-install-script-policy 必须真出报告', { timeout: 150_000 }, async () => {
         // 同一个规则：子进程必须比用例显式上限先到期，否则红的时候只有一句 test timed out。
+        // 这条 120 秒与 npm-install-policy.mjs 的 NPM_HELP_TIMEOUT_MS 数值相同但互不相干：
+        // check-install-script-policy.mjs 只读 package.json/lock（无 runNpmHelp、不 spawn npm），
+        // 那个 120 秒只作用在 `npm run npm-install-policy:check` 这一步（verify 里没有 per-step 超时）。
         const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 120_000 });
 
         assert.equal(result.code, 0, `真跑退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
         assert.match(result.stdout, /"ok"/, '守卫判假时这里一个字都不会打，退出码却还是 0');
     });
 
-    it('符号链接路径下作为命令跑 npm-install-policy 也要真出报告', async (t) => {
+    // 显式 240 秒：这条要跑到脚本内部 120 秒的 `npm ci --help` 预算；node:test 的 --test-timeout
+    // （CI 传 60000）只是默认值，用例不显式写就会被外层先掐成一句 test timed out，断言说不上话。
+    it('符号链接路径下作为命令跑 npm-install-policy 也要真出报告', { timeout: 240_000 }, async (t) => {
         if (process.platform === 'win32') {
             t.skip('Windows 建符号链接需要额外权限（SeCreateSymbolicLinkPrivilege）');
             return;

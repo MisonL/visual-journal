@@ -165,7 +165,7 @@ describe('consumeWriteRateLimit', () => {
         );
     });
 
-    it('离谱的配置值按未配处理，不会把闸变成摆设或报出天方夜谭的退避', () => {
+    it('离谱的配置值夹到有界上界，不会把闸变成摆设或报出天方夜谭的退避', () => {
         // max=1e9 等于没有上限；window=1e12 会让 Retry-After 报「三十一世纪」。
         // 越界一律夹到上界，不按未配回落：`scripts/run-tests.mjs:23` 会把 VJ_RATE_LIMIT_MAX
         // 预置成 1000000（意图是「整套测试不要限流」），回落默认等于把它收成 60，
@@ -176,6 +176,23 @@ describe('consumeWriteRateLimit', () => {
         assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '1000000000000' })?.windowMs, 86_400_000);
         // 窗口按「一天」封顶，合法的大窗口不能被同一个上限误杀。
         assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '3600000' })?.windowMs, 3_600_000);
+    });
+
+    it('同一个越界值只告警一次，不在请求热路径上刷日志', { concurrency: false }, () => {
+        // 配置读取每个请求都会走；越界值如果逐请求 console.warn，会把 300 条日志环直接冲光。
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            for (let index = 0; index < 50; index += 1) {
+                // 用窗口键：其它用例没有以这个值越界过，去重集合里没有它的历史。
+                readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '999999999999' });
+            }
+        } finally {
+            console.warn = original;
+        }
+        assert.equal(warnings.length, 1, `越界告警应当只打一次，实际 ${warnings.length} 次`);
+        assert.match(warnings[0], /上界/);
     });
 
     it('小数上限不会被 floor 成 0 而把所有请求挡死', () => {
