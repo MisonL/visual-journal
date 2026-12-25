@@ -27,7 +27,8 @@ describe('auth attempt limits', () => {
         // 配置读取在每个请求的热路径上（一次登录最多走到 4 次），逐请求 console.warn 会
         // 在几分钟内冲光 300 条日志环；同时只打数值不按键名，运维不知道该查哪个变量。
         // 先制造一条历史告警再重置：钉住「重置确实清了去重集合」这件事本身——
-        // 上一轮那行 clear 被放在函数外（只在 import 时跑一次），全靠用例侥幸才绿。
+        // `7ae564c` 把那行 clear 放在函数外（只在 import 时跑一次），全靠用例侥幸才绿；
+        // 位置在 `5b13636` 修对，集合本身在 `9fb36f8` 起搬进 config-warning.ts。
         readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '777000000000' });
         resetAuthAttemptLimitForTests();
         const warnings: string[] = [];
@@ -58,7 +59,7 @@ describe('auth attempt limits', () => {
 
     it('关闭锁定的热路径不会把越界告警放回去', () => {
         // `resetCachedWindows()` 在 VJ_AUTH_ATTEMPT_MAX=0 的关闭分支上每个请求都要跑一次。
-        // 上一轮 `warnedCaps.clear()` 被塞进那个函数，等于「一次告警」又变回「每请求一条」；
+        // `5b13636` 之前那行 clear 曾被塞进那个函数（现集合在 `9fb36f8` 起的 `config-warning.ts`），
         // 这条把 clear 放回 resetCachedWindows 就会红（enforceAuthAttemptLimitForHeaders 走的正是那条）。
         const warnings: string[] = [];
         const original = console.warn;
@@ -82,7 +83,7 @@ describe('auth attempt limits', () => {
 
     it('越界告警印用户填的原文，不是解析后的数字', () => {
         // `1e9` / `5e4` / `+5000` 这类写法 Number() 都收，但运维在 .env 里看到的是原文。
-        // 上一版 `:74` 印的是解析值：写 5e4 时报「配置 …=50000」，与紧邻的联合告警
+        // `4f44c87` 之前那一处印的是解析值：写 5e4 时报「配置 …=50000」，与紧邻的联合告警
         // 「配置值 5e4」互相打脸——同一份配置两条日志两种口径。
         resetAuthAttemptLimitForTests();
         const warnings: string[] = [];
@@ -97,7 +98,7 @@ describe('auth attempt limits', () => {
         assert.match(text, /VJ_AUTH_ATTEMPT_MAX=1e9 超出上界/);
         assert.match(text, /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=5e4 超出上界/);
         assert.doesNotMatch(text, /=1000000000 超出上界/);
-        // 原文进日志必须有长度上限。上一版的算术不对：喂 62 字符时不截断也只有 135 字符，
+        // 原文进日志必须有长度上限。`9fb36f8` 前一版的算术不对：喂 62 字符时不截断也只有 135 字符，
         // 断言 `< 200` 照样通过，等于这条从来没测过截断（而且空数组会让 every 恒真）。
         // 现在喂 200 个 9：不截断必然 >200，且先断明确实打出过一行，排除恒真。
         resetAuthAttemptLimitForTests();
@@ -121,7 +122,7 @@ describe('auth attempt limits', () => {
         console.warn = (...args: unknown[]) => twinWarnings.push(args.join(' '));
         try {
             // 两个值**前 24 字符不同**：这样「键含截断原文」的旧设计会报两行，
-            // 新设计报一行——上一轮这对夹具两边同色，分不清两种设计。
+            // 新设计报一行——`e9007e7` 之前这对夹具两边同色，分不清两种设计。
             readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '1'.repeat(40) + '1' });
             readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '2'.repeat(40) + '2' });
         } finally {
@@ -152,7 +153,7 @@ describe('auth attempt limits', () => {
             `乘积被倒推夹小却没有告警：${JSON.stringify(warnings)}`
         );
         // 报的必须是**最终生效**值：9000 合规但乘积爆表，实际生效的是倒推出来的 1。
-        // 上一版这里印的是联合夹取之前的 9000，与同一条消息末尾的「按 1 处理」自相矛盾。
+        // `1283aed` 之前这里印的是联合夹取之前的 9000，与同一条消息末尾的「按 1 处理」自相矛盾。
         assert.match(warnings.join('\n'), /配置值 9000/);
         // 印的必须是用户填的原文，不是 readPositiveInt 夹过的值：写 50000 时报「配置值 10000」
         // 会与他刚看到的那条「50000 超出上界 10000」互相打脸。

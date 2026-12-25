@@ -9,7 +9,7 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const scriptPath = join(repoRoot, 'scripts/smoke-hf-space-memory.mjs');
 
 /**
- * 穷举而不是黑名单：上一版只列了 0.0.0.0 / :: / example.com 三条字面，于是 0.0.0.1、
+ * 穷举而不是黑名单（白名单在 `1283aed` 写下）：更早只列了 0.0.0.0 / :: / example.com 三条字面，于是 0.0.0.1、
  * 任意公网 IP、任意域名发布全都静默通过。凡是形如 `<宿主>:<宿端口>:4783` 的写法，
  * 宿主一律必须是回环；方括号 IPv6 也要能取出宿主。
  *
@@ -41,7 +41,7 @@ function assertPublishShape(source) {
         '宿主发布地址必须显式钉在回环（要匹配 docker 参数那一项，不能只看 baseUrl）'
     );
     assert.match(source, /VJ_COMPOSE_DEPLOYMENT=true/, '必须声明这是 compose 式回环发布');
-    // 「绑址与发布地址一致」必须真的两边比：上一版一条硬要求 127.0.0.1、另一条却接受
+    // 「绑址与发布地址一致」必须真的两边比：`71852aa` 之前一条硬要求 127.0.0.1、另一条却接受
     // ::1/localhost，两者从不比较，于是 `[::1]` 发布 + `VJ_BIND_HOST=127.0.0.1` 也能全绿
     // ——本轮新增的 IPv6 正向片段正好就是这个形状，把自己的断言文案证伪了。
     const bindHost = source.match(/VJ_BIND_HOST=(?<host>[^'"\`,\s]+)/)?.groups?.host;
@@ -65,7 +65,7 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         // 入口闸（scripts/docker-entrypoint.mjs 的 assertContainerBindPolicy）在没有 APP_PASSWORD
         // 时只认「宿主机发布地址是回环」这一自我声明。这两个参数缺任何一个，容器直接拒绝启动，
         // 而 smoke:hf-space 不在 verify 的门禁表里（要真起 docker build，代价太高），
-        // 上一轮就是这么让它在门禁全绿的情况下整条恒红：这里做静态形状守卫兜住同类回归。
+        // `118f742` 之前它就是靠门禁全绿整条恒红的（守卫自己跑不到）；这里做静态形状守卫兜住同类回归。
         assertPublishShape(readFileSync(scriptPath, 'utf8'));
     });
 
@@ -92,7 +92,7 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
             ['删掉端口发布元组', base.replace('127.0.0.1:' + '$' + '{hostPort}:4783', 'no-publish')],
             ['追加一处 --publish 独立项', `${base}, '--publish', '0.0.0.0:4784:4784'`],
             // 这一条不走 `assertPublishShape`：那里早有一条「-p 元组必须是回环」的正则，公网夹具
-            // 全都会先栽在它上面，穷举白名单永远轮不到（上一版的自检就是这样空转的）。
+            // 全都会先栽在它上面，穷举白名单永远轮不到（`1283aed` 写的自检就是这样空转的，后由 `cc3da71` 摘线）。
             // 直接调穷举函数，它才是决定性断言。
             [
                 '穷举白名单必须独立拦下公网宿主',
@@ -115,7 +115,7 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
             );
         }
 
-        // 反向：合法的 IPv6 回环不能被误杀（上一版把 localhost 当公网名判红就是这种假红）。
+        // 反向：合法的 IPv6 回环不能被误杀（`8969732` 那版把 localhost 当公网名判红就是这种假红）。
         assert.doesNotThrow(() =>
             assertPublishShape(
                 render("['-p', `[::1]:@HP@:4783`, '-e', 'VJ_COMPOSE_DEPLOYMENT=true', '-e', 'VJ_BIND_HOST=[::1]']")
