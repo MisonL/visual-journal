@@ -107,9 +107,10 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
             const derived = Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax));
             if (globalMultiplier > derived) {
                 warnOnce(
-                    `[auth-attempt] ${env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER} 会让全局桶容量达到 ` +
-                        `${resolvedMax * globalMultiplier}，超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，` +
-                        `倍率按 ${derived} 处理。`
+                    `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=` +
+                        `${env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER}(默认) ` +
+                        `会让全局桶容量达到 ${resolvedMax * globalMultiplier}（每来源上限 ${resolvedMax}），` +
+                        `超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，倍率按 ${derived} 处理。`
                 );
                 return { globalMultiplier: Math.max(1, derived) };
             }
@@ -153,8 +154,10 @@ function resetCachedWindows(): void {
     cachedSignature = '';
     cachedGlobalWindow = null;
     cachedGlobalSignature = '';
+    // 必须在函数体内：上一版这行落在函数的右花括号之后，成了模块顶层语句，
+    // 只在 import 时执行一次——重置钩子根本没清去重集合（用例只是侥幸挑了没用过的字面量）。
+    warnedCaps.clear();
 }
-warnedCaps.clear();
 
 /** 来源桶的来源前缀：Agent 口与页面登录分开计数，避免脚本失败把同 IP 的用户锁在登录页。 */
 export type AuthAttemptScope = 'login' | 'agent';

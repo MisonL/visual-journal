@@ -32,14 +32,16 @@ describe('auth attempt limits', () => {
         console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
         try {
             for (let index = 0; index < 40; index += 1) {
-                readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '200000' });
+                // 用「不影响乘积」的两个键：max 一旦被夹到 100000，默认倍率 10 的乘积就会撞上
+                // 联合上界，多出一条倒推告警，这条用例数到的行数就与它要钉的行为无关了（CR 抓到）。
+                readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '200000000' });
                 readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '50000' });
             }
         } finally {
             console.warn = original;
         }
         assert.equal(warnings.length, 2, `两个越界键应各告警一次，实际 ${warnings.length} 行`);
-        assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_MAX=200000/);
+        assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_WINDOW_MS=200000000/);
         assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=50000/);
     });
 
@@ -70,7 +72,9 @@ describe('auth attempt limits', () => {
             VJ_AUTH_ATTEMPT_MAX: '100000',
             VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '10000'
         });
-        assert.ok(wide.max * wide.globalMultiplier <= 1_000_000, `联合容量越界：${wide.max * wide.globalMultiplier}`);
+        // 数字要跟实现同档（MAX_GLOBAL_BUCKET_CAPACITY=100_000）：钉 1e6 的话，把上限改成 999_999
+        // 也照样绿，这条就测不到它声称测的量。
+        assert.ok(wide.max * wide.globalMultiplier <= 100_000, `联合容量越界：${wide.max * wide.globalMultiplier}`);
         // 默认额度下倍率仍可自由放大到上界，联合上界不该把正常配置也夹掉。
         const normal = readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '500' });
         assert.equal(normal.globalMultiplier, 500);

@@ -32,7 +32,10 @@ function warnOnce(message: string): void {
     console.warn(message);
 }
 
-function readPositiveInt(raw: string | undefined, cap = MAX_CONFIG_REQUESTS): number | undefined {
+function readPositiveInt(
+    raw: string | undefined,
+    { cap = MAX_CONFIG_REQUESTS, name }: { cap?: number; name?: string } = {}
+): number | undefined {
     const value = raw?.trim();
     if (!value) return undefined;
     const parsed = Number(value);
@@ -47,7 +50,7 @@ function readPositiveInt(raw: string | undefined, cap = MAX_CONFIG_REQUESTS): nu
         // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
         // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
         // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
-        warnOnce(`[rate-limit] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
+        warnOnce(`[rate-limit] 配置 ${name ?? '未知键'}=${parsed} 超出上界 ${cap}，按上界处理。`);
         return cap;
     }
     return parsed;
@@ -66,8 +69,12 @@ export function readRequestRateLimitConfig(
 ): RequestRateLimitConfig | null {
     if (env.VJ_RATE_LIMIT_DISABLED?.trim() === '1') return null;
     return {
-        max: readPositiveInt(env.VJ_RATE_LIMIT_MAX) ?? DEFAULT_MAX_REQUESTS,
-        windowMs: readPositiveInt(env.VJ_RATE_LIMIT_WINDOW_MS, MAX_CONFIG_WINDOW_MS) ?? DEFAULT_WINDOW_MS
+        max: readPositiveInt(env.VJ_RATE_LIMIT_MAX, { name: 'VJ_RATE_LIMIT_MAX' }) ?? DEFAULT_MAX_REQUESTS,
+        windowMs:
+            readPositiveInt(env.VJ_RATE_LIMIT_WINDOW_MS, {
+                cap: MAX_CONFIG_WINDOW_MS,
+                name: 'VJ_RATE_LIMIT_WINDOW_MS'
+            }) ?? DEFAULT_WINDOW_MS
     };
 }
 
