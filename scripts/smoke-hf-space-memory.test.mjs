@@ -8,6 +8,26 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const scriptPath = join(repoRoot, 'scripts/smoke-hf-space-memory.mjs');
 
+/**
+ * 穷举而不是黑名单：上一版只列了 0.0.0.0 / :: / example.com 三条字面，于是 0.0.0.1、
+ * 任意公网 IP、任意域名发布全都静默通过。凡是形如 `<宿主>:<宿端口>:4783` 的写法，
+ * 宿主一律必须是回环；方括号 IPv6 也要能取出宿主。
+ *
+ * 单独抽出来是为了能被直接打红：`assertPublishShape` 里早有一条「-p 元组必须是回环」的
+ * 正则，任何公网夹具都会先栽在它上面，这一段永远轮不到（上一版的自检就是这样空转的）。
+ */
+function assertPublishHostsLoopback(source) {
+    const publishes = [...source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)];
+    for (const match of publishes) {
+        const host = match[1].replace(/^[\[`'"]|[\]`'"]$/g, '');
+        assert.ok(
+            host === '127.0.0.1' || host === '::1' || host === 'localhost',
+            `端口发布宿主必须是回环，实际写的是 ${match[0]}`
+        );
+    }
+    return publishes;
+}
+
 function assertPublishShape(source) {
     assert.match(source, /['"]-p['"]/, 'docker run 参数里要有 -p');
     assert.match(
@@ -29,17 +49,7 @@ function assertPublishShape(source) {
         if (loopbackAliases.has(declared) && loopbackAliases.has(host)) continue;
         assert.equal(declared, host, `声明的绑址 ${bindHost} 与端口发布宿主 ${match[1]} 不一致`);
     }
-    // 穷举而不是黑名单：上一版只列了 0.0.0.0 / :: / example.com 三条字面，于是 0.0.0.1、
-    // 任意公网 IP、任意域名发布全都静默通过。凡是形如 `<宿主>:<宿端口>:4783` 的写法，
-    // 宿主一律必须是回环；方括号 IPv6 也要能取出宿主。
-    const publishes = [...source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)];
-    for (const match of publishes) {
-        const host = match[1].replace(/^[\[`'"]|[\]`'"]$/g, '');
-        assert.ok(
-            host === '127.0.0.1' || host === '::1' || host === 'localhost',
-            `端口发布宿主必须是回环，实际写的是 ${match[0]}`
-        );
-    }
+    const publishes = assertPublishHostsLoopback(source);
     assert.ok(publishes.length >= 1, 'docker run 必须带一处端口发布');
     const publishFlags = (source.match(/['"`](?:-p|--publish)(?:=|['"`])/g) || []).length;
     assert.equal(publishFlags, 1, '只允许一处端口发布，追加一处就能绕过上面的逐条核对');
@@ -67,7 +77,7 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         const bypasses = [
             // 只换宿主段：base 已经把 @HP@ 渲染成字面 `${hostPort}`，带上它反而匹配不到。
             ['公网 IPv4 发布', base.replace('127.0.0.1:', '203.0.113.9:')],
-            ['0.0.0.1 这类旧黑名单漏掉的写法', base.replace('127.0.0.1', '0.0.0.1')],
+            ['0.0.0.1 这类旧黑名单漏掉的写法', base.replace('127.0.0.1:', '0.0.0.1:')],
             ['方括号公网 IPv6', base.replace('127.0.0.1:', '[2001:db8::1]:')],
             ['追加一处 --publish 内联公网', base + ", '--publish=0.0.0.0:4783:4783'"],
             ['删掉 compose 声明', base.replace("'VJ_COMPOSE_DEPLOYMENT=true', ", '')],
@@ -76,14 +86,23 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
             ['删掉 -p 参数', base.replace("'-p', ", '')],
             ['删掉端口发布元组', base.replace('127.0.0.1:' + '$' + '{hostPort}:4783', 'no-publish')],
             ['追加一处 --publish 独立项', `${base}, '--publish', '0.0.0.0:4784:4784'`],
-            // 一致性循环会先抛，穷举白名单在上一批夹具里永远轮不到：这条让绑址与发布宿主
-            // **同为公网**（一致性通过），逼白名单成为那条真正失败的断言。
+            // 这一条不走 `assertPublishShape`：那里早有一条「-p 元组必须是回环」的正则，公网夹具
+            // 全都会先栽在它上面，穷举白名单永远轮不到（上一版的自检就是这样空转的）。
+            // 直接调穷举函数，它才是决定性断言。
             [
-                '绑址与宿主同为公网（只有白名单能拦）',
-                base.replace('127.0.0.1', '203.0.113.9').replace('VJ_BIND_HOST=203.0.113.9', 'VJ_BIND_HOST=203.0.113.9')
+                '穷举白名单必须独立拦下公网宿主',
+                () =>
+                    assert.throws(() => assertPublishHostsLoopback(render("['-p', `203.0.113.9:@HP@:4783`]")), {
+                        message: /必须是回环/
+                    }),
+                'direct'
             ]
         ];
         for (const [label, source] of bypasses) {
+            if (typeof source === 'function') {
+                source();
+                continue;
+            }
             assert.throws(
                 () => assertPublishShape(source),
                 { message: /发布|绑址|端口|compose|-p/ },

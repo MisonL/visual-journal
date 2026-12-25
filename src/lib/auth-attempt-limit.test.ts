@@ -56,6 +56,30 @@ describe('auth attempt limits', () => {
         assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=50000/);
     });
 
+    it('关闭锁定的热路径不会把越界告警放回去', () => {
+        // `resetCachedWindows()` 在 VJ_AUTH_ATTEMPT_MAX=0 的关闭分支上每个请求都要跑一次。
+        // 上一轮 `warnedCaps.clear()` 被塞进那个函数，等于「一次告警」又变回「每请求一条」；
+        // 这条把 clear 放回 resetCachedWindows 就会红（enforceAuthAttemptLimitForHeaders 走的正是那条）。
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            const env = { VJ_AUTH_ATTEMPT_MAX: '0', VJ_AUTH_ATTEMPT_WINDOW_MS: '666000000000' };
+            const headers = new Headers({ 'x-forwarded-for': '203.0.113.77' });
+            for (let index = 0; index < 20; index += 1) {
+                enforceAuthAttemptLimitForHeaders(headers, env);
+            }
+        } finally {
+            console.warn = original;
+        }
+        assert.equal(
+            warnings.length,
+            1,
+            `关闭态每请求都在重放越界告警，实际 ${warnings.length} 行（去重被热路径清掉了）`
+        );
+        resetAuthAttemptLimitForTests();
+    });
+
     it('联合上界触发时也要出声，不能只改数值', () => {
         resetAuthAttemptLimitForTests();
         const warnings: string[] = [];
@@ -74,9 +98,11 @@ describe('auth attempt limits', () => {
             warnings.some((line) => /联合上界|倍率按/.test(line)),
             `乘积被倒推夹小却没有告警：${JSON.stringify(warnings)}`
         );
-        // 报的必须是夹后生效值：9000 没超过倍率上界，所以生效值就是 9000，联合上界再把它压到 1。
-        assert.match(warnings.join('\n'), /生效值 9000（配置值 9000）/);
-        assert.match(warnings.join('\n'), /倍率按 1 处理/);
+        // 报的必须是**最终生效**值：9000 合规但乘积爆表，实际生效的是倒推出来的 1。
+        // 上一版这里印的是联合夹取之前的 9000，与同一条消息末尾的「按 1 处理」自相矛盾。
+        assert.match(warnings.join('\n'), /配置值 9000/);
+        assert.match(warnings.join('\n'), /倍率按 1 生效/);
+        assert.doesNotMatch(warnings.join('\n'), /生效值 9000/);
         // 没配倍率时不能印出一个用户从没填过的 undefined。
         const unsetWarnings: string[] = [];
         const originalWarn = console.warn;
@@ -88,8 +114,23 @@ describe('auth attempt limits', () => {
             console.warn = originalWarn;
         }
         assert.ok(
-            unsetWarnings.some((line) => /未配，取默认/.test(line) && !/undefined/.test(line)),
+            unsetWarnings.some((line) => /未配或非法（按默认 10）/.test(line) && !/undefined/.test(line)),
             `默认倍率告警文案不对：${JSON.stringify(unsetWarnings)}`
+        );
+        // 非法输入（0 / 小数）也归到「未配或非法」，不能印成「配置值 0」让人以为 0 生效过。
+        resetAuthAttemptLimitForTests();
+        const badWarnings: string[] = [];
+        const badOriginal = console.warn;
+        console.warn = (...args: unknown[]) => badWarnings.push(args.join(' '));
+        try {
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '100000', VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '0.5' });
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '100000', VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '0' });
+        } finally {
+            console.warn = badOriginal;
+        }
+        assert.ok(
+            badWarnings.every((line) => /未配或非法/.test(line)),
+            `非法倍率被当成有效配置报出来：${JSON.stringify(badWarnings)}`
         );
     });
 

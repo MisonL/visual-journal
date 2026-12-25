@@ -85,11 +85,12 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     // 倍率的上界就是 MAX_GLOBAL_BUCKET_MULTIPLIER：越界夹到 10000 并告警（与 request-rate-limit
     // 同一方向：只放宽、不收紧）。不静默改写、也不回落默认 10——回落会把「求宽松」变成收紧，
     // 而 50000 原样生效又会让兜底桶撑到 max×50000 形同虚设，夹到 10000 是两者之间唯一自洽的解。
-    const globalMultiplier =
-        readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, {
-            cap: MAX_GLOBAL_BUCKET_MULTIPLIER,
-            name: 'VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER'
-        }) ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
+    // undefined = 未配或非法（0/负数/小数/非数字），这时生效的是默认值，不是用户填的那个串。
+    const configuredMultiplier = readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, {
+        cap: MAX_GLOBAL_BUCKET_MULTIPLIER,
+        name: 'VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER'
+    });
+    const requestedMultiplier = configuredMultiplier ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
     const resolvedMax = max === undefined ? DEFAULT_MAX_ATTEMPTS : max;
     // readPositiveInt 已经把越界夹到 MAX_GLOBAL_BUCKET_MULTIPLIER、把未配/非正数换成默认值，
     // 这里拿到的必然是正整数，不需要再兜一次 undefined。
@@ -105,22 +106,22 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
         // 静默变成 1，而 10001 反倒会告警——同一个文件里两种行为。
         ...(() => {
             const derived = Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax));
-            if (globalMultiplier > derived) {
-                // 打印的是**夹后生效值**，不是原始 env 串：写 50000 时生效的是 10000，
-                // 写 0/0.5/空串时生效的是默认 10——直接插 env 会把用户从没生效过的值报出来。
-                const configured = env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER;
-                const label =
-                    configured === undefined || configured.trim() === ''
-                        ? `${globalMultiplier}（未配，取默认）`
-                        : `${globalMultiplier}（配置值 ${configured.trim()}）`;
+            if (requestedMultiplier > derived) {
+                // 报的必须是**最终生效**的那个数。上一版把联合夹取之前的值写成「生效值」，
+                // 而走进这个分支就意味着它一定比实际生效值大（未配时报 10、实际是 1），
+                // 运维照日志排障会查错方向。
+                const effective = Math.max(1, derived);
                 warnOnce(
-                    `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER 生效值 ${label}，` +
-                        `每来源上限 ${resolvedMax} 时全局桶容量 ${resolvedMax * globalMultiplier} ` +
-                        `超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，倍率按 ${derived} 处理。`
+                    `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ` +
+                        (configuredMultiplier === undefined
+                            ? `未配或非法（按默认 ${DEFAULT_GLOBAL_BUCKET_MULTIPLIER}）`
+                            : `配置值 ${configuredMultiplier}`) +
+                        `，每来源上限 ${resolvedMax} 时全局桶容量 ${resolvedMax * requestedMultiplier} ` +
+                        `超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，倍率按 ${effective} 生效。`
                 );
-                return { globalMultiplier: Math.max(1, derived) };
+                return { globalMultiplier: effective };
             }
-            return { globalMultiplier };
+            return { globalMultiplier: requestedMultiplier };
         })()
     };
 }
