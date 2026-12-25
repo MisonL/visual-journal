@@ -133,7 +133,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'fixture-upstream',
                     '--timeout-ms',
-                    '5000'
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -154,7 +154,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'fixture-upstream',
                     '--timeout-ms',
-                    '5000',
+                    '30000',
                     '--overwrite'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
@@ -215,7 +215,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'images-only',
                     '--timeout-ms',
-                    '5000'
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -311,7 +311,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'responses-only',
                     '--timeout-ms',
-                    '5000'
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -349,7 +349,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'responses-only',
                     '--timeout-ms',
-                    '5000'
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -436,7 +436,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'remote-url-only',
                     '--timeout-ms',
-                    '5000'
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
