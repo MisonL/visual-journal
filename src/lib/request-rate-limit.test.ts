@@ -166,7 +166,7 @@ describe('consumeWriteRateLimit', () => {
     });
 
     it('小数上限不会被 floor 成 0 而把所有请求挡死', () => {
-        // max=0 时判定式是 recent.length >= 0，恒真——生成与两个写接口每一发都 429 且永不自愈。
+        // max=0 时判定式是 recent.length >= 0，恒真——生成与所有写接口每一发都 429 且永不自愈。
         assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '0.5' }), { max: 60, windowMs: 60_000 });
         assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '1.5' }), { max: 60, windowMs: 60_000 });
     });
@@ -184,6 +184,20 @@ describe('consumeWriteRateLimit', () => {
             generation.consume('203.0.113.123').allowed,
             true,
             '反馈侧把来源表打满，不该顺带把生成入口的新来源全挡掉'
+        );
+    });
+
+    it('单个来源超额不该把同 scope 的其他人一起锁死', () => {
+        // 被来源桶挡下的请求如果也记全局槽，一个 while 循环（或前端自动重试）灌满
+        // max×10 次就能让整条写接口对所有新用户 429——门槛比「伪造 5000 个来源」低一个量级。
+        const env = { VJ_RATE_LIMIT_MAX: '2', VJ_RATE_LIMIT_WINDOW_MS: '60000' };
+        for (let index = 0; index < 20; index += 1) {
+            consumeWriteRateLimit(headersFor('198.51.100.9'), 'feedback', env);
+        }
+        assert.equal(
+            consumeWriteRateLimit(headersFor('198.51.100.10'), 'feedback', env),
+            null,
+            '攻击者自己的超额不该耗尽全局兜底桶：新来源仍应放行'
         );
     });
 

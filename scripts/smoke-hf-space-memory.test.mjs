@@ -16,7 +16,16 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         // 上一轮就是这么让它在门禁全绿的情况下整条恒红：这里做静态形状守卫兜住同类回归。
         const source = readFileSync(scriptPath, 'utf8');
         assert.match(source, /['\"]-p['\"]/, 'docker run 参数里要有 -p');
-        assert.match(source, /127\.0\.0\.1:\$\{hostPort\}/, '宿主发布地址必须显式钉在回环');
+        assert.match(
+            source,
+            /127\.0\.0\.1:\$\{hostPort\}:4783/,
+            '宿主发布地址必须显式钉在回环（要匹配 docker 参数那一项，不能只看 baseUrl）'
+        );
+        assert.equal(
+            (source.match(/['\"]-p['\"]/g) || []).length,
+            1,
+            '只允许一处端口发布，追加一个 0.0.0.0 的 -p 会绕过上面那条断言'
+        );
         assert.match(source, /VJ_COMPOSE_DEPLOYMENT=true/, '必须声明这是 compose 式回环发布');
         assert.match(source, /VJ_BIND_HOST=127\.0\.0\.1/, '声明的绑址要与发布地址一致');
     });

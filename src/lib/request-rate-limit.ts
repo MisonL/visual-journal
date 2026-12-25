@@ -20,7 +20,8 @@ function readPositiveInt(raw: string | undefined): number | undefined {
     if (!value) return undefined;
     const parsed = Number(value);
     // 小数必须当没配：`VJ_RATE_LIMIT_MAX=0.5` 被 floor 成 0 之后，判定式是
-    // `recent.length >= 0`，恒真——生成与两个写接口每一发都 429 且永远不自愈。
+    // `recent.length >= 0`，恒真——生成与所有写接口（现四条，见 consumeWriteRateLimit）
+    // 每一发都 429 且永远不自愈。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) return undefined;
     return parsed;
 }
@@ -190,10 +191,14 @@ export function consumeWriteRateLimit(
     const globalPrecheck = global.wouldExceed(WRITE_GLOBAL_BUCKET_KEY);
     if (globalPrecheck.blocked) return { retryAfterSeconds: globalPrecheck.retryAfterSeconds };
     const decision = entry.window.consume(`${scope}:${clientKey}`);
-    // 无论这一发是被来源桶挡下还是放行，都要在全局桶记一笔：轮换伪造来源绕过来源桶
-    // 正是全局桶要兜的形状（口径同 auth-attempt-limit 与生成侧的 ×10 兜底）。
+    // 只有放行的一发才占全局槽：被来源桶挡下的请求再扣全局，等于让单个老实循环（或者一个
+    // 只会 while 重试的前端脚本）把整个 scope 的其他用户一起锁死——600 次就能做到，比修前
+    // 「伪造 5000 个来源灌满表」便宜一个量级。轮换来源的攻击者每一发都是放行分支，
+    // 照样会记进全局桶，反伪造的收益不受影响。口径与 generation-rate-limit.ts:85-89、
+    // src/app/api/images/route.ts:705-712 一致（被挡即返回，不扣全局）。
+    if (!decision.allowed) return { retryAfterSeconds: decision.retryAfterSeconds };
     global.consume(WRITE_GLOBAL_BUCKET_KEY);
-    return decision.allowed ? null : { retryAfterSeconds: decision.retryAfterSeconds };
+    return null;
 }
 
 const WRITE_GLOBAL_MULTIPLIER = 10;

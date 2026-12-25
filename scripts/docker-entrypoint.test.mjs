@@ -27,6 +27,25 @@ it('依自我声明放行无口令启动时必须留一行告警', () => {
     assert.equal(warnings.length, 1, '自我声明的豁免必须恰好落一条告警');
     assert.match(warnings[0], /VJ_COMPOSE_DEPLOYMENT/);
     assert.match(warnings[0], /network host|hostNetwork|宿主/);
+    // 旧名同样能拿到豁免，此时文案必须印真正生效的那个变量名：靠 GIP_* 起的服务如果
+    // 日志里只写 VJ_*，运维按提示去 grep 自己的环境会查无此键，「看得出是谁声明的」落空。
+    const legacy = [];
+    const originalWarn2 = console.warn;
+    console.warn = (...args) => legacy.push(args.join(' '));
+    try {
+        assert.doesNotThrow(() =>
+            assertContainerBindPolicy({
+                HOSTNAME: '0.0.0.0',
+                GIP_COMPOSE_DEPLOYMENT: 'true',
+                GIP_BIND_HOST: '127.0.0.1'
+            })
+        );
+    } finally {
+        console.warn = originalWarn2;
+    }
+    assert.equal(legacy.length, 1);
+    assert.match(legacy[0], /GIP_COMPOSE_DEPLOYMENT/, '告警要点名实际命中的变量名');
+    assert.match(legacy[0], /GIP_BIND_HOST/);
 });
 
 describe('Docker Compose access policy', () => {

@@ -12,6 +12,14 @@ const LOOPBACK_HOSTS = new Set(['localhost', '::1', '[::1]']);
  * `--env` 覆盖和用户 shell 里都可能仍写着旧名。镜像改名后这些配置不会自动
  * 跟着变，保留回退才能让老部署继续启动，而不是静默丢掉访问策略。
  */
+/** 与 readDeploymentEnv 同一条回退规则，但连实际命中的变量名一起返回（告警要说清是谁声明的）。 */
+function readDeploymentEnvName(env, name) {
+    const suffixedName = name.replace(/^VJ_/, 'GIP_');
+    const current = env[name];
+    if (current?.trim()) return { name, value: current };
+    return env[suffixedName]?.trim() ? { name: suffixedName, value: env[suffixedName] } : undefined;
+}
+
 function readDeploymentEnv(env, name) {
     const suffixedName = name.replace(/^VJ_/, 'GIP_');
     const current = env[name];
@@ -43,15 +51,16 @@ export function assertContainerBindPolicy(env = process.env) {
     // 的 `127.0.0.1:4783:4783` 与 `--network host` 在里面长得一模一样。唯一能表明的只有部署方
     // 自己的声明：compose 部署已经断言过宿主机发布地址是回环（下面那条检查），这里就放行；
     // 什么开关都没有的 `docker run` / k8s 拿不到这个信任，必须给访问码。
-    if (
-        readDeploymentEnv(env, 'VJ_COMPOSE_DEPLOYMENT')?.trim().toLowerCase() === 'true' &&
-        isLoopbackBindHost(readDeploymentEnv(env, 'VJ_BIND_HOST'))
-    ) {
+    const deployment = readDeploymentEnvName(env, 'VJ_COMPOSE_DEPLOYMENT');
+    const bindHost = readDeploymentEnvName(env, 'VJ_BIND_HOST');
+    if (deployment?.value?.trim().toLowerCase() === 'true' && isLoopbackBindHost(bindHost?.value)) {
         // 这份豁免完全建立在部署方自我声明上：容器里看不出宿主机到底怎么发的（--network host
         // 或 k8s hostNetwork 下，声明回环却把服务直接绑在宿主网卡上，闸门拿不到任何反证）。
         // 所以放行时必须留一行：出了问题要能看出是「谁声明的」，而不是静默当无事发生。
+        // 文案里印实际命中的变量名：靠旧名 GIP_* 拿到豁免的部署，按 VJ_* 去 grep 自己的
+        // 环境会查无此键，这条「看得出是谁声明的」就落空了。
         console.warn(
-            '[entrypoint] 依据 VJ_COMPOSE_DEPLOYMENT + VJ_BIND_HOST 的声明放行无口令启动：请确认宿主机确实只发布回环地址（--network host / hostNetwork 不适用这条豁免）。'
+            `[entrypoint] 依据 ${deployment.name} + ${bindHost.name} 的声明放行无口令启动：请确认宿主机确实只发布回环地址（--network host / hostNetwork 不适用这条豁免）。`
         );
         return;
     }

@@ -13,6 +13,18 @@ const headersFrom = (ip: string) => new Headers({ 'x-forwarded-for': ip });
 describe('auth attempt limits', () => {
     afterEach(() => resetAuthAttemptLimitForTests());
 
+    it('全局桶倍率收 0 并夹在合理区间内', () => {
+        // 0 的意图是收紧；按未配回落默认 10 反而给了最宽的一档，方向是 fail-open。
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '0' }).globalMultiplier, 1);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '-5' }).globalMultiplier, 10);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '25' }).globalMultiplier, 25);
+        assert.equal(
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: String(10 ** 12) }).globalMultiplier,
+            10_000,
+            '离谱的大值应当被夹住，而不是把兜底桶变成摆设'
+        );
+    });
+
     it('成功登录只清来源桶，不清全局兜底桶', () => {
         // 直连部署下来源桶可以靠伪造转发头每次换新（该文件自己也这么承认），全局桶是唯一
         // 还站得住的防线。若「任何一次成功」都把全局计数清零，撞库有效速率就变成

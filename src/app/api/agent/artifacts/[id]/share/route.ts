@@ -189,9 +189,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         // 槽的派生闸门，连带别的分享访客拿 503。此前这里只有鉴权，没有任何速率上限。
         const writeRate = consumeWriteRateLimit(request.headers, 'artifact-share');
         if (writeRate) {
-            return NextResponse.json(
-                { error: { code: 'rate_limited', message: '请求过于频繁，请稍后再试。' } },
-                { status: 429, headers: { 'retry-after': String(writeRate.retryAfterSeconds) } }
+            // 走 agentErrorResponse 而不是裸 JSON：同路由其它出口都带 X-Request-Id 与
+            // no-store，按契约解析的 Agent 客户端不该在这一条上看到另一种形状。
+            return agentErrorResponse(
+                new AgentApiError({
+                    code: 'rate_limited',
+                    message: '请求过于频繁，请稍后再试。',
+                    status: 429,
+                    retryable: true
+                }),
+                requestId
             );
         }
         const { id } = await params;
