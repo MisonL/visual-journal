@@ -23,6 +23,46 @@ describe('auth attempt limits', () => {
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0' }).max, 0);
     });
 
+    it('越界告警按值去重，且带得上变量名', () => {
+        // 配置读取在每个请求的热路径上（一次登录最多走到 4 次），逐请求 console.warn 会
+        // 在几分钟内冲光 300 条日志环；同时只打数值不按键名，运维不知道该查哪个变量。
+        resetAuthAttemptLimitForTests();
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            for (let index = 0; index < 40; index += 1) {
+                readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '200000' });
+                readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '50000' });
+            }
+        } finally {
+            console.warn = original;
+        }
+        assert.equal(warnings.length, 2, `两个越界键应各告警一次，实际 ${warnings.length} 行`);
+        assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_MAX=200000/);
+        assert.match(warnings.join('\n'), /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=50000/);
+    });
+
+    it('联合上界触发时也要出声，不能只改数值', () => {
+        resetAuthAttemptLimitForTests();
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            const config = readAuthAttemptConfig({
+                VJ_AUTH_ATTEMPT_MAX: '100000',
+                VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '9000'
+            });
+            assert.ok(config.max * config.globalMultiplier <= 100_000);
+        } finally {
+            console.warn = original;
+        }
+        assert.ok(
+            warnings.some((line) => /联合上界|倍率按/.test(line)),
+            `乘积被倒推夹小却没有告警：${JSON.stringify(warnings)}`
+        );
+    });
+
     it('倍率与次数的乘积也有联合上界', () => {
         // 各自封顶挡不住乘积：max 夹到 100000、倍率夹到 10000，乘起来是 1e9 个时间戳，
         // 全塞在同一个单键数组里，比被否掉的「未配回落」更宽。

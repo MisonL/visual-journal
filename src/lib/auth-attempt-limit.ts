@@ -22,10 +22,11 @@ const DEFAULT_GLOBAL_BUCKET_MULTIPLIER = 10;
 // 与 request-rate-limit 同档：次数超过十万、窗口超过一天都夹到上界并告警一次。
 const MAX_ATTEMPT_COUNT = 100_000;
 const MAX_ATTEMPT_WINDOW_MS = 86_400_000;
-// 桶容量是「每来源上限 × 倍率」的乘积，两边各自封顶还留着一个联合缺口：
-// 100000 × 10000 = 1e9 个时间戳全塞在同一个键的数组里（单键桶，聚合所有来源），
-// 比被否掉的「未配回落」更宽。所以派生出来的容量再夹一刀。
-const MAX_GLOBAL_BUCKET_CAPACITY = 1_000_000;
+// 桶容量是「每来源上限 × 倍率」的乘积，两边各自封顶仍留下 100000 × 10000 = 1e9 这个联合缺口：
+// 全局桶是**单键**桶，1e9 个时间戳全塞在一个数组里，而 `consume`/`wouldExceed` 每次都要整表
+// filter（`request-rate-limit.ts` 的同一实现），限流器自己就变成 DoS 放大器。因此派生容量再夹
+// 一刀，且这一刀取 100000 —— 与 `MAX_TRACKED_CLIENTS` 同量级，而不是随手取一个更大的数。
+const MAX_GLOBAL_BUCKET_CAPACITY = 100_000;
 const MAX_GLOBAL_BUCKET_MULTIPLIER = 10_000;
 // 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。
 function globalBucketKeyFor(scope: AuthAttemptScope): string {
@@ -36,13 +37,16 @@ function globalBucketKeyFor(scope: AuthAttemptScope): string {
 const warnedCaps = new Set<string>();
 function warnOnce(message: string): void {
     if (warnedCaps.has(message)) return;
+    // 值域只有运维写过的字面量（readPositiveInt 的入参一律来自 env，没有任何调用把请求可控
+    // 对象当 env 传进来），所以这个集合不会无界增长；真要出问题也是「将来谁把 header 拼成 env」，
+    // 那时它同时变成无界内存与日志注入，需要连带改。
     warnedCaps.add(message);
     console.warn(message);
 }
 
 function readPositiveInt(
     raw: string | undefined,
-    { allowZero = false, cap = MAX_ATTEMPT_COUNT }: { allowZero?: boolean; cap?: number } = {}
+    { allowZero = false, cap = MAX_ATTEMPT_COUNT, name }: { allowZero?: boolean; cap?: number; name?: string } = {}
 ) {
     const value = raw?.trim();
     if (!value) return undefined;
@@ -58,7 +62,8 @@ function readPositiveInt(
         // 与 request-rate-limit 同一条规则：越界往「更宽但仍有界」的方向夹。
         // 按未配回落会把刻意设大值求宽松的调用方（含 scripts/run-tests.mjs 预置的
         // VJ_RATE_LIMIT_MAX=1000000）反向收紧成默认额度，实测会造成整片假红。
-        warnOnce(`[auth-attempt] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
+        // 带上变量名：只打「配置值 200000 超出上界 100000」，运维不知道是哪一个键被夹了。
+        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${parsed} 超出上界 ${cap}，按上界处理。`);
         return cap;
     }
     return parsed;
@@ -71,8 +76,9 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
 } {
     // 0 表示显式关闭：共用出口 IP、或者就是不想被锁定的时候用。
     // 0 是文档里写明的「显式关闭」开关，必须原样收下；小数一律当没配（见 readPositiveInt）。
-    const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX, { allowZero: true });
-    // 倍率只收正整数：0 与负数按「未配」回落默认（与上面「越界夹到上界」是两件事：未配 = 用户没给出
+    const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX, { allowZero: true, name: 'VJ_AUTH_ATTEMPT_MAX' });
+    // 倍率只收正整数：0 与负数属「未配」（用户没给出可用意图），回落默认；这与上面「越界夹到
+    // 上界」（意图明确、只是数值过大）是两件事。绝不能把 0 夹成 1 或直接收下——全局桶是聚合
     // 所有来源的单键桶，×0 会让判定式变成 `recent.length >= 0` 恒真（锁死所有来源），×1 则
     // 严到「全站 15 分钟合计 10 次失败就锁完」，而写 0 的人多半是照邻条 VJ_AUTH_ATTEMPT_MAX=0
     // 理解成「关掉兜底」。上限只防手滑写成七位数把兜底变成摆设，不是功能边界。
@@ -80,19 +86,35 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     // 同一方向：只放宽、不收紧）。不静默改写、也不回落默认 10——回落会把「求宽松」变成收紧，
     // 而 50000 原样生效又会让兜底桶撑到 max×50000 形同虚设，夹到 10000 是两者之间唯一自洽的解。
     const globalMultiplier =
-        readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, { cap: MAX_GLOBAL_BUCKET_MULTIPLIER }) ??
-        DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
+        readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, {
+            cap: MAX_GLOBAL_BUCKET_MULTIPLIER,
+            name: 'VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER'
+        }) ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
     const resolvedMax = max === undefined ? DEFAULT_MAX_ATTEMPTS : max;
     // readPositiveInt 已经把越界夹到 MAX_GLOBAL_BUCKET_MULTIPLIER、把未配/非正数换成默认值，
     // 这里拿到的必然是正整数，不需要再兜一次 undefined。
     return {
         max: resolvedMax,
-        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS, { cap: MAX_ATTEMPT_WINDOW_MS }) || DEFAULT_WINDOW_MS,
-        // 联合上界：倍率本身合规、乘积也可能爆表（100000 × 10000），这里把乘积倒推回倍率。
-        globalMultiplier: Math.min(
-            globalMultiplier,
-            Math.max(1, Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax)))
-        )
+        windowMs:
+            readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS, {
+                cap: MAX_ATTEMPT_WINDOW_MS,
+                name: 'VJ_AUTH_ATTEMPT_WINDOW_MS'
+            }) || DEFAULT_WINDOW_MS,
+        // 联合上界：倍率与次数各自合规，乘积仍可能爆表，这里把乘积倒推回倍率。
+        // 这一刀同样必须出声（F1）：否则运维看到 `VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=10000`
+        // 静默变成 1，而 10001 反倒会告警——同一个文件里两种行为。
+        ...(() => {
+            const derived = Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax));
+            if (globalMultiplier > derived) {
+                warnOnce(
+                    `[auth-attempt] ${env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER} 会让全局桶容量达到 ` +
+                        `${resolvedMax * globalMultiplier}，超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，` +
+                        `倍率按 ${derived} 处理。`
+                );
+                return { globalMultiplier: Math.max(1, derived) };
+            }
+            return { globalMultiplier };
+        })()
     };
 }
 
@@ -132,6 +154,7 @@ function resetCachedWindows(): void {
     cachedGlobalWindow = null;
     cachedGlobalSignature = '';
 }
+warnedCaps.clear();
 
 /** 来源桶的来源前缀：Agent 口与页面登录分开计数，避免脚本失败把同 IP 的用户锁在登录页。 */
 export type AuthAttemptScope = 'login' | 'agent';

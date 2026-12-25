@@ -41,7 +41,7 @@ function readPositiveInt(raw: string | undefined, cap = MAX_CONFIG_REQUESTS): nu
     // 每一发都 429 且永远不自愈。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) return undefined;
     // 夹上界：`VJ_RATE_LIMIT_MAX=1e9` 会把闸变成摆设，`VJ_RATE_LIMIT_WINDOW_MS=1e12` 会让
-    // Retry-After 报出「三十一世纪」——宁可用默认也不要这种值。
+    // Retry-After 报出「三十一世纪」；这类值一律夹到上界并告警（见下面的夹取分支）。
     if (parsed > cap) {
         // **夹到上界，不是按未配回落**：测试跑手 `scripts/run-tests.mjs:23` 会把
         // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
@@ -257,10 +257,11 @@ function ensureWriteGlobalWindow(scope: string, config: RequestRateLimitConfig):
     return entry.window;
 }
 
-/** 测试用：丢弃写接口窗口的缓存实例（否则会跨用例串状态）。 */
+/** 测试用：丢弃写接口窗口的缓存实例与越界告警去重状态（否则用例会跨用例串状态）。 */
 export function resetWriteRateLimitWindowsForTests(): void {
     writeWindows.clear();
     writeGlobalWindows.clear();
+    warnedCaps.clear();
 }
 
 export function getRequestRateWindow(env: Record<string, string | undefined> = process.env): RequestRateWindow | null {
