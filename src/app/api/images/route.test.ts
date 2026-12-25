@@ -13,6 +13,7 @@ import {
     startStreamingImageUpstream
 } from './route-test-helpers';
 import { registerRouteTestLifecycle } from './route-test-setup';
+import { resetConfigWarningsForTests } from '@/lib/config-warning';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -27,6 +28,7 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
     });
 
     it('非法与越界都按有界处理并各打一条告警', () => {
+        resetConfigWarningsForTests();
         // 第 135 轮登记：这个旋钮此前既不在「有界上界」清单里，也不在任何告警口径里，
         // 写 `1e9` 就等于「上传尝试次数不设上限」，而这条防线是防撞刷的唯一入口。
         const warnings: string[] = [];
@@ -41,10 +43,21 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
             assert.equal(readUploadAttemptMax(), 500);
             process.env.VJ_UPLOAD_ATTEMPT_MAX = '';
             assert.equal(readUploadAttemptMax(), 30);
+            // `0` 与小数过去会原样落到窗口容量：max=0 意味着每一发都超限，整个上传接口
+            // 被一个手滑静默关死。现与另两个额度旋钮同档，按未配回落默认。
+            process.env.VJ_UPLOAD_ATTEMPT_MAX = '0';
+            assert.equal(readUploadAttemptMax(), 30);
+            process.env.VJ_UPLOAD_ATTEMPT_MAX = '0.5';
+            assert.equal(readUploadAttemptMax(), 30);
         } finally {
             console.warn = original;
         }
-        assert.equal(warnings.length, 2, `两个非法/越界值应各告警一次，实际 ${warnings.length} 行`);
+        // 键按「哪个旋钮 + 哪种处置」算：abc / 0 / 0.5 同属「非法」说一次，越界说一次。
+        assert.equal(
+            warnings.length,
+            2,
+            `非法与越界各应告警一次，实际 ${warnings.length} 行：${JSON.stringify(warnings)}`
+        );
         assert.match(warnings.join('\n'), /VJ_UPLOAD_ATTEMPT_MAX=abc/);
         assert.match(warnings.join('\n'), /VJ_UPLOAD_ATTEMPT_MAX=1000000000 超出上界/);
     });
