@@ -44,15 +44,16 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     // 0 表示显式关闭：共用出口 IP、或者就是不想被锁定的时候用。
     // 0 是文档里写明的「显式关闭」开关，必须原样收下；小数一律当没配（见 readPositiveInt）。
     const max = readPositiveInt(env.VJ_AUTH_ATTEMPT_MAX, { allowZero: true });
-    // 倍率收 0：0 的意图是「收紧到只留来源桶那么大」，按未配回落到默认 10 反而是最宽的，
-    // 方向错（allowZero 读进来再由下面的 Math.max 夹到 1，兜底桶不会比来源桶还小）。
-    // 上限只是防手滑写成七位数把兜底变成摆设，不是功能边界。
-    const globalMultiplier =
-        readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, { allowZero: true }) ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
+    // 倍率只收正整数：0 与负数一律按未配回落默认。绝不能把 0 夹成 1 或收下——全局桶是聚合
+    // 所有来源的单键桶，×0 会让判定式变成 `recent.length >= 0` 恒真（锁死所有来源），×1 则
+    // 严到「全站 15 分钟合计 10 次失败就锁完」，而写 0 的人多半是照邻条 VJ_AUTH_ATTEMPT_MAX=0
+    // 理解成「关掉兜底」。上限只防手滑写成七位数把兜底变成摆设，不是功能边界。
+    const globalMultiplier = readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER) ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
     return {
         max: max === undefined ? DEFAULT_MAX_ATTEMPTS : max,
         windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) || DEFAULT_WINDOW_MS,
-        globalMultiplier: Math.min(MAX_GLOBAL_BUCKET_MULTIPLIER, Math.max(1, globalMultiplier))
+        // 非正数已在 readPositiveInt 处回落默认，这里只夹上界（没有 Math.max(1,…) 的死分支）。
+        globalMultiplier: Math.min(MAX_GLOBAL_BUCKET_MULTIPLIER, globalMultiplier)
     };
 }
 

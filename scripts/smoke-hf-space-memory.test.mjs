@@ -18,7 +18,7 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         assert.match(source, /['\"]-p['\"]/, 'docker run 参数里要有 -p');
         assert.match(
             source,
-            /127\.0\.0\.1:\$\{hostPort\}:4783/,
+            /(?:^|[\s,[(])['"`]?-p['"`]?\s*,?\s*[`'"]?127\.0\.0\.1:\$\{hostPort\}:4783/,
             '宿主发布地址必须显式钉在回环（要匹配 docker 参数那一项，不能只看 baseUrl）'
         );
         assert.equal(
@@ -28,6 +28,13 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         );
         assert.match(source, /VJ_COMPOSE_DEPLOYMENT=true/, '必须声明这是 compose 式回环发布');
         assert.match(source, /VJ_BIND_HOST=127\.0\.0\.1/, '声明的绑址要与发布地址一致');
+        // 上面几条都绑字面文本，换成 `--publish=0.0.0.0:...` 就能既满足 -p 计数又不触发回环断言。
+        // 这条是语义兜底：任何非回环的端口发布形状都算回归（宿主侧 0.0.0.0 发布是本闸要防的形态）。
+        assert.doesNotMatch(
+            source,
+            /(?:0\.0\.0\.1|localhost):\$\{hostPort\}|[^.\w]0\.0\.0\.0:\$\{hostPort\}/,
+            '不允许出现任何非回环的宿主发布写法'
+        );
     });
 });
 

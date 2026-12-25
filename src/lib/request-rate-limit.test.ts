@@ -239,6 +239,9 @@ describe('consumeWriteRateLimit', () => {
 });
 
 describe('write windows 缓存隔离', () => {
+    // 两个钩子都要：只留 afterEach 等于靠「上一个 describe 恰好排在前面」维持隔离，
+    // 用例顺序一变就会跨 describe 串状态。
+    beforeEach(() => resetWriteRateLimitWindowsForTests());
     afterEach(() => resetWriteRateLimitWindowsForTests());
 
     it('每个 scope 的实例独立，且按配置签名重建', () => {

@@ -196,7 +196,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                     code: 'rate_limited',
                     message: '请求过于频繁，请稍后再试。',
                     status: 429,
-                    retryable: true
+                    retryable: true,
+                    // agentErrorResponse 只在 retryable **且**给了秒数时才落 Retry-After 头
+                    // （api-error-response.ts:477）：换成这个封装时漏掉秒数，等于把退避提示
+                    // 一起丢了，按契约重试的 Agent 客户端会立刻回打。
+                    retryAfterSeconds: writeRate.retryAfterSeconds
                 }),
                 requestId
             );

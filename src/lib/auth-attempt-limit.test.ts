@@ -14,8 +14,10 @@ describe('auth attempt limits', () => {
     afterEach(() => resetAuthAttemptLimitForTests());
 
     it('全局桶倍率收 0 并夹在合理区间内', () => {
-        // 0 的意图是收紧；按未配回落默认 10 反而给了最宽的一档，方向是 fail-open。
-        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '0' }).globalMultiplier, 1);
+        // 0 必须按未配回落，不能夹成 1：全局桶是聚合所有来源的单键桶，×1 = 全站 15 分钟
+        // 合计 10 次失败就锁掉所有登录，比不设还严；而写 0 的人多半是照 VJ_AUTH_ATTEMPT_MAX=0
+        // 理解成「关掉兜底」。
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '0' }).globalMultiplier, 10);
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '-5' }).globalMultiplier, 10);
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '25' }).globalMultiplier, 25);
         assert.equal(

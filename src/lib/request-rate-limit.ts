@@ -183,13 +183,22 @@ export function consumeWriteRateLimit(
         entry = { signature, window: new RequestRateWindow(config) };
         writeWindows.set(scope, entry);
     }
-    const global = ensureWriteGlobalWindow(scope, signature, config);
+    const global = ensureWriteGlobalWindow(scope, config);
     // scope 前缀本身就是不可伪造的边界（外部串顶多让自己的键长这样，跨不到别的 scope），
     // 这里的编码是防御性的：不让外部输入造出与内部键同形的键，将来加新 scope 时也不踩雷。
     const clientKey = encodeURIComponent(resolveClientKey(headers, readTrustedProxyHops(env)));
     // 全局桶先只读预检：已经打满时不该再白扣来源槽（否则受害者恢复后额度被吃空）。
     const globalPrecheck = global.wouldExceed(WRITE_GLOBAL_BUCKET_KEY);
-    if (globalPrecheck.blocked) return { retryAfterSeconds: globalPrecheck.retryAfterSeconds };
+    if (globalPrecheck.blocked) {
+        // 两桶都可能挡着时取较长的那个提示：按较短的回来还是 429，等于给了个假的退避时间
+        // （与 auth-attempt-limit.ts 本轮同一口径）。来源桶这里只读不算，不白扣受害者额度。
+        const sourcePrecheck = entry.window.wouldExceed(`${scope}:${clientKey}`);
+        return {
+            retryAfterSeconds: sourcePrecheck.blocked
+                ? Math.max(globalPrecheck.retryAfterSeconds, sourcePrecheck.retryAfterSeconds)
+                : globalPrecheck.retryAfterSeconds
+        };
+    }
     const decision = entry.window.consume(`${scope}:${clientKey}`);
     // 只有放行的一发才占全局槽：被来源桶挡下的请求再扣全局，等于让单个老实循环（或者一个
     // 只会 while 重试的前端脚本）把整个 scope 的其他用户一起锁死——600 次就能做到，比修前
@@ -205,7 +214,7 @@ const WRITE_GLOBAL_MULTIPLIER = 10;
 const WRITE_GLOBAL_BUCKET_KEY = '__global__';
 const writeGlobalWindows = new Map<string, { signature: string; window: RequestRateWindow }>();
 
-function ensureWriteGlobalWindow(scope: string, signature: string, config: RequestRateLimitConfig): RequestRateWindow {
+function ensureWriteGlobalWindow(scope: string, config: RequestRateLimitConfig): RequestRateWindow {
     const globalSignature = `${config.max * WRITE_GLOBAL_MULTIPLIER}:${config.windowMs}`;
     let entry = writeGlobalWindows.get(scope);
     if (!entry || entry.signature !== globalSignature) {
