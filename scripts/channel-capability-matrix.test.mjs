@@ -477,7 +477,9 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    it('requires explicit billable permission before it accepts a private output target', async () => {
+    // 显式上限：这几条今天不起上游探测，但脚本的 `--timeout-ms` 默认就是 30000，回归一旦变成
+    // 「先探测再拒」就会撞上 runner 默认 60 秒，红的时候同样只剩 `test timed out`。
+    it('requires explicit billable permission before it accepts a private output target', { timeout: 120_000 }, async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-non-billable-'));
         const outputPath = join(tempRoot, 'unverified.env');
         try {
@@ -494,7 +496,7 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    it('requires a separate confirmation flag before a billable capability matrix can run', async () => {
+    it('requires a separate confirmation flag before a billable capability matrix can run', { timeout: 120_000 }, async () => {
         const result = await runMatrix(['--base-url', 'http://127.0.0.1:9/v1', '--allow-billable'], {
             GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
         });
@@ -504,7 +506,7 @@ describe('channel capability matrix Skill script', () => {
         assert.equal(result.stdout.trim(), '');
     });
 
-    it('rejects a billable matrix without an API key before contacting the upstream', async () => {
+    it('rejects a billable matrix without an API key before contacting the upstream', { timeout: 120_000 }, async () => {
         const calls = [];
         const fixture = await startServer(
             createServer((request, response) => {
@@ -528,7 +530,7 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    it('rejects remote plain HTTP before starting any upstream probe', async () => {
+    it('rejects remote plain HTTP before starting any upstream probe', { timeout: 120_000 }, async () => {
         const result = await runMatrix(
             ['--base-url', 'http://images.internal.example.test/v1', '--allow-billable', '--confirm-billable'],
             { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
@@ -539,7 +541,7 @@ describe('channel capability matrix Skill script', () => {
         assert.equal(result.stdout.trim(), '');
     });
 
-    it('requires explicit confirmation before adding a remote plain HTTP allowlist', async () => {
+    it('requires explicit confirmation before adding a remote plain HTTP allowlist', { timeout: 120_000 }, async () => {
         const baseUrl = 'http://images.internal.example.test/v1';
         assert.throws(
             () =>
@@ -669,6 +671,12 @@ function closeServer(server) {
     });
 }
 
+// 子进程硬上限：脚本内部的 `--timeout-ms` 只约束「单次上游探测」，脚本自己卡在 spawn/stdio 上时
+// 那些计时器根本没在跑。没有这一层的话，先到的永远是 node:test 的外层上限，红的时候只剩一句
+// `test timed out`，拿不到退出码和 stderr 摘要——上一轮把外层预算抬到 180/120 秒也只是把这条
+// 路径挪后，没有补上「挂死时谁来收」的机制。
+const HARD_CHILD_KILL_MS = 150_000;
+
 function runMatrix(args, env) {
     return new Promise((resolveResult) => {
         const child = spawn(process.execPath, [matrixScript, ...args], {
@@ -689,11 +697,23 @@ function runMatrix(args, env) {
         child.stderr.on('data', (chunk) => {
             stderr += chunk;
         });
+        let killed = false;
+        const killer = setTimeout(() => {
+            killed = true;
+            child.kill('SIGKILL');
+        }, HARD_CHILD_KILL_MS);
+        killer.unref?.();
         child.once('error', () => {
+            clearTimeout(killer);
             resolveResult({ status: undefined, stdout, stderr });
         });
         child.once('close', (status) => {
-            resolveResult({ status: status ?? undefined, stdout, stderr });
+            clearTimeout(killer);
+            resolveResult({
+                status: status ?? undefined,
+                stdout,
+                stderr: killed ? `${stderr}\n[harness] 子进程超过 ${HARD_CHILD_KILL_MS}ms 硬上限被 SIGKILL` : stderr
+            });
         });
     });
 }
