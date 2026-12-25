@@ -36,12 +36,20 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'fixture-upstream',
                     '--timeout-ms',
-                    '5000'
+                    // 嵌套预算要按共享机器的实测负载留余量：本机负载 685 时 5000 毫秒会被
+                    // 直接打满，脚本以非零退出，用例只报「status !== 0」而看不出是超时。
+                    // 夹具是本地的假上游，放宽这个值不会让真回归变成通过（失败仍会体现在
+                    // report.ok / matrix 断言上）。
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
 
-            assert.equal(result.status, 0);
+            assert.equal(
+                result.status,
+                0,
+                `矩阵脚本非零退出（stderr 摘要）：${result.stderr.trim().slice(0, 300) || '（无输出）'}`
+            );
             assert.equal(result.stderr.trim(), '');
             assert.doesNotMatch(result.stdout, new RegExp(testApiKey));
             const report = JSON.parse(result.stdout);

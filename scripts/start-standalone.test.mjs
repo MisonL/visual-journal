@@ -2247,7 +2247,10 @@ async function waitForExit(child, timeoutMs = 8000) {
 }
 
 async function waitForText(filepath, expected) {
-    const deadline = Date.now() + 5000;
+    // 5 秒在共享机器上不够：负载 900 时 `spawn(node) → 子进程写 marker` 这段就要跑更久，
+    // 于是出现「单独复跑通过、整轮超时」的假红（实测两条信号用例这样红过）。
+    // 放宽的是**观察窗口**，不是行为本身：真的不写 marker（回归形状）仍然会超时变红。
+    const deadline = Date.now() + 30_000;
     for (;;) {
         const text = await readFile(filepath, 'utf8').catch(() => '');
         if (text === expected) return;

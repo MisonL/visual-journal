@@ -2361,7 +2361,7 @@ describe('entry guard wiring', () => {
         });
     }
 
-    it('import clean-standalone 不许动 cwd 下的产物树', async () => {
+    it('import clean-standalone 不许动 cwd 下的产物树', { timeout: 120_000 }, async () => {
         // 这一条不能用「无输出」判定：rm 本来就没输出，守卫被删掉时它会真的把仓库的
         // .next/standalone 删了，用例照样绿——既假阴又破坏现场。改成在临时 cwd 里跑，
         // 直接看那份产物还在不在。
@@ -2392,7 +2392,7 @@ describe('entry guard wiring', () => {
         }
     });
 
-    it('作为命令跑 clean-standalone 必须真删掉 standalone', async () => {
+    it('作为命令跑 clean-standalone 必须真删掉 standalone', { timeout: 120_000 }, async () => {
         // prebuild 全靠它清产物：守卫判假时构建会带着上一轮的旧 chunk 继续跑，门禁一个字都不红。
         const root = await mkdtemp(path.join(os.tmpdir(), 'gipc-clean-standalone-'));
         try {
