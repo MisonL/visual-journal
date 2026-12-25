@@ -37,7 +37,17 @@ function readPositiveInt(
     // 小数必须当没配：`VJ_RATE_LIMIT_MAX=0.5` 被 floor 成 0 之后，判定式是
     // `recent.length >= 0`，恒真——生成与所有写接口（现四条，见 consumeWriteRateLimit）
     // 每一发都 429 且永远不自愈。
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) return undefined;
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+        // 上一版这里直接 return undefined：写 `VJ_RATE_LIMIT_MAX=two` 静默回落默认 60，
+        // 运维从日志里查不到是这个键写错了。另两份读取器（auth-attempt-limit、
+        // images/route 的上传上限）在同样位置都有告警，只有这份没有——CHANGELOG 那句
+        // 「七个旋钮统一非法必告警」当时在这一个键上就不成立。
+        warnConfigOnce(
+            `rate-limit:invalid:${name ?? '未知键'}`,
+            `[rate-limit] 配置 ${name ?? '未知键'}=${shown(raw)} 不是正整数，按未配处理`
+        );
+        return undefined;
+    }
     // 夹上界：`VJ_RATE_LIMIT_MAX=1e9` 会把闸变成摆设，`VJ_RATE_LIMIT_WINDOW_MS=1e12` 会让
     // Retry-After 报出「三十一世纪」；这类值一律夹到上界并告警（见下面的夹取分支）。
     if (parsed > cap) {
