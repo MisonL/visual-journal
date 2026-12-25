@@ -2423,13 +2423,17 @@ describe('entry guard wiring', () => {
         // 会静默变绿；现在它会打一行汇总，正半按这行钉。
         ['scripts/check-node-syntax.mjs', 'Syntax check finished']
     ]) {
-        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 55_000 }, async () => {
+        // 预算按共享机器的实测负载放宽：这三个脚本本身跑完只要 1–2 秒，但在负载 190+ 的
+        // 机器上光是 `node --import tsx` 起进程就能吃掉 30 秒（实测：同一用例在负载 194 下
+        // 30.25 秒超时、单独复跑与低负载下都通过）。断言内容不变，只给进程启动留余量——
+        // 卡住不放这类真问题仍会被 120 秒上限和下面的退出码断言抓住。
+        it(`作为命令跑 ${rel} 必须真的动起来`, { timeout: 120_000 }, async () => {
             // 守卫判假时这两个会「零输出、退出码 0」，门禁读到的是通过：正半必须单独钉。
             const script = path.join(repoRoot, rel);
             const args = expect === 'tsx' ? ['--import', 'tsx', script] : [script, '--help'];
             // 子进程预算必须明显小于 CI 的 --test-timeout=60000：外层先到会做成一条
             // 「test timed out」的红，断言根本没机会说话。实测这个冒烟只要 1.2 秒。
-            const result = await runNode(args, repoRoot, { timeoutMs: 30_000 });
+            const result = await runNode(args, repoRoot, { timeoutMs: 60_000 });
             const output = (result.stdout + result.stderr).trim();
 
             // 要挡的形状是「守卫判假 → 零输出、退出码 0」：门禁会把它读成通过。
