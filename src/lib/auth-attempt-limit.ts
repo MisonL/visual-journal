@@ -19,13 +19,19 @@ const limitLogThrottle = createLogThrottle();
 // 全局兜底桶的容量 = 每来源上限 × 这个倍率。默认 10；共用出口 IP 的部署被整站锁住时，
 // 可以只调大它（而不是把防撞库整个关掉——VJ_AUTH_ATTEMPT_MAX=0 是关全部）。
 const DEFAULT_GLOBAL_BUCKET_MULTIPLIER = 10;
+// 与 request-rate-limit 同档：次数超过十万、窗口超过一天都按未配处理。
+const MAX_ATTEMPT_COUNT = 100_000;
+const MAX_ATTEMPT_WINDOW_MS = 86_400_000;
 const MAX_GLOBAL_BUCKET_MULTIPLIER = 10_000;
 // 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。
 function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
 }
 
-function readPositiveInt(raw: string | undefined, { allowZero = false }: { allowZero?: boolean } = {}) {
+function readPositiveInt(
+    raw: string | undefined,
+    { allowZero = false, cap = MAX_ATTEMPT_COUNT }: { allowZero?: boolean; cap?: number } = {}
+) {
     const value = raw?.trim();
     if (!value) return undefined;
     const parsed = Number(value);
@@ -33,6 +39,15 @@ function readPositiveInt(raw: string | undefined, { allowZero = false }: { allow
     // 安全闸不该因为配错方向而 fail-open，非整数一律当没配、退回默认值。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) return undefined;
     if (parsed === 0 && !allowZero) return undefined;
+    // `VJ_AUTH_ATTEMPT_MAX=1e9` 等于没有上限，`WINDOW_MS=1e12` 会让 Retry-After 报出「三十一世纪」：
+    // 超出上界一律按未配处理，宁可回落默认也不要一个名存实亡的闸。
+    if (parsed > cap) {
+        // 与 request-rate-limit 同一条规则：越界往「更宽但仍有界」的方向夹。
+        // 按未配回落会把刻意设大值求宽松的调用方（含 scripts/run-tests.mjs 预置的
+        // VJ_RATE_LIMIT_MAX=1000000）反向收紧成默认额度，实测会造成整片假红。
+        console.warn(`[auth-attempt] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
+        return cap;
+    }
     return parsed;
 }
 
@@ -48,12 +63,17 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
     // 所有来源的单键桶，×0 会让判定式变成 `recent.length >= 0` 恒真（锁死所有来源），×1 则
     // 严到「全站 15 分钟合计 10 次失败就锁完」，而写 0 的人多半是照邻条 VJ_AUTH_ATTEMPT_MAX=0
     // 理解成「关掉兜底」。上限只防手滑写成七位数把兜底变成摆设，不是功能边界。
-    const globalMultiplier = readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER) ?? DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
+    // 倍率的上界就是 MAX_GLOBAL_BUCKET_MULTIPLIER：越界按未配回落默认 10（与 request-rate-limit
+    // 同一「越界即未配」处理），不用 Math.min 静默改写用户填的值——50000 这种数会把兜底桶
+    // 撑到 max×50000，等于把「兜底」变成摆设，而用户以为自己在收紧。
+    const globalMultiplier =
+        readPositiveInt(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER, { cap: MAX_GLOBAL_BUCKET_MULTIPLIER }) ??
+        DEFAULT_GLOBAL_BUCKET_MULTIPLIER;
     return {
         max: max === undefined ? DEFAULT_MAX_ATTEMPTS : max,
-        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS) || DEFAULT_WINDOW_MS,
-        // 非正数已在 readPositiveInt 处回落默认，这里只夹上界（没有 Math.max(1,…) 的死分支）。
-        globalMultiplier: Math.min(MAX_GLOBAL_BUCKET_MULTIPLIER, globalMultiplier)
+        windowMs: readPositiveInt(env.VJ_AUTH_ATTEMPT_WINDOW_MS, { cap: MAX_ATTEMPT_WINDOW_MS }) || DEFAULT_WINDOW_MS,
+        // 上界已在 readPositiveInt 处按「越界即未配」处理，这里原样透出（没有 Math.max(1,…) 死分支）。
+        globalMultiplier
     };
 }
 

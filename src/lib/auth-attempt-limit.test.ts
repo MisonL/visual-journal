@@ -13,6 +13,16 @@ const headersFrom = (ip: string) => new Headers({ 'x-forwarded-for': ip });
 describe('auth attempt limits', () => {
     afterEach(() => resetAuthAttemptLimitForTests());
 
+    it('离谱的次数/窗口夹到有界上界，合法的大窗口不被误杀', () => {
+        // 1e9 次等于没有上限，1e12 毫秒窗口会让 Retry-After 报出「三十一世纪」。
+        // 越界往「更宽但仍有界」的方向夹：按未配回落会把刻意设大值求宽松的调用方反向收紧。
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '1000000000' }).max, 100_000);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '3600000' }).windowMs, 3_600_000);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '1000000000000' }).windowMs, 86_400_000);
+        // 0 仍是文档写明的显式关闭开关，不能被上界逻辑一起吃掉。
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0' }).max, 0);
+    });
+
     it('全局桶倍率只收正整数，0 按未配回落并夹住上界', () => {
         // 0 必须按未配回落，不能夹成 1：全局桶是聚合所有来源的单键桶，×1 = 全站 15 分钟
         // 合计 10 次失败就锁掉所有登录，比不设还严；而写 0 的人多半是照 VJ_AUTH_ATTEMPT_MAX=0
@@ -20,10 +30,11 @@ describe('auth attempt limits', () => {
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '0' }).globalMultiplier, 10);
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '-5' }).globalMultiplier, 10);
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '25' }).globalMultiplier, 25);
+        // 越界往「更宽但仍有界」的方向夹（与 request-rate-limit 同一处理）：按未配回落会把
+        // 刻意设大值求宽松的调用方反向收紧——实测那样会让整轮 npm test 红出 33 条 429。
         assert.equal(
             readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: String(10 ** 12) }).globalMultiplier,
-            10_000,
-            '离谱的大值应当被夹住，而不是把兜底桶变成摆设'
+            10_000
         );
     });
 

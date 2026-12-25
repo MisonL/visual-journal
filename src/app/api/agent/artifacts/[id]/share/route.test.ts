@@ -1,4 +1,5 @@
 import { POST } from './route';
+import { resetAgentStateStoreForTests } from '@/lib/agent-state-runtime';
 import { resetWriteRateLimitWindowsForTests } from '@/lib/request-rate-limit';
 import { NextRequest } from 'next/server';
 import assert from 'node:assert/strict';
@@ -30,6 +31,7 @@ function shareRequest(id: string): NextRequest {
 
 describe('POST /api/agent/artifacts/[id]/share 的写速率闸', () => {
     const saved = {
+        workbenchRoot: process.env.WORKBENCH_ROOT,
         token: process.env.AGENT_API_TOKEN,
         max: process.env.VJ_RATE_LIMIT_MAX,
         window: process.env.VJ_RATE_LIMIT_WINDOW_MS,
@@ -41,6 +43,9 @@ describe('POST /api/agent/artifacts/[id]/share 的写速率闸', () => {
         // 状态后端钉成内存并把工作根指向临时目录：这条路由正常路径会做 16MB scrypt 并落盘，
         // 单元测试不该碰真库真盘（也会因派生闸门只有 2 个槽而在并发套件里抖出假红）。
         process.env.AGENT_STATE_BACKEND = 'memory';
+        // 状态 store 是进程内缓存，且 backend 变了会硬抛（agent-state-runtime.ts:164-168）：
+        // 不显式重置，就等于把本文件押在「它前面恰好没人建过 sqlite 缓存」上。
+        await resetAgentStateStoreForTests();
         process.env.WORKBENCH_ROOT = tempRoot;
         process.env.AGENT_API_TOKEN = TOKEN;
         process.env.VJ_RATE_LIMIT_MAX = '1';
@@ -48,6 +53,10 @@ describe('POST /api/agent/artifacts/[id]/share 的写速率闸', () => {
         resetWriteRateLimitWindowsForTests();
     });
     afterEach(async () => {
+        // WORKBENCH_ROOT 必须在删临时目录之前还原：留着它，后面任何用例在「已删掉的工作根」上
+        // 解析路径，红得看不出原因。
+        if (saved.workbenchRoot === undefined) delete process.env.WORKBENCH_ROOT;
+        else process.env.WORKBENCH_ROOT = saved.workbenchRoot;
         if (saved.backend === undefined) delete process.env.AGENT_STATE_BACKEND;
         else process.env.AGENT_STATE_BACKEND = saved.backend;
         if (saved.window === undefined) delete process.env.VJ_RATE_LIMIT_WINDOW_MS;
@@ -57,6 +66,7 @@ describe('POST /api/agent/artifacts/[id]/share 的写速率闸', () => {
         if (saved.max === undefined) delete process.env.VJ_RATE_LIMIT_MAX;
         else process.env.VJ_RATE_LIMIT_MAX = saved.max;
         resetWriteRateLimitWindowsForTests();
+        await resetAgentStateStoreForTests();
         if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
         tempRoot = '';
     });

@@ -7,6 +7,10 @@
 const DEFAULT_MAX_REQUESTS = 60;
 const DEFAULT_WINDOW_MS = 60_000;
 export const MAX_TRACKED_CLIENTS = 5_000;
+// 配置上界分两档：每窗口请求数取到十万已远超任何真实额度；窗口按「一天」封顶，
+// 否则 `VJ_RATE_LIMIT_WINDOW_MS=86400000` 这类合法值会被同一个上限误杀。
+const MAX_CONFIG_REQUESTS = 100_000;
+const MAX_CONFIG_WINDOW_MS = 86_400_000;
 
 export type RequestRateLimitConfig = {
     max: number;
@@ -15,7 +19,12 @@ export type RequestRateLimitConfig = {
 
 export type RequestRateLimitDecision = { allowed: true } | { allowed: false; retryAfterSeconds: number };
 
-function readPositiveInt(raw: string | undefined): number | undefined {
+/**
+ * 读一个正整数上限。注意 `Number()` 也认 '0x10'→16、'1e3'→1000 这类写法，这里只保证
+ * 「非正数与非整数按未配」，没有做十进制字面量白名单；`auth-attempt-limit.ts` 里的同名
+ * 函数是各自文件里的副本（同样宽松），改动时要两处一起看。
+ */
+function readPositiveInt(raw: string | undefined, cap = MAX_CONFIG_REQUESTS): number | undefined {
     const value = raw?.trim();
     if (!value) return undefined;
     const parsed = Number(value);
@@ -23,6 +32,16 @@ function readPositiveInt(raw: string | undefined): number | undefined {
     // `recent.length >= 0`，恒真——生成与所有写接口（现四条，见 consumeWriteRateLimit）
     // 每一发都 429 且永远不自愈。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) return undefined;
+    // 夹上界：`VJ_RATE_LIMIT_MAX=1e9` 会把闸变成摆设，`VJ_RATE_LIMIT_WINDOW_MS=1e12` 会让
+    // Retry-After 报出「三十一世纪」——宁可用默认也不要这种值。
+    if (parsed > cap) {
+        // **夹到上界，不是按未配回落**：测试跑手 `scripts/run-tests.mjs:23` 会把
+        // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
+        // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
+        // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
+        console.warn(`[rate-limit] 配置值 ${parsed} 超出上界 ${cap}，按上界处理。`);
+        return cap;
+    }
     return parsed;
 }
 
@@ -40,7 +59,7 @@ export function readRequestRateLimitConfig(
     if (env.VJ_RATE_LIMIT_DISABLED?.trim() === '1') return null;
     return {
         max: readPositiveInt(env.VJ_RATE_LIMIT_MAX) ?? DEFAULT_MAX_REQUESTS,
-        windowMs: readPositiveInt(env.VJ_RATE_LIMIT_WINDOW_MS) ?? DEFAULT_WINDOW_MS
+        windowMs: readPositiveInt(env.VJ_RATE_LIMIT_WINDOW_MS, MAX_CONFIG_WINDOW_MS) ?? DEFAULT_WINDOW_MS
     };
 }
 
@@ -175,8 +194,6 @@ export function consumeWriteRateLimit(
         writeGlobalWindows.clear();
         return null;
     }
-    // 只收正整数：`Number()` 会认 '0x10'→16、'1e3'→1000 这类写法（与 auth 侧同一实现，
-    // 跨文件一致），要按十进制白名单另行收紧。
     const signature = `${config.max}:${config.windowMs}`;
     let entry = writeWindows.get(scope);
     if (!entry || entry.signature !== signature) {

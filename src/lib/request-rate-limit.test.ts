@@ -165,6 +165,19 @@ describe('consumeWriteRateLimit', () => {
         );
     });
 
+    it('离谱的配置值按未配处理，不会把闸变成摆设或报出天方夜谭的退避', () => {
+        // max=1e9 等于没有上限；window=1e12 会让 Retry-After 报「三十一世纪」。
+        // 越界一律夹到上界，不按未配回落：`scripts/run-tests.mjs:23` 会把 VJ_RATE_LIMIT_MAX
+        // 预置成 1000000（意图是「整套测试不要限流」），回落默认等于把它收成 60，
+        // 实测让整轮 npm test 红出 33 条 429。宽松方向夹取才不会再伤到这类调用方。
+        assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '1000000' })?.max, 100_000);
+        assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '1000000000' })?.max, 100_000);
+        assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '5000' })?.max, 5000);
+        assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '1000000000000' })?.windowMs, 86_400_000);
+        // 窗口按「一天」封顶，合法的大窗口不能被同一个上限误杀。
+        assert.equal(readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '3600000' })?.windowMs, 3_600_000);
+    });
+
     it('小数上限不会被 floor 成 0 而把所有请求挡死', () => {
         // max=0 时判定式是 recent.length >= 0，恒真——生成与所有写接口每一发都 429 且永不自愈。
         assert.deepEqual(readRequestRateLimitConfig({ VJ_RATE_LIMIT_MAX: '0.5' }), { max: 60, windowMs: 60_000 });

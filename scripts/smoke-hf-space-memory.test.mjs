@@ -30,14 +30,17 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         assert.match(source, /VJ_BIND_HOST=127\.0\.0\.1/, '声明的绑址要与发布地址一致');
         // 上面几条都绑字面文本，换成 `--publish=0.0.0.0:...` 就能既满足 -p 计数又不触发回环断言。
         // 这条是语义兜底：任何非回环的端口发布形状都算回归（宿主侧 0.0.0.0 发布是本闸要防的形态）。
-        // 端口发布只有 docker 参数里那一处，任何「<非回环>:<端口>:4783」形态都算回归。
-        // 不再把 localhost 列进黑名单——它是回环名，而且脚本的 baseUrl 用它也合法，
-        // 绑进断言只会造出与「宿主发布」无关的假红。
-        assert.doesNotMatch(
-            source,
-            /[^.\w\d](0\.0\.0\.0|::|[a-z0-9.-]+\.example\.com):[\w$'"{}]*:?4783/,
-            '不允许出现非回环的宿主端口发布写法'
-        );
+        // 语义兜底不能写成「几个坏字面的黑名单」——上一版正是这样，只列了 0.0.0.0/::/example.com，
+        // 于是 0.0.0.1、任意公网 IP、任意域名发布全都能静默通过。改成穷举法：源码里凡是形如
+        // `<宿主>:<宿端口>:<容器端口 4783>` 的发布写法，宿主一律必须是 127.0.0.1；
+        // 顺手把 `-p`/`--publish` 两种拼法都算进来，避免换写法绕过计数。
+        const publishes = [...source.matchAll(/([\w.:-]+):[^:,\s]*:4783/g)];
+        for (const match of publishes) {
+            assert.equal(match[1], '127.0.0.1', `端口发布宿主必须是回环，实际写的是 ${match[0]}`);
+        }
+        assert.ok(publishes.length >= 1, 'docker run 必须带一处端口发布');
+        const publishFlags = (source.match(/['"](?:-p|--publish)['"]/g) || []).length;
+        assert.equal(publishFlags, 1, '只允许一处端口发布，追加一处就能绕过上面的逐条核对');
     });
 });
 

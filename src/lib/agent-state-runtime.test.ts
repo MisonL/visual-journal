@@ -17,6 +17,16 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+/** 连续微任务轮次：重等必须经过真定时器，而定时器排在所有微任务之后，所以用它赛跑可以在
+ * 不受事件循环饥饿影响的前提下区分「立即返回」与「再等一轮上限」。 */
+function microTaskTurns(turns: number): Promise<void> {
+    let chain = Promise.resolve();
+    for (let index = 0; index < turns; index += 1) {
+        chain = chain.then(() => undefined);
+    }
+    return chain;
+}
+
 afterEach(async () => {
     resetStartupRecoveryWaitMsForTests();
     setAgentStateStoreFactoryForTests(undefined);
@@ -174,13 +184,17 @@ describe('agent-state-runtime recovery scheduling', () => {
         const settledInTime = await Promise.race([ready.then(() => true), delay(2000).then(() => false)]);
         assert.equal(store.recoveryCalls, 1, '定期恢复不能另起一轮');
         assert.equal(settledInTime, true, '等待要有上限');
-        assert.equal(readySettled, true, '等待要有上限');
         // 后续请求不能再逐个重等一遍：第二次就绪检查要立刻返回，且不再重复告警。
         const secondReady = ensureAgentStateStoreReady(env, new Date('2026-05-12T00:00:00.000Z'));
-        // 10 毫秒的窗口同样是负载敏感的调度赌注；这里真正钉住「不再重等」的是下面的告警只有一条
-        // （重等就会再超时、再告警），窗口本身放宽到 1 秒。
-        const settledQuickly = await Promise.race([secondReady.then(() => true), delay(1000).then(() => false)]);
-        assert.equal(settledQuickly, true, '超时后的就绪检查不能再次等待启动恢复');
+        // 「不再重等」不能用墙钟窗口去测：放宽到 1 秒之后，「又等满 10 毫秒上限」这类回归
+        // 永远测不出来（窗口恒真）；而 10 毫秒的窗口在高负载下又会假红。改成与微任务轮次赛跑——
+        // 重等必然要经过一次真定时器，定时器排在所有微任务之后，所以几十轮微任务就能把
+        // 「立即返回」与「再等一轮上限」分开，且不受事件循环饥饿影响。
+        const secondOutcome = await Promise.race([
+            secondReady.then(() => 'now'),
+            microTaskTurns(40).then(() => 'later')
+        ]);
+        assert.equal(secondOutcome, 'now', '超时后的就绪检查不能再次等待启动恢复');
         const timeoutWarnings = readAppLogEntries().filter(
             (entry) => entry.level === 'warn' && entry.message.includes('等待启动恢复超时')
         );

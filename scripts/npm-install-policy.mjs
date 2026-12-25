@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 
-import { spawnSync } from 'node:child_process';
 import { isMainModule } from './command-center-utils.mjs';
+import { spawnSync } from 'node:child_process';
 
 export const STRICT_ALLOW_SCRIPTS_CONFIG_KEY = 'strict-allow-scripts';
 export const NPM_INSTALL_POLICY_CHECK_COMMAND = 'npm run npm-install-policy:check';
-// `npm ci --help` 本身要启动一次 npm：本机空闲实测 5.3s，和测试套件并行时能超过 10s。
-// 这项检查只需要跑完，不需要快，预算给足才不会被机器负载偶发打成 ETIMEDOUT。
-const NPM_HELP_TIMEOUT_MS = 30_000;
+// `npm ci --help` 本身要启动一次 npm：本机空闲实测 5.3s，和测试套件并行时能超过 10s，
+// 共享机器负载 280+ 时实测连 30 秒预算都会被打成 ETIMEDOUT（单独复跑同样失败，非代码缺陷）。
+// 这项检查只需要跑完，不需要快，预算给足才不会被机器负载偶发打成假红。
+const NPM_HELP_TIMEOUT_MS = 120_000;
 
 function npmCommand(platform = process.platform) {
     return platform === 'win32' ? 'npm.cmd' : 'npm';

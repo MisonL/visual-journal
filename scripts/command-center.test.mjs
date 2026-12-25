@@ -2299,7 +2299,7 @@ function readRequestText(request) {
     });
 }
 
-describe('entry guard wiring', () => {
+describe('entry guard wiring', { timeout: 900_000 }, () => {
     const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
     const runNode = (args, cwd, options = {}) =>
         new Promise((resolve) => {
@@ -2461,8 +2461,9 @@ describe('entry guard wiring', () => {
         });
     }
 
-    it('作为命令跑 check-install-script-policy 必须真出报告', async () => {
-        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 60_000 });
+    it('作为命令跑 check-install-script-policy 必须真出报告', { timeout: 150_000 }, async () => {
+        // 同一个规则：子进程必须比用例显式上限先到期，否则红的时候只有一句 test timed out。
+        const result = await runNode(['scripts/check-install-script-policy.mjs'], repoRoot, { timeoutMs: 120_000 });
 
         assert.equal(result.code, 0, `真跑退出码 ${result.code}：${result.stderr.slice(0, 200)}`);
         assert.match(result.stdout, /"ok"/, '守卫判假时这里一个字都不会打，退出码却还是 0');
