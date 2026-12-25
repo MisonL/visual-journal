@@ -18,157 +18,164 @@ const testApiKey = 'test-upstream-token';
 const testResponsesModel = 'gpt-5.4';
 
 describe('channel capability matrix Skill script', () => {
-    it('writes a private directly usable channel configuration after all modes pass', { timeout: 90_000 }, async () => {
-        const fixture = await startServer(createFixtureServer());
-        const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-'));
-        const outputPath = join(tempRoot, 'channel.env');
-        try {
-            const result = await runMatrix(
-                [
-                    '--base-url',
-                    `${fixture.baseUrl}/v1`,
-                    '--responses-model',
-                    testResponsesModel,
-                    '--allow-billable',
-                    '--confirm-billable',
-                    '--write-env-file',
-                    outputPath,
-                    '--channel-id',
-                    'fixture-upstream',
-                    '--timeout-ms',
-                    // 嵌套预算要按共享机器的实测负载留余量：本机负载 685 时 5000 毫秒会被
-                    // 直接打满，脚本以非零退出，用例只报「status !== 0」而看不出是超时。
-                    // 夹具是本地的假上游，放宽这个值不会让真回归变成通过（失败仍会体现在
-                    // report.ok / matrix 断言上）。
-                    '30000'
-                ],
-                { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
-            );
+    // 180 秒：这条用例里有三处 `--timeout-ms 30000` 的假上游探测（:38/:135/:156），加上每次
+    // `node --import tsx` 起进程本身就要十几秒——外层与内层预算之和打平或更短时，红的时候只剩
+    // 一句 `test timed out`，拿不到子进程退出码与 stderr（这正是本仓别处刚登记过的形状）。
+    it(
+        'writes a private directly usable channel configuration after all modes pass',
+        { timeout: 180_000 },
+        async () => {
+            const fixture = await startServer(createFixtureServer());
+            const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-'));
+            const outputPath = join(tempRoot, 'channel.env');
+            try {
+                const result = await runMatrix(
+                    [
+                        '--base-url',
+                        `${fixture.baseUrl}/v1`,
+                        '--responses-model',
+                        testResponsesModel,
+                        '--allow-billable',
+                        '--confirm-billable',
+                        '--write-env-file',
+                        outputPath,
+                        '--channel-id',
+                        'fixture-upstream',
+                        '--timeout-ms',
+                        // 嵌套预算要按共享机器的实测负载留余量：本机负载 685 时 5000 毫秒会被
+                        // 直接打满，脚本以非零退出，用例只报「status !== 0」而看不出是超时。
+                        // 夹具是本地的假上游，放宽这个值不会让真回归变成通过（失败仍会体现在
+                        // report.ok / matrix 断言上）。
+                        '30000'
+                    ],
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
+                );
 
-            assert.equal(
-                result.status,
-                0,
-                `矩阵脚本非零退出（stderr 摘要）：${result.stderr.trim().slice(0, 300) || '（无输出）'}`
-            );
-            assert.equal(result.stderr.trim(), '');
-            assert.doesNotMatch(result.stdout, new RegExp(testApiKey));
-            const report = JSON.parse(result.stdout);
-            assert.equal(report.ok, true);
-            assert.deepEqual(report.matrix.passed, [
-                'images-non-stream',
-                'images-sse',
-                'responses-non-stream',
-                'responses-sse'
-            ]);
-            assert.deepEqual(report.matrix.failed, []);
-            assert.equal(report.configuration.ready, true);
-            assert.deepEqual(report.configuration.tested_request_modes, [
-                'images-non-stream',
-                'images-sse',
-                'responses-non-stream',
-                'responses-sse'
-            ]);
-            assert.deepEqual(report.configuration.enabled_request_modes, ['images-non-stream']);
-            assert.deepEqual(report.onboarding.test_request_modes, [
-                'images-non-stream',
-                'images-sse',
-                'responses-non-stream',
-                'responses-sse'
-            ]);
-            assert.deepEqual(report.onboarding.tested_request_modes, [
-                'images-non-stream',
-                'images-sse',
-                'responses-non-stream',
-                'responses-sse'
-            ]);
-            assert.deepEqual(report.onboarding.enabled_request_modes, ['images-non-stream']);
-            assert.equal(report.configuration.request_mode_selection, 'default');
-            assert.equal(report.write.written, true);
-            assert.deepEqual(report.configuration.env_preview, [
-                'OPENAI_CHANNEL_1_ID=fixture-upstream',
-                `OPENAI_CHANNEL_1_BASE_URL=${fixture.baseUrl}/v1`,
-                'OPENAI_CHANNEL_1_API_KEYS=[redacted]',
-                'OPENAI_CHANNEL_1_REQUEST_MODES=images-non-stream',
-                'OPENAI_CHANNEL_1_REQUEST_MODE_PRIORITY=images-non-stream',
-                'IMAGE_GENERATION_BACKEND=images-api',
-                'IMAGE_STREAMING_STRATEGY=auto'
-            ]);
+                assert.equal(
+                    result.status,
+                    0,
+                    `矩阵脚本非零退出（stderr 摘要）：${result.stderr.trim().slice(0, 300) || '（无输出）'}`
+                );
+                assert.equal(result.stderr.trim(), '');
+                assert.doesNotMatch(result.stdout, new RegExp(testApiKey));
+                const report = JSON.parse(result.stdout);
+                assert.equal(report.ok, true);
+                assert.deepEqual(report.matrix.passed, [
+                    'images-non-stream',
+                    'images-sse',
+                    'responses-non-stream',
+                    'responses-sse'
+                ]);
+                assert.deepEqual(report.matrix.failed, []);
+                assert.equal(report.configuration.ready, true);
+                assert.deepEqual(report.configuration.tested_request_modes, [
+                    'images-non-stream',
+                    'images-sse',
+                    'responses-non-stream',
+                    'responses-sse'
+                ]);
+                assert.deepEqual(report.configuration.enabled_request_modes, ['images-non-stream']);
+                assert.deepEqual(report.onboarding.test_request_modes, [
+                    'images-non-stream',
+                    'images-sse',
+                    'responses-non-stream',
+                    'responses-sse'
+                ]);
+                assert.deepEqual(report.onboarding.tested_request_modes, [
+                    'images-non-stream',
+                    'images-sse',
+                    'responses-non-stream',
+                    'responses-sse'
+                ]);
+                assert.deepEqual(report.onboarding.enabled_request_modes, ['images-non-stream']);
+                assert.equal(report.configuration.request_mode_selection, 'default');
+                assert.equal(report.write.written, true);
+                assert.deepEqual(report.configuration.env_preview, [
+                    'OPENAI_CHANNEL_1_ID=fixture-upstream',
+                    `OPENAI_CHANNEL_1_BASE_URL=${fixture.baseUrl}/v1`,
+                    'OPENAI_CHANNEL_1_API_KEYS=[redacted]',
+                    'OPENAI_CHANNEL_1_REQUEST_MODES=images-non-stream',
+                    'OPENAI_CHANNEL_1_REQUEST_MODE_PRIORITY=images-non-stream',
+                    'IMAGE_GENERATION_BACKEND=images-api',
+                    'IMAGE_STREAMING_STRATEGY=auto'
+                ]);
 
-            const content = readFileSync(outputPath, 'utf8');
-            assert.match(content, /OPENAI_CHANNEL_1_ID=fixture-upstream/);
-            assert.match(content, new RegExp(`OPENAI_CHANNEL_1_BASE_URL=${escapeRegExp(`${fixture.baseUrl}/v1`)}`));
-            assert.match(content, new RegExp(`OPENAI_CHANNEL_1_API_KEYS=${testApiKey}`));
-            assert.match(content, /OPENAI_CHANNEL_1_REQUEST_MODES=images-non-stream/);
-            assert.match(content, /OPENAI_CHANNEL_1_REQUEST_MODE_PRIORITY=images-non-stream/);
-            assert.match(content, /IMAGE_GENERATION_BACKEND=images-api/);
-            assert.match(content, /IMAGE_STREAMING_STRATEGY=auto/);
-            assert.doesNotMatch(content, /ENABLE_RESPONSES_IMAGE_BACKEND/);
-            assert.doesNotMatch(content, /OPENAI_RESPONSES_API_MODEL/);
-            assert.equal(statSync(outputPath).mode & 0o777, 0o600);
+                const content = readFileSync(outputPath, 'utf8');
+                assert.match(content, /OPENAI_CHANNEL_1_ID=fixture-upstream/);
+                assert.match(content, new RegExp(`OPENAI_CHANNEL_1_BASE_URL=${escapeRegExp(`${fixture.baseUrl}/v1`)}`));
+                assert.match(content, new RegExp(`OPENAI_CHANNEL_1_API_KEYS=${testApiKey}`));
+                assert.match(content, /OPENAI_CHANNEL_1_REQUEST_MODES=images-non-stream/);
+                assert.match(content, /OPENAI_CHANNEL_1_REQUEST_MODE_PRIORITY=images-non-stream/);
+                assert.match(content, /IMAGE_GENERATION_BACKEND=images-api/);
+                assert.match(content, /IMAGE_STREAMING_STRATEGY=auto/);
+                assert.doesNotMatch(content, /ENABLE_RESPONSES_IMAGE_BACKEND/);
+                assert.doesNotMatch(content, /OPENAI_RESPONSES_API_MODEL/);
+                assert.equal(statSync(outputPath).mode & 0o777, 0o600);
 
-            const resolvedConfig = await resolveGeneratedConfig(outputPath);
-            assert.equal(resolvedConfig.status, 0);
-            assert.equal(resolvedConfig.stderr.trim(), '');
-            assert.deepEqual(resolvedConfig.value, {
-                channel: {
-                    id: 'fixture-upstream',
-                    base_url: `${fixture.baseUrl}/v1`,
-                    request_modes: ['images-non-stream'],
-                    request_mode_priority: ['images-non-stream']
-                },
-                image_backend: 'images-api',
-                streaming_strategy: 'auto'
-            });
+                const resolvedConfig = await resolveGeneratedConfig(outputPath);
+                assert.equal(resolvedConfig.status, 0);
+                assert.equal(resolvedConfig.stderr.trim(), '');
+                assert.deepEqual(resolvedConfig.value, {
+                    channel: {
+                        id: 'fixture-upstream',
+                        base_url: `${fixture.baseUrl}/v1`,
+                        request_modes: ['images-non-stream'],
+                        request_mode_priority: ['images-non-stream']
+                    },
+                    image_backend: 'images-api',
+                    streaming_strategy: 'auto'
+                });
 
-            const refused = await runMatrix(
-                [
-                    '--base-url',
-                    `${fixture.baseUrl}/v1`,
-                    '--responses-model',
-                    testResponsesModel,
-                    '--allow-billable',
-                    '--confirm-billable',
-                    '--write-env-file',
-                    outputPath,
-                    '--channel-id',
-                    'fixture-upstream',
-                    '--timeout-ms',
-                    '30000'
-                ],
-                { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
-            );
-            assert.equal(refused.status, 2);
-            assert.match(refused.stderr, /已存在/);
-            assert.equal(refused.stdout.trim(), '');
+                const refused = await runMatrix(
+                    [
+                        '--base-url',
+                        `${fixture.baseUrl}/v1`,
+                        '--responses-model',
+                        testResponsesModel,
+                        '--allow-billable',
+                        '--confirm-billable',
+                        '--write-env-file',
+                        outputPath,
+                        '--channel-id',
+                        'fixture-upstream',
+                        '--timeout-ms',
+                        '30000'
+                    ],
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
+                );
+                assert.equal(refused.status, 2);
+                assert.match(refused.stderr, /已存在/);
+                assert.equal(refused.stdout.trim(), '');
 
-            const overwritten = await runMatrix(
-                [
-                    '--base-url',
-                    `${fixture.baseUrl}/v1`,
-                    '--responses-model',
-                    testResponsesModel,
-                    '--allow-billable',
-                    '--confirm-billable',
-                    '--write-env-file',
-                    outputPath,
-                    '--channel-id',
-                    'fixture-upstream',
-                    '--timeout-ms',
-                    '30000',
-                    '--overwrite'
-                ],
-                { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
-            );
-            assert.equal(overwritten.status, 0);
-            assert.equal(JSON.parse(overwritten.stdout).write.written, true);
-            assert.equal(statSync(outputPath).mode & 0o777, 0o600);
-        } finally {
-            await fixture.close();
-            rmSync(tempRoot, { recursive: true, force: true });
+                const overwritten = await runMatrix(
+                    [
+                        '--base-url',
+                        `${fixture.baseUrl}/v1`,
+                        '--responses-model',
+                        testResponsesModel,
+                        '--allow-billable',
+                        '--confirm-billable',
+                        '--write-env-file',
+                        outputPath,
+                        '--channel-id',
+                        'fixture-upstream',
+                        '--timeout-ms',
+                        '30000',
+                        '--overwrite'
+                    ],
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
+                );
+                assert.equal(overwritten.status, 0);
+                assert.equal(JSON.parse(overwritten.stdout).write.written, true);
+                assert.equal(statSync(outputPath).mode & 0o777, 0o600);
+            } finally {
+                await fixture.close();
+                rmSync(tempRoot, { recursive: true, force: true });
+            }
         }
-    });
+    );
 
-    it('writes only the verified Images API mode and preserves fixed probe order', async () => {
+    it('writes only the verified Images API mode and preserves fixed probe order', { timeout: 120_000 }, async () => {
         const calls = [];
         const fixture = await startServer(
             createServer(async (request, response) => {
@@ -256,7 +263,9 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    it('selects the Responses backend when no Images API request mode is usable', async () => {
+    // 两处 30 秒探测 = 60 秒，正好等于 runner 默认的 `--test-timeout=60000`：不写显式上限的话，
+    // 慢机器一定是外层先掐。
+    it('selects the Responses backend when no Images API request mode is usable', { timeout: 120_000 }, async () => {
         const calls = [];
         const fixture = await startServer(
             createServer(async (request, response) => {
@@ -399,7 +408,7 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    it('refuses a remote URL-only result and leaves the target absent', async () => {
+    it('refuses a remote URL-only result and leaves the target absent', { timeout: 120_000 }, async () => {
         const fixture = await startServer(
             createServer(async (request, response) => {
                 const url = new URL(request.url || '/', 'http://fixture.local');
