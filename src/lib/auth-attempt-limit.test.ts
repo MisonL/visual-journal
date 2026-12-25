@@ -120,15 +120,17 @@ describe('auth attempt limits', () => {
         const twinWarnings: string[] = [];
         console.warn = (...args: unknown[]) => twinWarnings.push(args.join(' '));
         try {
-            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(40) + '1' });
-            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(40) + '2' });
+            // 两个值**前 24 字符不同**：这样「键含截断原文」的旧设计会报两行，
+            // 新设计报一行——上一轮这对夹具两边同色，分不清两种设计。
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '1'.repeat(40) + '1' });
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '2'.repeat(40) + '2' });
         } finally {
             console.warn = original;
         }
         // 只看夹取那一行：同一次调用还会因默认倍率撞联合上界多说一行，那是另一个键。
         const clampLines = twinWarnings.filter((line) => /超出上界/.test(line));
         assert.equal(clampLines.length, 1, `同一旋钮的越界只该说一次（键里不含字面量），实际 ${clampLines.length} 行`);
-        assert.match(clampLines[0], /VJ_AUTH_ATTEMPT_MAX=999999999999999999999999…/);
+        assert.match(clampLines[0], /VJ_AUTH_ATTEMPT_MAX=111111111111111111111111…/);
     });
 
     it('联合上界触发时也要出声，不能只改数值', () => {

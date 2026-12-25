@@ -1,4 +1,4 @@
-import { readUploadAttemptMax } from './route';
+import { readUploadAttemptMax, resetUploadAttemptLimitForTests } from './route';
 import {
     PNG_MATSCA_BASE64,
     PNG_BASE64,
@@ -28,7 +28,6 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
     });
 
     it('非法与越界都按有界处理并各打一条告警', () => {
-        resetConfigWarningsForTests();
         // 第 135 轮登记：这个旋钮此前既不在「有界上界」清单里，也不在任何告警口径里，
         // 写 `1e9` 就等于「上传尝试次数不设上限」，而这条防线是防撞刷的唯一入口。
         const warnings: string[] = [];
@@ -49,17 +48,24 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
             assert.equal(readUploadAttemptMax(), 30);
             process.env.VJ_UPLOAD_ATTEMPT_MAX = '0.5';
             assert.equal(readUploadAttemptMax(), 30);
+            // 到这里应该只有「非法」与「越界」各一行（`0`、`0.5` 与 `abc` 同键，被去重吃掉）。
+            assert.equal(warnings.length, 2, `重置前应只有两行，实际 ${warnings.length} 行`);
+            // 重置钩子必须是决定性的一环：清掉去重后再读同一个非法值，应当重新打一行。
+            // 上一轮这条防线靠「用例自己先清一次」撑着，删掉 route.ts 里的清理也照样绿。
+            resetUploadAttemptLimitForTests();
+            readUploadAttemptMax();
         } finally {
             console.warn = original;
         }
-        // 键按「哪个旋钮 + 哪种处置」算：abc / 0 / 0.5 同属「非法」说一次，越界说一次。
+        // 键按「哪个旋钮 + 哪种处置」算：abc / 0 / 0.5 同属「非法」说一次，越界说一次，重置后一行。
         assert.equal(
             warnings.length,
-            2,
-            `非法与越界各应告警一次，实际 ${warnings.length} 行：${JSON.stringify(warnings)}`
+            3,
+            `非法与越界各应告警一次、重置后再打一行，实际 ${warnings.length} 行：${JSON.stringify(warnings)}`
         );
         assert.match(warnings.join('\n'), /VJ_UPLOAD_ATTEMPT_MAX=abc/);
         assert.match(warnings.join('\n'), /VJ_UPLOAD_ATTEMPT_MAX=1000000000 超出上界/);
+        assert.match(warnings[2], /VJ_UPLOAD_ATTEMPT_MAX=0\.5/);
     });
 });
 

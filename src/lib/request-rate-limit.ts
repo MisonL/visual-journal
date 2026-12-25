@@ -23,7 +23,8 @@ export type RequestRateLimitDecision = { allowed: true } | { allowed: false; ret
 /**
  * 读一个正整数上限。注意 `Number()` 也认 '0x10'→16、'1e3'→1000 这类写法，这里只保证
  * 「非正数与非整数按未配」，没有做十进制字面量白名单；`auth-attempt-limit.ts` 里的同名
- * 函数是各自文件里的副本（同样宽松），改动时要两处一起看。
+ * 函数现在有三份副本（本文件、auth-attempt-limit.ts、images/route.ts 的 readUploadAttemptMax，
+ * 连同一套 `Number()` 宽松：`0x10`→16、`1e3`→1000 都当正整数收下），改动时要三处一起看。
  */
 
 function readPositiveInt(
@@ -45,7 +46,7 @@ function readPositiveInt(
         // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
         // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
         warnConfigOnce(
-            `rate-limit:cap:${name}:${cap}`,
+            `rate-limit:cap:${name ?? '未知键'}:${cap}`,
             `[rate-limit] 配置 ${name ?? '未知键'}=${shown(raw)} 超出上界 ${cap}，按 ${cap} 处理`
         );
         return cap;

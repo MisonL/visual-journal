@@ -208,7 +208,8 @@ describe('consumeWriteRateLimit', () => {
         console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
         try {
             for (let index = 0; index < 50; index += 1) {
-                // 用窗口键：其它用例没有以这个值越界过，去重集合里没有它的历史。
+                // 与本 describe 的 beforeEach/afterEach 重置配合：去重键不含字面量，所以这条不依赖
+                // 「恰好没有别人用过这个值」——上一轮那种靠挑字面量规避顺序耦合的写法已经作废。
                 readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '999999999999' });
             }
         } finally {

@@ -50,15 +50,15 @@ function readPositiveInt(
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
         // 填了个非整数/负数却一声不吭，用户只会看到额度「没生效」，找不到是哪个键写错了。
         warnConfigOnce(
-            `auth-attempt:invalid:${name}`,
-            `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 不是非负整数，按未配处理。`
+            `auth-attempt:invalid:${name ?? '未知键'}`,
+            `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 不是非负整数，按未配处理`
         );
         return undefined;
     }
     if (parsed === 0 && !allowZero) {
         // 0 在 allowZero 的键上是显式关闭，在倍率/窗口上则按未配回落默认——同样要出声。
         warnConfigOnce(
-            `auth-attempt:zero:${name}`,
+            `auth-attempt:zero:${name ?? '未知键'}`,
             `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 按未配处理（该键不把 0 当关闭）`
         );
         return undefined;
@@ -72,7 +72,7 @@ function readPositiveInt(
         // VJ_RATE_LIMIT_MAX=1000000）反向收紧成默认额度，实测会造成整片假红。
         // 带上变量名：只打「配置值 200000 超出上界 100000」，运维不知道是哪一个键被夹了。
         warnConfigOnce(
-            `auth-attempt:cap:${name}:${cap}`,
+            `auth-attempt:cap:${name ?? '未知键'}:${cap}`,
             // 说清楚这只是本键的夹取结果：倍率随后还可能被联合上界再倒推一次，
             // 上一条版本把这里写成「按 N 生效」，与下一条的「倍率按 M 生效」互相打脸。
             `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 超出上界 ${cap}，该键按 ${cap} 处理`
