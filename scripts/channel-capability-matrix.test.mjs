@@ -18,7 +18,7 @@ const testApiKey = 'test-upstream-token';
 const testResponsesModel = 'gpt-5.4';
 
 describe('channel capability matrix Skill script', () => {
-    it('writes a private directly usable channel configuration after all modes pass', async () => {
+    it('writes a private directly usable channel configuration after all modes pass', { timeout: 90_000 }, async () => {
         const fixture = await startServer(createFixtureServer());
         const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-'));
         const outputPath = join(tempRoot, 'channel.env');

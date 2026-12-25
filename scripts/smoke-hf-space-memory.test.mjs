@@ -16,7 +16,16 @@ function assertPublishShape(source) {
         '宿主发布地址必须显式钉在回环（要匹配 docker 参数那一项，不能只看 baseUrl）'
     );
     assert.match(source, /VJ_COMPOSE_DEPLOYMENT=true/, '必须声明这是 compose 式回环发布');
-    assert.match(source, /VJ_BIND_HOST=127\.0\.0\.1/, '声明的绑址要与发布地址一致');
+    // 「绑址与发布地址一致」必须真的两边比：上一版一条硬要求 127.0.0.1、另一条却接受
+    // ::1/localhost，两者从不比较，于是 `[::1]` 发布 + `VJ_BIND_HOST=127.0.0.1` 也能全绿
+    // ——本轮新增的 IPv6 正向片段正好就是这个形状，把自己的断言文案证伪了。
+    const bindHost = source.match(/VJ_BIND_HOST=(?<host>[^'"\`,\s]+)/)?.groups?.host;
+    assert.ok(bindHost !== undefined, '必须声明 VJ_BIND_HOST，否则容器闸会按公网绑址处理');
+    for (const match of source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)) {
+        const host = match[1].replace(/^[\[`'"]|[\]`'"]$/g, '');
+        const declared = bindHost.replace(/^\[|\]$/g, '');
+        assert.equal(declared, host, `声明的绑址 ${bindHost} 与端口发布宿主 ${match[1]} 不一致`);
+    }
     // 穷举而不是黑名单：上一版只列了 0.0.0.0 / :: / example.com 三条字面，于是 0.0.0.1、
     // 任意公网 IP、任意域名发布全都静默通过。凡是形如 `<宿主>:<宿端口>:4783` 的写法，
     // 宿主一律必须是回环；方括号 IPv6 也要能取出宿主。
@@ -59,7 +68,11 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
             ['方括号公网 IPv6', base.replace('127.0.0.1:', '[2001:db8::1]:')],
             ['追加一处 --publish 内联公网', base + ", '--publish=0.0.0.0:4783:4783'"],
             ['删掉 compose 声明', base.replace("'VJ_COMPOSE_DEPLOYMENT=true', ", '')],
-            ['绑址写成公网', base.replace('VJ_BIND_HOST=127.0.0.1', 'VJ_BIND_HOST=0.0.0.0')]
+            ['绑址写成公网', base.replace('VJ_BIND_HOST=127.0.0.1', 'VJ_BIND_HOST=0.0.0.0')],
+            // 这三条断言只有合成片段能打红：真脚本只有一处回环发布，永远不会走到它们。
+            ['删掉 -p 参数', base.replace("'-p', ", '')],
+            ['删掉端口发布元组', base.replace('127.0.0.1:' + '$' + '{hostPort}:4783', 'no-publish')],
+            ['追加一处 --publish 独立项', `${base}, '--publish', '0.0.0.0:4784:4784'`]
         ];
         for (const [label, source] of bypasses) {
             assert.throws(
@@ -72,7 +85,7 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
         // 反向：合法的 IPv6 回环不能被误杀（上一版把 localhost 当公网名判红就是这种假红）。
         assert.doesNotThrow(() =>
             assertPublishShape(
-                render("['-p', `[::1]:@HP@:4783`, '-e', 'VJ_COMPOSE_DEPLOYMENT=true', '-e', 'VJ_BIND_HOST=127.0.0.1']")
+                render("['-p', `[::1]:@HP@:4783`, '-e', 'VJ_COMPOSE_DEPLOYMENT=true', '-e', 'VJ_BIND_HOST=[::1]']")
             )
         );
     });
