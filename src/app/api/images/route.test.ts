@@ -30,6 +30,9 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
     it('非法与越界都按有界处理并各打一条告警', () => {
         // 第 135 轮登记：这个旋钮此前既不在「有界上界」清单里，也不在任何告警口径里，
         // 写 `1e9` 就等于「上传尝试次数不设上限」，而这条防线是防撞刷的唯一入口。
+        // 去重集合是三个旋钮共用的模块级状态，所以先自己清一次再数次数——不靠「我是文件里
+        // 第一条、恰好没人用过这个键」，那是上一轮作废的顺序耦合写法。
+        resetConfigWarningsForTests();
         const warnings: string[] = [];
         const original = console.warn;
         console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
