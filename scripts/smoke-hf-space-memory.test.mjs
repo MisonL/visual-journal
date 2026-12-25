@@ -26,7 +26,6 @@ function assertPublishHostsLoopback(source) {
             `端口发布宿主必须是回环，实际写的是 ${match[0]}`
         );
     }
-    return publishes;
 }
 
 function assertPublishShape(source) {
@@ -55,7 +54,8 @@ function assertPublishShape(source) {
         if (loopbackAliases.has(declared) && loopbackAliases.has(host)) continue;
         assert.equal(declared, host, `声明的绑址 ${bindHost} 与端口发布宿主 ${match[1]} 不一致`);
     }
-    assert.ok([...source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)].length >= 1, 'docker run 必须带一处端口发布');
+    // 这里原来还有一条 `matchAll(…).length >= 1`：它被上面那条 pinned 回环正则完全蕴含（能通过那条，源码里必然
+    // 至少有一个 `:…:4783`），永远不可能成为首个失败点，属自我认证，已删。
     const publishFlags = (source.match(/['"`](?:-p|--publish)(?:=|['"`])/g) || []).length;
     assert.equal(publishFlags, 1, '只允许一处端口发布，追加一处就能绕过上面的逐条核对');
 }
