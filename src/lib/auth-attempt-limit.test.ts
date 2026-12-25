@@ -80,6 +80,38 @@ describe('auth attempt limits', () => {
         resetAuthAttemptLimitForTests();
     });
 
+    it('越界告警印用户填的原文，不是解析后的数字', () => {
+        // `1e9` / `5e4` / `+5000` 这类写法 Number() 都收，但运维在 .env 里看到的是原文。
+        // 上一版 `:74` 印的是解析值：写 5e4 时报「配置 …=50000」，与紧邻的联合告警
+        // 「配置值 5e4」互相打脸——同一份配置两条日志两种口径。
+        resetAuthAttemptLimitForTests();
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '1e9', VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '5e4' });
+        } finally {
+            console.warn = original;
+        }
+        const text = warnings.join('\n');
+        assert.match(text, /VJ_AUTH_ATTEMPT_MAX=1e9 超出上界/);
+        assert.match(text, /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=5e4 超出上界/);
+        assert.doesNotMatch(text, /=1000000000 超出上界/);
+        // 原文进日志必须有长度上限，否则一条手滑的超长字面就能占满 300 条日志环。
+        resetAuthAttemptLimitForTests();
+        const longWarnings: string[] = [];
+        console.warn = (...args: unknown[]) => longWarnings.push(args.join(' '));
+        try {
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: `${'9'.repeat(60)}e1` });
+        } finally {
+            console.warn = original;
+        }
+        assert.ok(
+            longWarnings.every((line) => line.length < 200),
+            `超长原文没被截断：${JSON.stringify(longWarnings.map((l) => l.length))}`
+        );
+    });
+
     it('联合上界触发时也要出声，不能只改数值', () => {
         resetAuthAttemptLimitForTests();
         const warnings: string[] = [];

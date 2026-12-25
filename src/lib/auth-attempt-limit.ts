@@ -33,6 +33,12 @@ function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
 }
 
+/** 日志里放原文，但要截断：一条超长字面会把 300 条日志环整个占掉。 */
+function shown(value: string): string {
+    const trimmed = value.trim();
+    return trimmed.length > 24 ? trimmed.slice(0, 24) + '…' : trimmed;
+}
+
 /** 同一个越界值只说一次：这些读取在每个请求的热路径上，逐请求刷日志会淹掉 300 条日志环。 */
 const warnedCaps = new Set<string>();
 function warnOnce(message: string): void {
@@ -55,12 +61,12 @@ function readPositiveInt(
     // 安全闸不该因为配错方向而 fail-open，非整数一律当没配、退回默认值。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
         // 填了个非整数/负数却一声不吭，用户只会看到额度「没生效」，找不到是哪个键写错了。
-        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${value} 不是非负整数，按未配处理。`);
+        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 不是非负整数，按未配处理。`);
         return undefined;
     }
     if (parsed === 0 && !allowZero) {
         // 0 在 allowZero 的键上是显式关闭，在倍率/窗口上则按未配回落默认——同样要出声。
-        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=0 按未配处理（该键不把 0 当关闭）。`);
+        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 按未配处理（该键不把 0 当关闭）。`);
         return undefined;
     }
     // `VJ_AUTH_ATTEMPT_MAX=1e9` 等于没有上限，`WINDOW_MS=1e12` 会让 Retry-After 报出「三十一世纪」：
@@ -71,7 +77,7 @@ function readPositiveInt(
         // 按未配回落会把刻意设大值求宽松的调用方（含 scripts/run-tests.mjs 预置的
         // VJ_RATE_LIMIT_MAX=1000000）反向收紧成默认额度，实测会造成整片假红。
         // 带上变量名：只打「配置值 200000 超出上界 100000」，运维不知道是哪一个键被夹了。
-        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${parsed} 超出上界 ${cap}，按上界处理。`);
+        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 超出上界 ${cap}，按 ${cap} 生效。`);
         return cap;
     }
     return parsed;
