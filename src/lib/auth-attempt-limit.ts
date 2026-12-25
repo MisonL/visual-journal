@@ -53,8 +53,16 @@ function readPositiveInt(
     const parsed = Number(value);
     // 0.5 之类的小数会被 floor 成 0，读起来像「限得最严」，实际是整条关闭；
     // 安全闸不该因为配错方向而 fail-open，非整数一律当没配、退回默认值。
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) return undefined;
-    if (parsed === 0 && !allowZero) return undefined;
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+        // 填了个非整数/负数却一声不吭，用户只会看到额度「没生效」，找不到是哪个键写错了。
+        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=${value} 不是非负整数，按未配处理。`);
+        return undefined;
+    }
+    if (parsed === 0 && !allowZero) {
+        // 0 在 allowZero 的键上是显式关闭，在倍率/窗口上则按未配回落默认——同样要出声。
+        warnOnce(`[auth-attempt] 配置 ${name ?? '未知键'}=0 按未配处理（该键不把 0 当关闭）。`);
+        return undefined;
+    }
     // `VJ_AUTH_ATTEMPT_MAX=1e9` 等于没有上限，`WINDOW_MS=1e12` 会让 Retry-After 报出「三十一世纪」：
     // 越界一律**向上夹到 cap**，不按未配回落——回落到默认等于把「求宽松」的调用方悄悄收紧，
     // 实测那样会让预置 `VJ_RATE_LIMIT_MAX=1000000` 的整套测试红出 33 条 429。
@@ -115,7 +123,10 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
                     `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ` +
                         (configuredMultiplier === undefined
                             ? `未配或非法（按默认 ${DEFAULT_GLOBAL_BUCKET_MULTIPLIER}）`
-                            : `配置值 ${configuredMultiplier}`) +
+                            : // 这里必须印用户**填的原文**：configuredMultiplier 是 readPositiveInt
+                              // 夹过的值，写 50000 会被报成「配置值 10000」，既与用户看到的不一致，
+                              // 又与上一条「50000 超出上界 10000」自相矛盾。
+                              `配置值 ${(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ?? '').trim()}`) +
                         `，每来源上限 ${resolvedMax} 时全局桶容量 ${resolvedMax * requestedMultiplier} ` +
                         `超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，倍率按 ${effective} 生效。`
                 );

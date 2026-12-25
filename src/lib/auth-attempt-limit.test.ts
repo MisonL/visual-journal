@@ -101,6 +101,21 @@ describe('auth attempt limits', () => {
         // 报的必须是**最终生效**值：9000 合规但乘积爆表，实际生效的是倒推出来的 1。
         // 上一版这里印的是联合夹取之前的 9000，与同一条消息末尾的「按 1 处理」自相矛盾。
         assert.match(warnings.join('\n'), /配置值 9000/);
+        // 印的必须是用户填的原文，不是 readPositiveInt 夹过的值：写 50000 时报「配置值 10000」
+        // 会与他刚看到的那条「50000 超出上界 10000」互相打脸。
+        resetAuthAttemptLimitForTests();
+        const clampedWarnings: string[] = [];
+        const clampedOriginal = console.warn;
+        console.warn = (...args: unknown[]) => clampedWarnings.push(args.join(' '));
+        try {
+            readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '100000', VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '50000' });
+        } finally {
+            console.warn = clampedOriginal;
+        }
+        assert.ok(
+            clampedWarnings.some((line) => /配置值 50000/.test(line) && /倍率按 1 生效/.test(line)),
+            `越界倍率的告警没印原文：${JSON.stringify(clampedWarnings)}`
+        );
         assert.match(warnings.join('\n'), /倍率按 1 生效/);
         assert.doesNotMatch(warnings.join('\n'), /生效值 9000/);
         // 没配倍率时不能印出一个用户从没填过的 undefined。
@@ -129,8 +144,22 @@ describe('auth attempt limits', () => {
             console.warn = badOriginal;
         }
         assert.ok(
-            badWarnings.every((line) => /未配或非法/.test(line)),
+            badWarnings.some((line) => /未配或非法（按默认 10）/.test(line)),
+            `非法倍率的联合告警缺失：${JSON.stringify(badWarnings)}`
+        );
+        assert.ok(
+            !badWarnings.some((line) => /配置值 0(\.5)?[，,]/.test(line)),
             `非法倍率被当成有效配置报出来：${JSON.stringify(badWarnings)}`
+        );
+        // 每个非法值本身都要有一条「按未配处理」的告警：只靠联合上界那条的话，默认额度下
+        // （max=10）写 0.5 会完全静默地回落 10，用户查不到是哪个键写错了。
+        assert.ok(
+            badWarnings.some((line) => /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=0\.5 不是非负整数/.test(line)),
+            `小数倍率没有单独告警：${JSON.stringify(badWarnings)}`
+        );
+        assert.ok(
+            badWarnings.some((line) => /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER=0 按未配处理/.test(line)),
+            `倍率 0 没有单独告警：${JSON.stringify(badWarnings)}`
         );
     });
 

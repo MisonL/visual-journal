@@ -13,8 +13,9 @@ const scriptPath = join(repoRoot, 'scripts/smoke-hf-space-memory.mjs');
  * 任意公网 IP、任意域名发布全都静默通过。凡是形如 `<宿主>:<宿端口>:4783` 的写法，
  * 宿主一律必须是回环；方括号 IPv6 也要能取出宿主。
  *
- * 单独抽出来是为了能被直接打红：`assertPublishShape` 里早有一条「-p 元组必须是回环」的
- * 正则，任何公网夹具都会先栽在它上面，这一段永远轮不到（上一版的自检就是这样空转的）。
+ * 单独抽出来是为了能被直接打红：挂在 `assertPublishShape` 里时它永远不会是首个失败点
+ * （前面的回环正则与后面的一致性循环已经把它能拦的形状穷尽了），接线与否测不出差别。
+ * 所以它只作为独立契约测，不再冒充第二道防线。
  */
 function assertPublishHostsLoopback(source) {
     const publishes = [...source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)];
@@ -29,6 +30,11 @@ function assertPublishHostsLoopback(source) {
 }
 
 function assertPublishShape(source) {
+    // 这里**不**挂白名单循环，是刻意的：`assertPublishShape` 里既有「-p 元组必须回环」的正则、
+    // 又有「绑址与每个发布宿主逐一相等」的循环，二者合起来已经穷尽了白名单能拦的形状——
+    // 想构造一个「只有白名单能拦」的片段根本构造不出来（非回环宿主必然先让一致性那条红）。
+    // 实测把这一行接回去再拔掉，全文件仍然 6/6 绿，即不可证；留着只会制造「有第二道防线」的错觉。
+    // 白名单本身作为独立契约由下面的 direct 夹具直接打红。
     assert.match(source, /['"]-p['"]/, 'docker run 参数里要有 -p');
     assert.match(
         source,
@@ -49,8 +55,7 @@ function assertPublishShape(source) {
         if (loopbackAliases.has(declared) && loopbackAliases.has(host)) continue;
         assert.equal(declared, host, `声明的绑址 ${bindHost} 与端口发布宿主 ${match[1]} 不一致`);
     }
-    const publishes = assertPublishHostsLoopback(source);
-    assert.ok(publishes.length >= 1, 'docker run 必须带一处端口发布');
+    assert.ok([...source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)].length >= 1, 'docker run 必须带一处端口发布');
     const publishFlags = (source.match(/['"`](?:-p|--publish)(?:=|['"`])/g) || []).length;
     assert.equal(publishFlags, 1, '只允许一处端口发布，追加一处就能绕过上面的逐条核对');
 }
