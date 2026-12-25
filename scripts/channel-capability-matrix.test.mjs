@@ -48,7 +48,10 @@ describe('channel capability matrix Skill script', () => {
                         // report.ok / matrix 断言上）。
                         '30000'
                     ],
-                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
+                    // 这条用例的上限是 180 秒，硬上限必须更小才有意义；默认 90 秒
+                    // 装不下三处 30 秒探测加起进程开销。
+                    150_000
                 );
 
                 assert.equal(
@@ -141,7 +144,10 @@ describe('channel capability matrix Skill script', () => {
                         '--timeout-ms',
                         '30000'
                     ],
-                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
+                    // 这条用例的上限是 180 秒，硬上限必须更小才有意义；默认 90 秒
+                    // 装不下三处 30 秒探测加起进程开销。
+                    150_000
                 );
                 assert.equal(refused.status, 2);
                 assert.match(refused.stderr, /已存在/);
@@ -163,7 +169,10 @@ describe('channel capability matrix Skill script', () => {
                         '30000',
                         '--overwrite'
                     ],
-                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
+                    // 这条用例的上限是 180 秒，硬上限必须更小才有意义；默认 90 秒
+                    // 装不下三处 30 秒探测加起进程开销。
+                    150_000
                 );
                 assert.equal(overwritten.status, 0);
                 assert.equal(JSON.parse(overwritten.stdout).write.written, true);
@@ -479,56 +488,71 @@ describe('channel capability matrix Skill script', () => {
 
     // 显式上限：这几条今天不起上游探测，但脚本的 `--timeout-ms` 默认就是 30000，回归一旦变成
     // 「先探测再拒」就会撞上 runner 默认 60 秒，红的时候同样只剩 `test timed out`。
-    it('requires explicit billable permission before it accepts a private output target', { timeout: 120_000 }, async () => {
-        const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-non-billable-'));
-        const outputPath = join(tempRoot, 'unverified.env');
-        try {
-            const result = await runMatrix(['--base-url', 'http://127.0.0.1:9/v1', '--write-env-file', outputPath], {
+    it(
+        'requires explicit billable permission before it accepts a private output target',
+        { timeout: 120_000 },
+        async () => {
+            const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-non-billable-'));
+            const outputPath = join(tempRoot, 'unverified.env');
+            try {
+                const result = await runMatrix(
+                    ['--base-url', 'http://127.0.0.1:9/v1', '--write-env-file', outputPath],
+                    {
+                        GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
+                    }
+                );
+
+                assert.equal(result.status, 2);
+                assert.match(result.stderr, /--allow-billable/);
+                assert.equal(result.stdout.trim(), '');
+                assert.equal(existsSync(outputPath), false);
+            } finally {
+                rmSync(tempRoot, { recursive: true, force: true });
+            }
+        }
+    );
+
+    it(
+        'requires a separate confirmation flag before a billable capability matrix can run',
+        { timeout: 120_000 },
+        async () => {
+            const result = await runMatrix(['--base-url', 'http://127.0.0.1:9/v1', '--allow-billable'], {
                 GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
             });
 
             assert.equal(result.status, 2);
-            assert.match(result.stderr, /--allow-billable/);
+            assert.match(result.stderr, /--confirm-billable/);
             assert.equal(result.stdout.trim(), '');
-            assert.equal(existsSync(outputPath), false);
-        } finally {
-            rmSync(tempRoot, { recursive: true, force: true });
         }
-    });
+    );
 
-    it('requires a separate confirmation flag before a billable capability matrix can run', { timeout: 120_000 }, async () => {
-        const result = await runMatrix(['--base-url', 'http://127.0.0.1:9/v1', '--allow-billable'], {
-            GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
-        });
-
-        assert.equal(result.status, 2);
-        assert.match(result.stderr, /--confirm-billable/);
-        assert.equal(result.stdout.trim(), '');
-    });
-
-    it('rejects a billable matrix without an API key before contacting the upstream', { timeout: 120_000 }, async () => {
-        const calls = [];
-        const fixture = await startServer(
-            createServer((request, response) => {
-                calls.push(request.url);
-                sendJson(response, 500, { error: { message: 'unexpected probe' } });
-            })
-        );
-        try {
-            const result = await runMatrix(
-                ['--base-url', `${fixture.baseUrl}/v1`, '--allow-billable', '--confirm-billable'],
-                {}
+    it(
+        'rejects a billable matrix without an API key before contacting the upstream',
+        { timeout: 120_000 },
+        async () => {
+            const calls = [];
+            const fixture = await startServer(
+                createServer((request, response) => {
+                    calls.push(request.url);
+                    sendJson(response, 500, { error: { message: 'unexpected probe' } });
+                })
             );
+            try {
+                const result = await runMatrix(
+                    ['--base-url', `${fixture.baseUrl}/v1`, '--allow-billable', '--confirm-billable'],
+                    {}
+                );
 
-            assert.equal(result.status, 2);
-            assert.match(result.stderr, /需要有效的 GPT_IMAGE_UPSTREAM_API_KEY/);
-            assert.match(result.stderr, /未发送计费探针/);
-            assert.equal(result.stdout.trim(), '');
-            assert.deepEqual(calls, []);
-        } finally {
-            await fixture.close();
+                assert.equal(result.status, 2);
+                assert.match(result.stderr, /需要有效的 GPT_IMAGE_UPSTREAM_API_KEY/);
+                assert.match(result.stderr, /未发送计费探针/);
+                assert.equal(result.stdout.trim(), '');
+                assert.deepEqual(calls, []);
+            } finally {
+                await fixture.close();
+            }
         }
-    });
+    );
 
     it('rejects remote plain HTTP before starting any upstream probe', { timeout: 120_000 }, async () => {
         const result = await runMatrix(
@@ -673,11 +697,15 @@ function closeServer(server) {
 
 // 子进程硬上限：脚本内部的 `--timeout-ms` 只约束「单次上游探测」，脚本自己卡在 spawn/stdio 上时
 // 那些计时器根本没在跑。没有这一层的话，先到的永远是 node:test 的外层上限，红的时候只剩一句
-// `test timed out`，拿不到退出码和 stderr 摘要——上一轮把外层预算抬到 180/120 秒也只是把这条
-// 路径挪后，没有补上「挂死时谁来收」的机制。
-const HARD_CHILD_KILL_MS = 150_000;
+// `test timed out`，拿不到退出码和 stderr 摘要。
+//
+// 取值必须**小于**调用方用例的显式上限，否则这一层永远轮不到先触发：默认 90 秒配 120 秒的用例，
+// 跑三条探测那条单独传 150 秒（它的用例上限是 180 秒）。上一轮写的 150 秒对 120 秒那组是反的——
+// 数值上就注定外层先到期，等于留了一条看着有保护的假护栏（本文件对 `describe({timeout})` 的批评
+// 是同一条）。
+const DEFAULT_HARD_CHILD_KILL_MS = 90_000;
 
-function runMatrix(args, env) {
+function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
     return new Promise((resolveResult) => {
         const child = spawn(process.execPath, [matrixScript, ...args], {
             cwd: repoRoot,
@@ -699,20 +727,26 @@ function runMatrix(args, env) {
         });
         let killed = false;
         const killer = setTimeout(() => {
-            killed = true;
-            child.kill('SIGKILL');
-        }, HARD_CHILD_KILL_MS);
+            // kill() 对已退出的子进程返回 false：只有真发出了信号才算「被硬上限收掉」，
+            // 否则会出现「子进程正常退出、stderr 却被追加一句不成立的 SIGKILL 说明」。
+            killed = child.kill('SIGKILL');
+        }, hardKillMs);
         killer.unref?.();
         child.once('error', () => {
             clearTimeout(killer);
             resolveResult({ status: undefined, stdout, stderr });
         });
-        child.once('close', (status) => {
+        // 退出即撤定时器：`close` 要等 stdio 排干，慢管道上可能晚于硬上限，那时再置 killed 就假了。
+        child.once('exit', () => {
+            clearTimeout(killer);
+        });
+        child.once('close', (status, signal) => {
             clearTimeout(killer);
             resolveResult({
                 status: status ?? undefined,
+                signal: signal ?? undefined,
                 stdout,
-                stderr: killed ? `${stderr}\n[harness] 子进程超过 ${HARD_CHILD_KILL_MS}ms 硬上限被 SIGKILL` : stderr
+                stderr: killed ? `${stderr}\n[harness] 子进程超过 ${hardKillMs}ms 硬上限被 SIGKILL` : stderr
             });
         });
     });
