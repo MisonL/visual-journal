@@ -717,18 +717,25 @@ function closeServer(server) {
     });
 }
 
-// 子进程硬上限。`--timeout-ms` 只约束**单次上游请求**：探针脚本每次 fetch 新建一个 AbortController
-// （`skills/visual-journal-image-agent/scripts/probe-upstream-image.mjs:693-694`，提交 `68a187e` 时
-// 的形状），一条矩阵最多发 5 次（同文件 `:258` 的 `GET /v1/models` + `:271-273` 对四种模式各一发，
-// 循环不短路）。矩阵自己是 `node channel-capability-matrix.mjs`，它再 spawn 一个探针进程
-// （同文件 `:303`，是它唯一一处 spawn），所以一次 runMatrix = 两个进程、五个请求。
-// DNS 探测（同文件 `:146`）与 TLS 探测（`:234`）里只有 TLS 带 `timeout`，`dns.lookup` 没有任何计时器
-// ——那条卡住时只有本层能收。脚本自己卡在 spawn/stdio 上时那些计时器也根本没在跑；没有这一层，
-// 先到的永远是 node:test 的外层上限，红的时候只剩一句 `test timed out`。
+// 子进程硬上限。下面三个文件的行号一律按 `0a1d129` 计（本仓两份同名 `channel-capability-matrix.mjs`，
+// 一处是 skills/…/scripts/ 下的可执行脚本，另一处是 scripts/lib/ 下的纯函数库，别混）：
+//  - `--timeout-ms` 只约束**单次上游请求**：探针每次 fetch 自建 AbortController
+//    （`skills/visual-journal-image-agent/scripts/probe-upstream-image.mjs:693-694`），一条矩阵最多
+//    发 5 次（同文件 `:258` 的 `GET /v1/models` + `:271-273` 对四种模式各一发，循环不短路）；
+//  - 矩阵脚本自己 spawn 探针，且只有这一处 spawn
+//    （`skills/visual-journal-image-agent/scripts/channel-capability-matrix.mjs:303`），所以一次
+//    runMatrix = 两个进程、五个请求；
+//  - DNS 探测没有计时器（`probe-upstream-image.mjs:205-217` 直接 `await dns.lookup`），TLS 探测才带
+//    `timeout`（同文件 `:234`）——名字解析卡住时只有本层能收。
+// 脚本自己卡在 spawn/stdio 上时那些计时器根本没在跑；没有这一层，先到的永远是 node:test 的外层上限，
+// 红的时候只剩一句 `test timed out`。
 //
-// 取值要同时满足两件事，`b34b409` 两处都不满足：大于单个子进程的合法最坏耗时（否则慢但健康的
-// 子进程被自己人打死），又小于调用它的用例上限（否则这一层永远轮不到先触发）。
-// 130 秒 = 5×15（五个请求全卡满）+ 30（两次起进程）+ 25 秒余量（TLS/DNS 探测、stdio 收尾）。
+// 取值要同时满足两件事：大于单个子进程的合法最坏耗时（否则慢但健康的子进程被自己人打死），又小于
+// 调用它的用例上限（否则这一层永远轮不到先触发）。`b130b94` 两条都破（150 秒 > 当时八条用例的 120 秒，
+// 又与 5×30 秒的合法最坏打平）；`b34b409` 只修了第二条（90 秒确实小于全部用例上限），第一条反而更糟。
+// 130 秒 = 5×15（五个 fetch 计时器全卡满）+ 15（TLS 探测另有一个 timeoutMs 计时器）+ 30（两次起
+// 进程）+ 20 秒余量（stdio 收尾等没有计时器可管的部分）。四个分项相加正好 130，没有暗账。DNS 探测**没有**任何计时器，那条一旦卡住，
+// 本层是唯一能收手的一层——这也是它必须大于「全部计时器打满」的原因。
 // 起进程那 30 秒是照着本仓最坏实测留的下限：`scripts/command-center.test.mjs:2426-2428` 记的是负载 194
 // 时光 `node --import tsx` 就要 30.25 秒，而本层这两个进程都不带 tsx，只算两次裸 `node` 启动。
 // 用例预算按「该用例内所有子进程硬上限之和 + 断言与 I/O 余量」给。
@@ -745,9 +752,12 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
                 ...env
             },
             stdio: ['ignore', 'pipe', 'pipe'],
-            // 矩阵脚本自己还会 spawn 一个探针子进程（channel-capability-matrix.mjs:303）；不独立成组
-            // 的话，SIGKILL 只打死父进程，探针会继续跑完它自己的 5×15 秒，白占整轮并发测试的 CPU。
-            // 没有进程组语义的平台上（Windows）下面那行会抛，退回到只杀父进程（见 killer 的 catch）。
+            // 矩阵脚本自己还会 spawn 一个探针子进程（`skills/visual-journal-image-agent/scripts/
+            // channel-capability-matrix.mjs:303`，按 `0a1d129` 计），且用的是 pipe 而不是 inherit，所以
+            // 孙进程不持我们的管道、`close` 不会被它拖住。不独立成组的话 SIGKILL 只打死父进程，探针会
+            // 继续跑完它自己的 5×15 秒，白占整轮并发测试的 CPU。
+            // 边界：Windows 上 detached 本身不抛（走 CREATE_NEW_PROCESS_GROUP），抛的是下面按负 pid
+            // 发信号那一行；catch 只能退回单进程 kill，**孙进程在那个平台上仍然收不掉**。
             detached: true
         });
         let stdout = '';
@@ -795,7 +805,11 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
 }
 
 // 同 runMatrix：这条子进程也可能挂死，没有自己的收口层时，先到的还是 node:test 上限。
-const RESOLVE_HARD_KILL_MS = 90_000;
+// 它比矩阵那条更宽（140 秒对 130 秒）：这一条用 `node --import tsx` 起进程，而本仓对 tsx 启动的
+// 实测下限就是「负载 194 时 30.25 秒超时、负载 256 时 45 秒预算下仍在输出」（
+// `scripts/command-center.test.mjs:2426-2428`，按 `0a1d129` 计）。它不做网络工作，所以慢只慢在起进程。
+// 上限仍必须小于调用它的用例上限：用到它的三条是 560/420/170 秒，最小那条 170 秒还留 30 秒余量。
+const RESOLVE_HARD_KILL_MS = 140_000;
 
 function resolveGeneratedConfig(envFilePath) {
     const script = [
