@@ -38,7 +38,7 @@ function readPositiveInt(
     // `recent.length >= 0`，恒真——生成与所有写接口（现四条，见 consumeWriteRateLimit）
     // 每一发都 429 且永远不自愈。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
-        // 上一版这里直接 return undefined：写 `VJ_RATE_LIMIT_MAX=two` 静默回落默认 60，
+        // `c21b4f6` 之前这里直接 return undefined：写 `VJ_RATE_LIMIT_MAX=two` 静默回落默认 60，
         // 运维从日志里查不到是这个键写错了。另两份读取器（auth-attempt-limit、
         // images/route 的上传上限）在同样位置都有告警，只有这份没有——CHANGELOG 那句
         // 「七个旋钮统一非法必告警」当时在这一个键上就不成立。
@@ -52,7 +52,7 @@ function readPositiveInt(
     // Retry-After 报出「三十一世纪」；这类值一律夹到上界并告警（见下面的夹取分支）。
     if (parsed > cap) {
         // **夹到上界，不是按未配回落**：测试跑手 `scripts/run-tests.mjs:23` 会把
-        // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。上一版按未配处理
+        // `VJ_RATE_LIMIT_MAX` 预置成 1000000（意思是「整套测试不要限流」）。`22c3178` 之前按未配处理
         // 等于把它悄悄收成 60，整轮 npm test 立刻红出三十多条 429（实测 33 条）。
         // 越界一律往「更宽但仍有界」的方向夹，绝不反向把用户/工具要的宽松收紧。
         warnConfigOnce(
@@ -242,7 +242,7 @@ export function consumeWriteRateLimit(
     const globalPrecheck = global.wouldExceed(WRITE_GLOBAL_BUCKET_KEY);
     if (globalPrecheck.blocked) {
         // 两桶都可能挡着时取较长的那个提示：按较短的回来还是 429，等于给了个假的退避时间
-        // （与 auth-attempt-limit.ts 本轮同一口径）。来源桶这里只读不算，不白扣受害者额度。
+        // （与 auth-attempt-limit.ts 同一口径，两边都在 `9fb36f8` 起共用 config-warning）。来源桶这里只读不算，不白扣受害者额度。
         const sourcePrecheck = entry.window.wouldExceed(`${scope}:${clientKey}`);
         return {
             retryAfterSeconds: sourcePrecheck.blocked

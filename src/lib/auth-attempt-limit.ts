@@ -120,7 +120,7 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
         ...(() => {
             const derived = Math.floor(MAX_GLOBAL_BUCKET_CAPACITY / Math.max(1, resolvedMax));
             if (requestedMultiplier > derived) {
-                // 报的必须是**最终生效**的那个数。上一版把联合夹取之前的值写成「生效值」，
+                // 报的必须是**最终生效**的那个数。`1283aed` 之前把联合夹取之前的值写成「生效值」，
                 // 而走进这个分支就意味着它一定比实际生效值大（未配时报 10、实际是 1），
                 // 运维照日志排障会查错方向。
                 const effective = Math.max(1, derived);
@@ -235,7 +235,7 @@ export function resetAuthAttemptLimitForTests(): void {
     resetCachedWindows();
     // 去重状态只在这里清。**不能**放进 `resetCachedWindows`：那个函数在 `max===0`
     // 的关闭分支上被每个请求调用（`enforceAuthAttemptLimitForHeaders` 等三处），
-    // 放进去等于把「一次告警」变回「每请求一条」，正是上一轮要避免的刷屏。
+    // 放进去等于把「一次告警」变回「每请求一条」，正是 `5b13636` 要避免的刷屏。
     resetConfigWarningsForTests();
 }
 
