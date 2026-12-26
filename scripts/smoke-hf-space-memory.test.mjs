@@ -43,7 +43,7 @@ function assertPublishShape(source) {
     assert.match(source, /VJ_COMPOSE_DEPLOYMENT=true/, '必须声明这是 compose 式回环发布');
     // 「绑址与发布地址一致」必须真的两边比：`71852aa` 之前一条硬要求 127.0.0.1、另一条却接受
     // ::1/localhost，两者从不比较，于是 `[::1]` 发布 + `VJ_BIND_HOST=127.0.0.1` 也能全绿
-    // ——本轮新增的 IPv6 正向片段正好就是这个形状，把自己的断言文案证伪了。
+    // ——`71852aa` 新增的 IPv6 正向片段正好就是这个形状，把自己的断言文案证伪了。
     const bindHost = source.match(/VJ_BIND_HOST=(?<host>[^'"\`,\s]+)/)?.groups?.host;
     assert.ok(bindHost !== undefined, '必须声明 VJ_BIND_HOST，否则容器闸会按公网绑址处理');
     for (const match of source.matchAll(/(\[?[\w.:-]+\]?):[^:,\s]*:4783/g)) {

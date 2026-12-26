@@ -180,7 +180,7 @@ describe('consumeWriteRateLimit', () => {
     });
 
     it('写侧非法值也出声，不再只有越界那一条', () => {
-        // 上一版只有夹取分支告警，非法分支直接 return undefined：`VJ_RATE_LIMIT_MAX=two`
+        // `c21b4f6` 之前只有夹取分支告警，非法分支直接 return undefined：`VJ_RATE_LIMIT_MAX=two`
         // 静默回落默认 60，日志里查不到是这个键写错。
         resetWriteRateLimitWindowsForTests();
         const warnings: string[] = [];
@@ -231,7 +231,7 @@ describe('consumeWriteRateLimit', () => {
         try {
             for (let index = 0; index < 50; index += 1) {
                 // 与本 describe 的 beforeEach/afterEach 重置配合：去重键不含字面量，所以这条不依赖
-                // 「恰好没有别人用过这个值」——上一轮那种靠挑字面量规避顺序耦合的写法已经作废。
+                // 「恰好没有别人用过这个值」——`e9007e7` 判定过那种靠挑字面量规避顺序耦合的写法。
                 readRequestRateLimitConfig({ VJ_RATE_LIMIT_WINDOW_MS: '999999999999' });
             }
         } finally {

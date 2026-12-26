@@ -30,8 +30,9 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
     it('非法与越界都按有界处理并各打一条告警', () => {
         // 第 135 轮登记：这个旋钮此前既不在「有界上界」清单里，也不在任何告警口径里，
         // 写 `1e9` 就等于「上传尝试次数不设上限」，而这条防线是防撞刷的唯一入口。
-        // 去重集合是三个旋钮共用的模块级状态，所以先自己清一次再数次数——不靠「我是文件里
-        // 第一条、恰好没人用过这个键」，那是上一轮作废的顺序耦合写法。
+        // 去重集合是全部额度旋钮共用的模块级状态（写侧、防撞库、上传尝试都走同一份），所以先自己
+        // 清一次再数次数。`e9007e7` 为了钉住重置钩子把这行入口清理删了，于是绿灯改成依赖「我是
+        // 本文件第一条用例」，第 138 轮判为同类顺序耦合，`55a2b12` 又加了回来。
         resetConfigWarningsForTests();
         const warnings: string[] = [];
         const original = console.warn;
@@ -54,7 +55,8 @@ describe('VJ_UPLOAD_ATTEMPT_MAX 的读取', () => {
             // 到这里应该只有「非法」与「越界」各一行（`0`、`0.5` 与 `abc` 同键，被去重吃掉）。
             assert.equal(warnings.length, 2, `重置前应只有两行，实际 ${warnings.length} 行`);
             // 重置钩子必须是决定性的一环：清掉去重后再读同一个非法值，应当重新打一行。
-            // 上一轮这条防线靠「用例自己先清一次」撑着，删掉 route.ts 里的清理也照样绿。
+            // `95f9c78` 把清理放进了 `resetUploadAttemptLimitForTests`，但那条断言是 `e9007e7` 才加的：
+            // 在此之前这条只由入口清理撑着，删掉 route.ts 里的清理也照样绿。
             resetUploadAttemptLimitForTests();
             readUploadAttemptMax();
         } finally {
