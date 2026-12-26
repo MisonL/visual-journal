@@ -22,9 +22,10 @@ describe('channel capability matrix Skill script', () => {
     // 此前这里写 180 秒，并按「`--timeout-ms` 出现三处 = 90 秒」算预算——那个值是**单次上游请求**
     // 的预算（一条矩阵最多发 5 次），出现次数不等于请求次数，子进程数与每请求预算都要算进去。
     //
-    // 边界说清楚：本文件九条用例的显式上限相加约 26 分钟，超过 GitHub Actions quality job 的 20 分钟
+    // 边界说清楚：本文件九条用例的显式上限相加是 560+420+7×170 = 2170 秒（约 36 分钟），远超 GitHub
+    // Actions quality job 的 20 分钟
     // 作业上限。这只在「每条用例的子进程同时挂死」这种病态情形下才会走满；那种情况下先收到的是作业
-    // 超时，harness 的 `[harness] …SIGKILL` 标注只对已经跑完的用例有效。正常情形整文件实测 8–60 秒。
+    // 超时，harness 的 `[harness] …SIGKILL` 标注只对已经跑完的用例有效。正常情形整文件实测：单独跑 8.2 秒、整轮并发（负载 100+）57.3 秒。
     it(
         'writes a private directly usable channel configuration after all modes pass',
         { timeout: 560_000 },
@@ -491,7 +492,16 @@ describe('channel capability matrix Skill script', () => {
             const outputPath = join(tempRoot, 'unverified.env');
             try {
                 const result = await runMatrix(
-                    ['--base-url', 'http://127.0.0.1:9/v1', '--write-env-file', outputPath],
+                    [
+                        '--base-url',
+                        'http://127.0.0.1:9/v1',
+                        '--write-env-file',
+                        outputPath,
+                        // 早拒路径本来不发请求，但预算算式对所有调用点都要成立：不传这个值时脚本
+                        // 用默认 30000，「5×30=150 秒」就超过 130 秒硬上限。
+                        '--timeout-ms',
+                        '15000'
+                    ],
                     {
                         GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
                     }
@@ -511,9 +521,12 @@ describe('channel capability matrix Skill script', () => {
         'requires a separate confirmation flag before a billable capability matrix can run',
         { timeout: 170_000 },
         async () => {
-            const result = await runMatrix(['--base-url', 'http://127.0.0.1:9/v1', '--allow-billable'], {
-                GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
-            });
+            const result = await runMatrix(
+                ['--base-url', 'http://127.0.0.1:9/v1', '--allow-billable', '--timeout-ms', '15000'],
+                {
+                    GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
+                }
+            );
 
             assert.equal(result.status, 2);
             assert.match(result.stderr, /--confirm-billable/);
@@ -534,7 +547,14 @@ describe('channel capability matrix Skill script', () => {
             );
             try {
                 const result = await runMatrix(
-                    ['--base-url', `${fixture.baseUrl}/v1`, '--allow-billable', '--confirm-billable'],
+                    [
+                        '--base-url',
+                        `${fixture.baseUrl}/v1`,
+                        '--allow-billable',
+                        '--confirm-billable',
+                        '--timeout-ms',
+                        '15000'
+                    ],
                     {}
                 );
 
@@ -551,7 +571,14 @@ describe('channel capability matrix Skill script', () => {
 
     it('rejects remote plain HTTP before starting any upstream probe', { timeout: 170_000 }, async () => {
         const result = await runMatrix(
-            ['--base-url', 'http://images.internal.example.test/v1', '--allow-billable', '--confirm-billable'],
+            [
+                '--base-url',
+                'http://images.internal.example.test/v1',
+                '--allow-billable',
+                '--confirm-billable',
+                '--timeout-ms',
+                '15000'
+            ],
             { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
         );
 
@@ -690,15 +717,18 @@ function closeServer(server) {
     });
 }
 
-// 子进程硬上限：脚本内部的 `--timeout-ms` 只约束**单次上游请求**，一条矩阵最多发 5 次
-// （GET /v1/models + 4 个 POST），全部卡满就是 5×15 秒，再加 `node --import tsx` 起进程；
-// 脚本自己卡在 spawn/stdio 上时那些计时器根本没在跑。没有这一层，先到的永远是 node:test 的
-// 外层上限，红的时候只剩一句 `test timed out`，拿不到退出码与 stderr 摘要。
+// 子进程硬上限：`--timeout-ms` 只约束**单次上游请求**（探针脚本每次 fetch 新建 AbortController，
+// `probe-upstream-image.mjs:693-694`），一条矩阵最多发 5 次（`GET /v1/models` + 四种模式各一发，
+// `probe-upstream-image.mjs:258/271-273`，失败不短路）。矩阵自己是 `node matrix.mjs`，它再 spawn
+// `node probe.mjs`（`channel-capability-matrix.mjs:303`，唯一一处），所以一次 runMatrix = 两个进程、
+// 五个请求，全部卡满是 5×15 秒 + 两次起进程。脚本自己卡在 spawn/stdio 上时那些计时器根本没在跑，
+// 没有这一层，先到的永远是 node:test 的外层上限，红的时候只剩一句 `test timed out`。
 //
-// 取值要同时满足两件事，`c38ee4a` 之前两处都不满足：大于「单个子进程的合法最坏耗时」（否则
-// 慢但健康的子进程会被自己人打死），又小于调用它的用例上限（否则这一层永远轮不到先触发）。
-// 130 秒 = 5×15 秒请求上限 + 起进程（本仓实测负载 900 时 `node --import tsx` 就要 >30 秒），
-// 再留 20 秒；用例预算按「子进程数 × 130 + 断言与 I/O 余量」给。
+// 取值要同时满足两件事，`b34b409` 两处都不满足：大于单个子进程的合法最坏耗时（否则慢但健康的
+// 子进程被自己人打死），又小于调用它的用例上限（否则这一层永远轮不到先触发）。
+// 130 秒 = 5×15（请求）+ 30（两次起进程，共享机器负载高时以整十分钟计的实测在
+// `start-standalone.test.mjs` 那条线上，这里按 30 秒算）+ 15 秒余量；用例预算按
+// 「该用例内所有子进程硬上限之和 + 断言与 I/O 余量」给。
 // `b34b409` 用 90 秒配 5×30 秒的内层，是把「`--timeout-ms` 出现次数」当成「请求次数」算的——
 // 每处那个值管的是单次请求，不是一条矩阵的总时长。
 const DEFAULT_HARD_CHILD_KILL_MS = 130_000;
@@ -711,7 +741,10 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
                 ...buildIsolatedEnvironment(),
                 ...env
             },
-            stdio: ['ignore', 'pipe', 'pipe']
+            stdio: ['ignore', 'pipe', 'pipe'],
+            // 矩阵脚本自己还会 spawn 一个探针子进程（channel-capability-matrix.mjs:303）；不独立成组
+            // 的话，SIGKILL 只打死父进程，探针会继续跑完它自己的 5×15 秒，白占整轮并发测试的 CPU。
+            detached: true
         });
         let stdout = '';
         let stderr = '';
@@ -725,9 +758,14 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
         });
         let killed = false;
         const killer = setTimeout(() => {
-            // kill() 对已退出的子进程返回 false：只有真发出了信号才算「被硬上限收掉」，
-            // 否则会出现「子进程正常退出、stderr 却被追加一句不成立的 SIGKILL 说明」。
-            killed = child.kill('SIGKILL');
+            // 按进程组收（detached 让 pid == pgid）：父进程和它派出的探针子进程一起走。
+            // 已退出的进程组会抛 ESRCH，catch 成 false，避免出现「正常退出却被标成 SIGKILL」。
+            try {
+                process.kill(-child.pid, 'SIGKILL');
+                killed = true;
+            } catch {
+                killed = false;
+            }
         }, hardKillMs);
         killer.unref?.();
         child.once('error', () => {
