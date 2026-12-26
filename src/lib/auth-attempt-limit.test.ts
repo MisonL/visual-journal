@@ -27,8 +27,9 @@ describe('auth attempt limits', () => {
         // 配置读取在每个请求的热路径上（一次登录最多走到 4 次），逐请求 console.warn 会
         // 在几分钟内冲光 300 条日志环；同时只打数值不按键名，运维不知道该查哪个变量。
         // 先制造一条历史告警再重置：钉住「重置确实清了去重集合」这件事本身——
-        // `7ae564c` 把那行 clear 放在函数外（只在 import 时跑一次），全靠用例侥幸才绿；
-        // 位置在 `5b13636` 修对，集合本身在 `9fb36f8` 起搬进 config-warning.ts。
+        // `b7f4bfd` 把那行 clear 放在函数的右花括号外，成了模块顶层语句（只在 import 时跑一次），
+        // 靠用例侥幸才绿；`7ae564c` 把它挪进函数体、`5b13636` 再挪到测试钩子，集合本身在
+        // `9fb36f8` 起搬进 config-warning.ts。
         readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_WINDOW_MS: '777000000000' });
         resetAuthAttemptLimitForTests();
         const warnings: string[] = [];
@@ -106,11 +107,21 @@ describe('auth attempt limits', () => {
         console.warn = (...args: unknown[]) => longWarnings.push(args.join(' '));
         try {
             readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(200) });
+            // 联合告警印的是倍率的**原文**（不是夹取后的数），所以它也必须走同一个截断：
+            // 否则换一项配置就能把日志环占满。这一行的去重键不同（旋钮 + 生效上限 + 倍率档），
+            // 不会被上一条吃掉。
+            readAuthAttemptConfig({
+                VJ_AUTH_ATTEMPT_MAX: '9'.repeat(200),
+                VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '8'.repeat(200)
+            });
         } finally {
             console.warn = original;
         }
-        // 两行都是预期的：越界夹取一行；夹到 100000 之后默认倍率又撞联合上界一行。
-        assert.equal(longWarnings.length, 2, `超长原文应告警两行，实际 ${longWarnings.length} 行`);
+        // 四行都是预期的：MAX 越界一行；夹到 100000 后默认倍率撞联合上界一行；
+        // 超长倍率自己越界一行；倍率夹到 10000 后联合上界换档再说一行——最后这行印的是
+        // 用户填的倍率**原文**（不是夹取后的数），所以它也必须走同一个截断。
+        assert.equal(longWarnings.length, 4, `超长原文应告警四行，实际 ${longWarnings.length} 行`);
+        assert.match(longWarnings[3], /VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER 配置值 8{24}…/);
         assert.ok(
             longWarnings.every((line) => line.length < 150),
             `超长原文没被截断（长度 ${longWarnings.map((line) => line.length).join('/')}）`

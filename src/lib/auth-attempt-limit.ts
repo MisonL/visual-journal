@@ -125,14 +125,16 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
                 // 运维照日志排障会查错方向。
                 const effective = Math.max(1, derived);
                 warnConfigOnce(
+                    // 键 = 旋钮 + 当前生效的每来源上限 + 夹取后的倍率档位，**不含**用户字面量：
+                    // 换一档上限或换一档倍率会重新提醒，只在同一档里改字面量不会。
                     `auth-attempt:joint:${resolvedMax}:${configuredMultiplier ?? 'unset'}`,
                     `[auth-attempt] VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ` +
                         (configuredMultiplier === undefined
                             ? `未配或非法（按默认 ${DEFAULT_GLOBAL_BUCKET_MULTIPLIER}）`
-                            : // 这里必须印用户**填的原文**：configuredMultiplier 是 readPositiveInt
-                              // 夹过的值，写 50000 会被报成「配置值 10000」，既与用户看到的不一致，
-                              // 又与上一条「50000 超出上界 10000」自相矛盾。
-                              `配置值 ${(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER ?? '').trim()}`) +
+                            : // 印用户填的原文：configuredMultiplier 是 readPositiveInt 夹过的值，
+                              // 直接印它会把 50000 报成 10000，与上一条「50000 超出上界 10000」打脸。
+                              // 长度也要截断，一条超长字面不该占满日志环（shown 的口径）。
+                              `配置值 ${shown(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER)}`) +
                         `，每来源上限 ${resolvedMax} 时全局桶容量 ${resolvedMax * requestedMultiplier} ` +
                         `超过联合上界 ${MAX_GLOBAL_BUCKET_CAPACITY}，倍率按 ${effective} 生效。`
                 );
