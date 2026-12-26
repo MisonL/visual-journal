@@ -138,7 +138,7 @@ npm run deploy:local -- --tun
 - 分享访问码失败限流是单进程内存状态，多实例部署需在入口代理或共享状态层提供额外限流。
 - Docker 绑定挂载 `./generated-images` 时，宿主机目录需要对容器内 `node`（uid 1000）可写，否则首次写入失败、`/api/health` 返回 503；必要时先 `chown -R 1000:1000 ./generated-images`，或改用命名卷。
 - 反向代理必须保留原始 `Host`，否则跨站守卫会把浏览器的同源写请求判为跨站并返回 403：Nginx 默认改写 Host，需显式 `proxy_set_header Host $host;`；Apache 需 `ProxyPreserveHost On`；Caddy 默认保留。只有 `Host` 缺失时才会退回读取 `X-Forwarded-Host`。
-- 登录失败限流是单进程内存状态，窗口内失败次数到上限会让所有页面登录在窗口结束前返回 429；可先调大 `VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER`（全局兜底桶 = 每来源上限 × 该倍率，默认 10，取正整数；0 按未配回落默认，超过 10000 按 10000 夹住；注意乘积另有 100000 的联合上界，`VJ_AUTH_ATTEMPT_MAX` 超过约 10000 时这个旋钮基本不起作用，被倒推夹小时会打一条告警，详见 `.env.example`）放宽共用出口 IP 的部署，确实要整个关闭才用 `VJ_AUTH_ATTEMPT_MAX=0`。来源键取 `X-Forwarded-For` 的哪一项由 `VJ_TRUSTED_PROXY_HOPS` 决定（默认 1 跳），写错会把额度记到别的来源头上；非法值回落 1 并告警；这类配置告警在进程内按「旋钮 + 处置」去重，换一个同类错误值不会再提醒，详见 `.env.example`。没有访问码时入口限流同时约束垃圾上传请求。
+- 登录失败限流是单进程内存状态，窗口内失败次数到上限会让所有页面登录在窗口结束前返回 429；可先调大 `VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER`（全局兜底桶 = 每来源上限 × 该倍率，默认 10，取正整数；0 按未配回落默认，超过 10000 按 10000 夹住；注意乘积另有 100000 的联合上界，`VJ_AUTH_ATTEMPT_MAX` 超过约 10000 时这个旋钮基本不起作用，被倒推夹小时会打一条告警，详见 `.env.example`）放宽共用出口 IP 的部署，确实要整个关闭才用 `VJ_AUTH_ATTEMPT_MAX=0`。来源键取 `X-Forwarded-For` 的哪一项由 `VJ_TRUSTED_PROXY_HOPS` 决定（默认 1 跳），写错会把额度记到别的来源头上；非法值回落 1 并告警；这类配置告警在进程内按「旋钮 + 处置类型」去重，换一个同类错误值不会再提醒（防撞库倍率那条的键还带当前生效上限与倍率档位，换档会重新提醒），详见 `.env.example`。没有访问码时入口限流同时约束垃圾上传请求。
 
 ## 部署
 

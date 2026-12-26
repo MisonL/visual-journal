@@ -671,7 +671,7 @@ export function readUploadAttemptMax(): number {
     const raw = process.env.VJ_UPLOAD_ATTEMPT_MAX?.trim();
     if (!raw) return DEFAULT_UPLOAD_ATTEMPT_MAX;
     const parsed = Number(raw);
-    // 判据与另两个额度旋钮同档：必须是**正整数**。上一版只挡「非数字/负数」，于是
+    // 判据与另两个额度旋钮同档：必须是**正整数**。`95f9c78` 之前只挡「非数字/负数」，于是
     // `VJ_UPLOAD_ATTEMPT_MAX=0` 与 `0.5` 会原样落到窗口容量：窗口对 max=0 是每发都超限，
     // 结果所有上传静默 429——一个手滑就把上传接口关死，而且一声不吭。
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
