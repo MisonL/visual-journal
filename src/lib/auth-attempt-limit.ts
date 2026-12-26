@@ -34,7 +34,7 @@ function globalBucketKeyFor(scope: AuthAttemptScope): string {
     return scope === 'agent' ? 'agent-login:__global__' : 'login:__global__';
 }
 
-// 去重与截断收在 src/lib/config-warning.ts：第 136 轮之前三个模块各写了一份副本，
+// 去重与截断收在 src/lib/config-warning.ts：`9fb36f8` 之前三个模块各写了一份副本，
 // 截断长度、省略号、去重键、测试重置钩子全部分叉。去重键不含用户字面量——否则两个前 24
 // 字符相同的不同越界值会被截成同一条消息而只报一次。
 
