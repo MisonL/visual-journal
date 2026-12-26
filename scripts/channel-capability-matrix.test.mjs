@@ -717,18 +717,21 @@ function closeServer(server) {
     });
 }
 
-// 子进程硬上限：`--timeout-ms` 只约束**单次上游请求**（探针脚本每次 fetch 新建 AbortController，
-// `probe-upstream-image.mjs:693-694`），一条矩阵最多发 5 次（`GET /v1/models` + 四种模式各一发，
-// `probe-upstream-image.mjs:258/271-273`，失败不短路）。矩阵自己是 `node matrix.mjs`，它再 spawn
-// `node probe.mjs`（`channel-capability-matrix.mjs:303`，唯一一处），所以一次 runMatrix = 两个进程、
-// 五个请求，全部卡满是 5×15 秒 + 两次起进程。脚本自己卡在 spawn/stdio 上时那些计时器根本没在跑，
-// 没有这一层，先到的永远是 node:test 的外层上限，红的时候只剩一句 `test timed out`。
+// 子进程硬上限。`--timeout-ms` 只约束**单次上游请求**：探针脚本每次 fetch 新建一个 AbortController
+// （`skills/visual-journal-image-agent/scripts/probe-upstream-image.mjs:693-694`，提交 `68a187e` 时
+// 的形状），一条矩阵最多发 5 次（同文件 `:258` 的 `GET /v1/models` + `:271-273` 对四种模式各一发，
+// 循环不短路）。矩阵自己是 `node channel-capability-matrix.mjs`，它再 spawn 一个探针进程
+// （同文件 `:303`，是它唯一一处 spawn），所以一次 runMatrix = 两个进程、五个请求。
+// DNS 探测（同文件 `:146`）与 TLS 探测（`:234`）里只有 TLS 带 `timeout`，`dns.lookup` 没有任何计时器
+// ——那条卡住时只有本层能收。脚本自己卡在 spawn/stdio 上时那些计时器也根本没在跑；没有这一层，
+// 先到的永远是 node:test 的外层上限，红的时候只剩一句 `test timed out`。
 //
 // 取值要同时满足两件事，`b34b409` 两处都不满足：大于单个子进程的合法最坏耗时（否则慢但健康的
 // 子进程被自己人打死），又小于调用它的用例上限（否则这一层永远轮不到先触发）。
-// 130 秒 = 5×15（请求）+ 30（两次起进程，共享机器负载高时以整十分钟计的实测在
-// `start-standalone.test.mjs` 那条线上，这里按 30 秒算）+ 15 秒余量；用例预算按
-// 「该用例内所有子进程硬上限之和 + 断言与 I/O 余量」给。
+// 130 秒 = 5×15（五个请求全卡满）+ 30（两次起进程）+ 25 秒余量（TLS/DNS 探测、stdio 收尾）。
+// 起进程那 30 秒是照着本仓最坏实测留的下限：`scripts/command-center.test.mjs:2426-2428` 记的是负载 194
+// 时光 `node --import tsx` 就要 30.25 秒，而本层这两个进程都不带 tsx，只算两次裸 `node` 启动。
+// 用例预算按「该用例内所有子进程硬上限之和 + 断言与 I/O 余量」给。
 // `b34b409` 用 90 秒配 5×30 秒的内层，是把「`--timeout-ms` 出现次数」当成「请求次数」算的——
 // 每处那个值管的是单次请求，不是一条矩阵的总时长。
 const DEFAULT_HARD_CHILD_KILL_MS = 130_000;
@@ -744,6 +747,7 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
             stdio: ['ignore', 'pipe', 'pipe'],
             // 矩阵脚本自己还会 spawn 一个探针子进程（channel-capability-matrix.mjs:303）；不独立成组
             // 的话，SIGKILL 只打死父进程，探针会继续跑完它自己的 5×15 秒，白占整轮并发测试的 CPU。
+            // 没有进程组语义的平台上（Windows）下面那行会抛，退回到只杀父进程（见 killer 的 catch）。
             detached: true
         });
         let stdout = '';
@@ -764,7 +768,10 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
                 process.kill(-child.pid, 'SIGKILL');
                 killed = true;
             } catch {
-                killed = false;
+                // 两种可能：进程组已经没了（子进程正常退出，什么都不用做），或者平台没有
+                // 进程组语义（Windows 上 `process.kill(-pid)` 直接抛）。后者必须退回单进程 kill，
+                // 否则挂死的子进程一个都收不掉，只能等 node:test 掐——正是本层要消灭的形状。
+                killed = child.kill('SIGKILL');
             }
         }, hardKillMs);
         killer.unref?.();
