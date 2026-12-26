@@ -18,12 +18,16 @@ const testApiKey = 'test-upstream-token';
 const testResponsesModel = 'gpt-5.4';
 
 describe('channel capability matrix Skill script', () => {
-    // 180 秒：这条用例里有三处 `--timeout-ms 30000` 的假上游探测（:38/:135/:156），加上每次
-    // `node --import tsx` 起进程本身就要十几秒——外层与内层预算之和打平或更短时，红的时候只剩
-    // 一句 `test timed out`，拿不到子进程退出码与 stderr（这正是本仓别处刚登记过的形状）。
+    // 560 秒 = 三个 runMatrix 子进程 × 130 秒 + 一个解析子进程 × 90 秒 + 断言与 I/O 余量。
+    // 此前这里写 180 秒，并按「`--timeout-ms` 出现三处 = 90 秒」算预算——那个值是**单次上游请求**
+    // 的预算（一条矩阵最多发 5 次），出现次数不等于请求次数，子进程数与每请求预算都要算进去。
+    //
+    // 边界说清楚：本文件九条用例的显式上限相加约 26 分钟，超过 GitHub Actions quality job 的 20 分钟
+    // 作业上限。这只在「每条用例的子进程同时挂死」这种病态情形下才会走满；那种情况下先收到的是作业
+    // 超时，harness 的 `[harness] …SIGKILL` 标注只对已经跑完的用例有效。正常情形整文件实测 8–60 秒。
     it(
         'writes a private directly usable channel configuration after all modes pass',
-        { timeout: 180_000 },
+        { timeout: 560_000 },
         async () => {
             const fixture = await startServer(createFixtureServer());
             const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-'));
@@ -42,16 +46,13 @@ describe('channel capability matrix Skill script', () => {
                         '--channel-id',
                         'fixture-upstream',
                         '--timeout-ms',
-                        // 嵌套预算要按共享机器的实测负载留余量：本机负载 685 时 5000 毫秒会被
+                        // 单次上游请求的预算按共享机器的实测负载留余量：本机负载 685 时 5000 毫秒会被
                         // 直接打满，脚本以非零退出，用例只报「status !== 0」而看不出是超时。
                         // 夹具是本地的假上游，放宽这个值不会让真回归变成通过（失败仍会体现在
                         // report.ok / matrix 断言上）。
-                        '30000'
+                        '15000'
                     ],
-                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
-                    // 这条用例的上限是 180 秒，硬上限必须更小才有意义；默认 90 秒
-                    // 装不下三处 30 秒探测加起进程开销。
-                    150_000
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
                 );
 
                 assert.equal(
@@ -142,12 +143,9 @@ describe('channel capability matrix Skill script', () => {
                         '--channel-id',
                         'fixture-upstream',
                         '--timeout-ms',
-                        '30000'
+                        '15000'
                     ],
-                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
-                    // 这条用例的上限是 180 秒，硬上限必须更小才有意义；默认 90 秒
-                    // 装不下三处 30 秒探测加起进程开销。
-                    150_000
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
                 );
                 assert.equal(refused.status, 2);
                 assert.match(refused.stderr, /已存在/);
@@ -166,13 +164,10 @@ describe('channel capability matrix Skill script', () => {
                         '--channel-id',
                         'fixture-upstream',
                         '--timeout-ms',
-                        '30000',
+                        '15000',
                         '--overwrite'
                     ],
-                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
-                    // 这条用例的上限是 180 秒，硬上限必须更小才有意义；默认 90 秒
-                    // 装不下三处 30 秒探测加起进程开销。
-                    150_000
+                    { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
                 );
                 assert.equal(overwritten.status, 0);
                 assert.equal(JSON.parse(overwritten.stdout).write.written, true);
@@ -184,7 +179,7 @@ describe('channel capability matrix Skill script', () => {
         }
     );
 
-    it('writes only the verified Images API mode and preserves fixed probe order', { timeout: 120_000 }, async () => {
+    it('writes only the verified Images API mode and preserves fixed probe order', { timeout: 170_000 }, async () => {
         const calls = [];
         const fixture = await startServer(
             createServer(async (request, response) => {
@@ -231,7 +226,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'images-only',
                     '--timeout-ms',
-                    '30000'
+                    '15000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -272,9 +267,9 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    // 两处 30 秒探测 = 60 秒，正好等于 runner 默认的 `--test-timeout=60000`：不写显式上限的话，
-    // 慢机器一定是外层先掐。
-    it('selects the Responses backend when no Images API request mode is usable', { timeout: 120_000 }, async () => {
+    // 420 秒 = 两个 runMatrix × 130 秒 + 一个解析子进程 × 90 秒 + 余量；runner 默认的 60 秒连一个
+    // 子进程都装不下。
+    it('selects the Responses backend when no Images API request mode is usable', { timeout: 420_000 }, async () => {
         const calls = [];
         const fixture = await startServer(
             createServer(async (request, response) => {
@@ -329,7 +324,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'responses-only',
                     '--timeout-ms',
-                    '30000'
+                    '15000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -367,7 +362,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'responses-only',
                     '--timeout-ms',
-                    '30000'
+                    '15000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -417,7 +412,7 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    it('refuses a remote URL-only result and leaves the target absent', { timeout: 120_000 }, async () => {
+    it('refuses a remote URL-only result and leaves the target absent', { timeout: 170_000 }, async () => {
         const fixture = await startServer(
             createServer(async (request, response) => {
                 const url = new URL(request.url || '/', 'http://fixture.local');
@@ -454,7 +449,7 @@ describe('channel capability matrix Skill script', () => {
                     '--channel-id',
                     'remote-url-only',
                     '--timeout-ms',
-                    '30000'
+                    '15000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
             );
@@ -490,7 +485,7 @@ describe('channel capability matrix Skill script', () => {
     // 「先探测再拒」就会撞上 runner 默认 60 秒，红的时候同样只剩 `test timed out`。
     it(
         'requires explicit billable permission before it accepts a private output target',
-        { timeout: 120_000 },
+        { timeout: 170_000 },
         async () => {
             const tempRoot = mkdtempSync(join(tmpdir(), 'channel-capability-matrix-non-billable-'));
             const outputPath = join(tempRoot, 'unverified.env');
@@ -514,7 +509,7 @@ describe('channel capability matrix Skill script', () => {
 
     it(
         'requires a separate confirmation flag before a billable capability matrix can run',
-        { timeout: 120_000 },
+        { timeout: 170_000 },
         async () => {
             const result = await runMatrix(['--base-url', 'http://127.0.0.1:9/v1', '--allow-billable'], {
                 GPT_IMAGE_UPSTREAM_API_KEY: testApiKey
@@ -528,7 +523,7 @@ describe('channel capability matrix Skill script', () => {
 
     it(
         'rejects a billable matrix without an API key before contacting the upstream',
-        { timeout: 120_000 },
+        { timeout: 170_000 },
         async () => {
             const calls = [];
             const fixture = await startServer(
@@ -554,7 +549,7 @@ describe('channel capability matrix Skill script', () => {
         }
     );
 
-    it('rejects remote plain HTTP before starting any upstream probe', { timeout: 120_000 }, async () => {
+    it('rejects remote plain HTTP before starting any upstream probe', { timeout: 170_000 }, async () => {
         const result = await runMatrix(
             ['--base-url', 'http://images.internal.example.test/v1', '--allow-billable', '--confirm-billable'],
             { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey }
@@ -565,7 +560,7 @@ describe('channel capability matrix Skill script', () => {
         assert.equal(result.stdout.trim(), '');
     });
 
-    it('requires explicit confirmation before adding a remote plain HTTP allowlist', { timeout: 120_000 }, async () => {
+    it('requires explicit confirmation before adding a remote plain HTTP allowlist', { timeout: 170_000 }, async () => {
         const baseUrl = 'http://images.internal.example.test/v1';
         assert.throws(
             () =>
@@ -695,15 +690,18 @@ function closeServer(server) {
     });
 }
 
-// 子进程硬上限：脚本内部的 `--timeout-ms` 只约束「单次上游探测」，脚本自己卡在 spawn/stdio 上时
-// 那些计时器根本没在跑。没有这一层的话，先到的永远是 node:test 的外层上限，红的时候只剩一句
-// `test timed out`，拿不到退出码和 stderr 摘要。
+// 子进程硬上限：脚本内部的 `--timeout-ms` 只约束**单次上游请求**，一条矩阵最多发 5 次
+// （GET /v1/models + 4 个 POST），全部卡满就是 5×15 秒，再加 `node --import tsx` 起进程；
+// 脚本自己卡在 spawn/stdio 上时那些计时器根本没在跑。没有这一层，先到的永远是 node:test 的
+// 外层上限，红的时候只剩一句 `test timed out`，拿不到退出码与 stderr 摘要。
 //
-// 取值必须**小于**调用方用例的显式上限，否则这一层永远轮不到先触发：默认 90 秒配 120 秒的用例，
-// 跑三条探测那条单独传 150 秒（它的用例上限是 180 秒）。上一轮写的 150 秒对 120 秒那组是反的——
-// 数值上就注定外层先到期，等于留了一条看着有保护的假护栏（本文件对 `describe({timeout})` 的批评
-// 是同一条）。
-const DEFAULT_HARD_CHILD_KILL_MS = 90_000;
+// 取值要同时满足两件事，`c38ee4a` 之前两处都不满足：大于「单个子进程的合法最坏耗时」（否则
+// 慢但健康的子进程会被自己人打死），又小于调用它的用例上限（否则这一层永远轮不到先触发）。
+// 130 秒 = 5×15 秒请求上限 + 起进程（本仓实测负载 900 时 `node --import tsx` 就要 >30 秒），
+// 再留 20 秒；用例预算按「子进程数 × 130 + 断言与 I/O 余量」给。
+// `b34b409` 用 90 秒配 5×30 秒的内层，是把「`--timeout-ms` 出现次数」当成「请求次数」算的——
+// 每处那个值管的是单次请求，不是一条矩阵的总时长。
+const DEFAULT_HARD_CHILD_KILL_MS = 130_000;
 
 function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
     return new Promise((resolveResult) => {
@@ -740,17 +738,19 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
         child.once('exit', () => {
             clearTimeout(killer);
         });
-        child.once('close', (status, signal) => {
+        child.once('close', (status) => {
             clearTimeout(killer);
             resolveResult({
                 status: status ?? undefined,
-                signal: signal ?? undefined,
                 stdout,
                 stderr: killed ? `${stderr}\n[harness] 子进程超过 ${hardKillMs}ms 硬上限被 SIGKILL` : stderr
             });
         });
     });
 }
+
+// 同 runMatrix：这条子进程也可能挂死，没有自己的收口层时，先到的还是 node:test 上限。
+const RESOLVE_HARD_KILL_MS = 90_000;
 
 function resolveGeneratedConfig(envFilePath) {
     const script = [
@@ -790,15 +790,33 @@ function resolveGeneratedConfig(envFilePath) {
         child.stderr.on('data', (chunk) => {
             stderr += chunk;
         });
+        // 这条子进程不发网络请求，90 秒纯粹是「起进程 + 卡住」的兜底：没有它时挂死同样只能由
+        // 外层 node:test 掐掉，红相还是没有原因的一句 `test timed out`。
+        let killed = false;
+        const killer = setTimeout(() => {
+            killed = child.kill('SIGKILL');
+        }, RESOLVE_HARD_KILL_MS);
+        killer.unref?.();
         child.once('error', () => {
+            clearTimeout(killer);
             resolveResult({ status: undefined, stderr, value: undefined });
         });
+        child.once('exit', () => {
+            clearTimeout(killer);
+        });
         child.once('close', (status) => {
+            clearTimeout(killer);
             let value;
             try {
                 value = JSON.parse(stdout);
             } catch {}
-            resolveResult({ status: status ?? undefined, stderr, value });
+            resolveResult({
+                status: status ?? undefined,
+                stderr: killed
+                    ? `${stderr}\n[harness] 解析子进程超过 ${RESOLVE_HARD_KILL_MS}ms 硬上限被 SIGKILL`
+                    : stderr,
+                value
+            });
         });
     });
 }
