@@ -16,8 +16,9 @@ registerRouteTestLifecycle();
 describe('POST /api/images streaming and Responses backends', { concurrency: false }, () => {
     // 和 `route-defaults.test.ts` 第一个用例同一个根因：`await import('./route')` 要把整条路由依赖链
     // （含 instrumentation 与状态后端初始化）在本用例计时内加载完，慢机器/并发下能超过 60 秒默认超时，
-    // node:test 会把它判成 cancelled（实测一次全套跑：本用例 95228 ms 被取消、父 describe 失败，日志
-    // /tmp/vj-t9805.log）。显式放宽到 180 秒，和那边同一口径。
+    // （`scripts/run-tests.mjs:8`）后，node:test 会把它判成 cancelled（实测一次全套跑：本用例 95228 ms
+    // 被取消、父 describe 失败、`fail 0` 但 `cancelled 1`，日志 /tmp/vj-t9805.log）。放宽到 180 秒；
+    // 真卡死时兜底的是 quality 作业的 20 分钟上限（`.github/workflows/ci.yml:53`）。
     it('keeps the stable SSE contract for streaming edits', { timeout: 180_000 }, async () => {
         const { POST } = await import('./route');
         let upstreamUrl = '';

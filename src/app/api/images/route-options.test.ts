@@ -14,9 +14,11 @@ registerRouteTestLifecycle();
 
 describe('POST /api/images request validation and extensions', { concurrency: false }, () => {
     // 和 `route-defaults.test.ts` 第一个用例同一个根因：`await import('./route')` 要把整条路由依赖链
-    // （含 instrumentation 与状态后端初始化）在本用例计时内加载完，慢机器/并发下能超过 60 秒默认超时，
-    // node:test 会把它判成 cancelled（实测一次全套跑：本用例 95228 ms 被取消、父 describe 失败，日志
-    // /tmp/vj-t9805.log）。显式放宽到 180 秒，和那边同一口径。
+    // （含 instrumentation 与状态后端初始化）在本用例计时内加载完，慢机器/并发下能超过 60 秒默认超时
+    // （`scripts/run-tests.mjs:8`）。实测的那次是 `route-responses.test.ts` 的首用例被 node:test 判成
+    // cancelled：95228 ms、父 describe 失败、`fail 0` 但 `cancelled 1`，日志 /tmp/vj-t9805.log；
+    // 本文件同一位置是同一个 `await import('./route')` 写法，所以按同一口径放宽，不是本用例自己红过。
+    // 放宽到 180 秒；真卡死时兜底的是 quality 作业的 20 分钟上限（`.github/workflows/ci.yml:53`）。
     it('rejects overlong page SSE client request ids before contacting upstream', { timeout: 180_000 }, async () => {
         const { POST } = await import('./route');
         let upstreamCalls = 0;
