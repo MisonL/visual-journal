@@ -181,8 +181,9 @@ describe('channel capability matrix Skill script', () => {
     );
 
     // 硬上限必须能把**整个进程组**收掉：矩阵脚本自己会 spawn 一个探针子进程，只杀父进程的话探针会
-    // 带着它自己的 5×15 秒继续在场上跑，占掉整轮并发测试的 CPU（`runMatrix` 上面 detached 的注释）。
-    // 夹具故意不回应，所以探针一定还卡在 fetch 上；硬上限只给 3 秒，先到的是本层而不是探针自己。
+    // 带着它自己的单次请求预算继续在场上跑，占掉整轮并发测试的 CPU（见上面 detached 的注释）。
+    // 夹具故意不回应，所以探针一定还卡在 fetch 上；这条给的是单次请求 30 秒、硬上限 20 秒，
+    // 到点的一定是本层而不是探针自己。
     // 注入验证：把计时器与 exit 两处的 `process.kill(-child.pid, 'SIGKILL')` 都换成
     // `child.kill('SIGKILL')`（只杀父），下面那条「同组探针仍存活」会红（实测 1 fail）；只换一处
     // 不会红——另一处仍在收尸，所以这条用例证明的是「组会被收掉」，不是「哪个站点收的」。
@@ -194,7 +195,7 @@ describe('channel capability matrix Skill script', () => {
         const fixture = await startServer(
             createServer(() => {
                 hits += 1;
-                // 故意不回应：探针会卡在 fetch 上，直到自己的 15 秒计时器或本层的硬上限先到。
+                // 故意不回应：探针会卡在 fetch 上，直到自己的 30 秒计时器或本层的 20 秒硬上限先到。
             })
         );
         try {
@@ -202,8 +203,10 @@ describe('channel capability matrix Skill script', () => {
                 [
                     '--base-url',
                     `${fixture.baseUrl}/v1`,
-                    // 带上这两个旗标是让探针把四种 request-mode 也发出去（不带时只发 GET /models
-                    // 就早退）；两种都会卡在 fetch 上，带着更贴近真实矩阵的探测编排。
+                    // 这两个旗标只是让矩阵不在计费确认那一步就退出（`validateOptions` 要求成对）。
+                    // 注意覆盖范围：夹具从不回包，探针会卡在第一次 `GET /v1/models` 上就被本层收掉，
+                    // 四种 request-mode 的 POST 在这条用例里一次都发不出去——它测的是「组里残留」，
+                    // 不是探测编排。
                     '--allow-billable',
                     '--confirm-billable',
                     '--timeout-ms',
@@ -770,6 +773,10 @@ async function startServer(server) {
 
 function closeServer(server) {
     return new Promise((resolve, reject) => {
+        // 夹具可能留着永不回应的挂起连接：`server.close()` 要等它们自己结束，失败路径上会白等
+        // 一整轮请求超时（本文件那条早拒用例最多 30 秒）。Node 18.2+ 的 closeAllConnections
+        // 直接掐掉，让收尾与探针是否被收干净解耦。
+        server.closeAllConnections?.();
         server.close((error) => {
             if (error) reject(error);
             else resolve();
