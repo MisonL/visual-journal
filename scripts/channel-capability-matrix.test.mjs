@@ -779,7 +779,9 @@ function closeServer(server) {
         // 这里直接掐掉，让收尾与「探针有没有被收干净」解耦。
         server.closeAllConnections?.();
         server.close((error) => {
-            if (error) reject(error);
+            // 同一个夹具被关两次（或从没在听）时 Node 给 ERR_SERVER_NOT_RUNNING：那不该让
+            // finally 抛错盖掉真正的断言失败。其余错误照旧冒出去。
+            if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
             else resolve();
         });
     });
@@ -900,8 +902,9 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
 // 读成「收得很干净」，这条用例就静默变成恒真。
 function listLiveProbesInGroup(pgid) {
     if (typeof pgid !== 'number' || process.platform === 'win32') return null;
-    // `-ww` 关掉按终端宽度截断 args 的默认行为：路径长的探针命令行被截掉文件名时，残留会被
-    // 读成「没有残留」，这条用例就静默变绿（BSD/macOS 与 procps 的 ps 都接受 `-w` 重复）。
+    // `-ww` 是为了别让 args 按终端宽度截断：路径一深，探针文件名正好被切掉，残留就会被读成
+    // 「没有残留」、用例静默变绿。注意两实现的语义不同——procps 的 `-ww` 是「不限宽」，BSD/macOS
+    // 的 `-w` 是每次约加 72 列，`-ww` 仍有上限；真要零风险得换成按 pid 记账。
     const result = spawnSync('ps', ['-ww', '-axo', 'pid=,pgid=,args='], { encoding: 'utf8' });
     if (result.status !== 0 || !result.stdout) return null;
     const live = [];
