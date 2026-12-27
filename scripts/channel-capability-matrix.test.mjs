@@ -4,7 +4,7 @@ import {
 } from '../skills/visual-journal-image-agent/scripts/lib/channel-capability-matrix.mjs';
 import { FIXTURE_IMAGE_BASE64, createFixtureServer } from './local-image-upstream-fixture.mjs';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -18,11 +18,11 @@ const testApiKey = 'test-upstream-token';
 const testResponsesModel = 'gpt-5.4';
 
 describe('channel capability matrix Skill script', () => {
-    // 560 秒 = 三个 runMatrix 子进程 × 130 秒 + 一个解析子进程 × 90 秒 + 断言与 I/O 余量。
+    // 560 秒 = 三个 runMatrix 子进程 × 130 秒 + 一个解析子进程 × 140 秒 + 断言与 I/O 余量。
     // 此前这里写 180 秒，并按「`--timeout-ms` 出现三处 = 90 秒」算预算——那个值是**单次上游请求**
     // 的预算（一条矩阵最多发 5 次），出现次数不等于请求次数，子进程数与每请求预算都要算进去。
     //
-    // 边界说清楚：本文件九条用例的显式上限相加是 560+420+7×170 = 2170 秒（约 36 分钟），远超 GitHub
+    // 边界说清楚：本文件十条用例的显式上限相加是 560+420+8×170 = 2340 秒（39 分钟），远超 GitHub
     // Actions quality job 的 20 分钟
     // 作业上限。这只在「每条用例的子进程同时挂死」这种病态情形下才会走满；那种情况下先收到的是作业
     // 超时，harness 的 `[harness] …SIGKILL` 标注只对已经跑完的用例有效。正常情形整文件实测：单独跑 8.2 秒、整轮并发（负载 100+）57.3 秒。
@@ -180,6 +180,34 @@ describe('channel capability matrix Skill script', () => {
         }
     );
 
+    // 硬上限必须能把**整个进程组**收掉：矩阵脚本自己会 spawn 一个探针子进程，只杀父进程的话探针会
+    // 带着它自己的 5×15 秒继续在场上跑，占掉整轮并发测试的 CPU（`runMatrix` 上面 detached 的注释）。
+    // 夹具故意不回应，所以探针一定还卡在 fetch 上；硬上限只给 3 秒，先到的是本层而不是探针自己。
+    // 注入验证：把 killer 里的 `process.kill(-child.pid, 'SIGKILL')` 换成 `child.kill('SIGKILL')`
+    // （只杀父），下面那条「探针不残留」就会红——实测红过。
+    it('collects the probe grandchild when the matrix child is hard-killed', { timeout: 170_000 }, async () => {
+        const fixture = await startServer(
+            createServer(() => {
+                // 故意不回：让探针一直等在 fetch 上，直到本层的硬上限先到。
+            })
+        );
+        try {
+            const result = await runMatrix(
+                ['--base-url', `${fixture.baseUrl}/v1`, '--timeout-ms', '15000'],
+                { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
+                3_000
+            );
+            assert.match(
+                result.stderr,
+                /\[harness\] 子进程超过 3000ms 硬上限被 SIGKILL/,
+                `硬上限没有先触发：status=${result.status}，stderr=${result.stderr.slice(0, 200)}`
+            );
+            assert.deepEqual(listLiveProbeProcesses(), [], '矩阵被硬上限收掉后探针子进程仍在场上');
+        } finally {
+            await fixture.close();
+        }
+    });
+
     it('writes only the verified Images API mode and preserves fixed probe order', { timeout: 170_000 }, async () => {
         const calls = [];
         const fixture = await startServer(
@@ -268,7 +296,7 @@ describe('channel capability matrix Skill script', () => {
         }
     });
 
-    // 420 秒 = 两个 runMatrix × 130 秒 + 一个解析子进程 × 90 秒 + 余量；runner 默认的 60 秒连一个
+    // 420 秒 = 两个 runMatrix × 130 秒 + 一个解析子进程 × 140 秒 + 余量；runner 默认的 60 秒连一个
     // 子进程都装不下。
     it('selects the Responses backend when no Images API request mode is usable', { timeout: 420_000 }, async () => {
         const calls = [];
@@ -733,11 +761,14 @@ function closeServer(server) {
 // 取值要同时满足两件事：大于单个子进程的合法最坏耗时（否则慢但健康的子进程被自己人打死），又小于
 // 调用它的用例上限（否则这一层永远轮不到先触发）。`b130b94` 两条都破（150 秒 > 当时八条用例的 120 秒，
 // 又与 5×30 秒的合法最坏打平）；`b34b409` 只修了第二条（90 秒确实小于全部用例上限），第一条反而更糟。
-// 130 秒 = 5×15（五个 fetch 计时器全卡满）+ 15（TLS 探测另有一个 timeoutMs 计时器）+ 30（两次起
-// 进程）+ 20 秒余量（stdio 收尾等没有计时器可管的部分）。四个分项相加正好 130，没有暗账。DNS 探测**没有**任何计时器，那条一旦卡住，
-// 本层是唯一能收手的一层——这也是它必须大于「全部计时器打满」的原因。
-// 起进程那 30 秒是照着本仓最坏实测留的下限：`scripts/command-center.test.mjs:2426-2428` 记的是负载 194
-// 时光 `node --import tsx` 就要 30.25 秒，而本层这两个进程都不带 tsx，只算两次裸 `node` 启动。
+// 130 秒 = 75（五个 fetch 计时器全卡满：models 一发 + 四种模式各一发）+ 15（TLS 探测的 socket
+// `timeout`，注意那是空闲超时不是总时限，且 http base URL 会直接跳过它，所以这 15 秒只在 https
+// 夹具上才是真分项）+ 30（两次起进程）+ 10 秒余量 = 130。
+// 起进程按 30 秒记账是保守值：本仓对更重的 `node --import tsx` 有实测（负载 194 时 30.25 秒的上限
+// 被打爆、负载 256 时 45 秒预算仍在输出，见 `scripts/command-center.test.mjs:2426-2428`），而本层
+// 这两个进程都不带 tsx。
+// DNS 探测没有任何计时器（`probe-upstream-image.mjs:205-222`），那条一旦卡住，本层是唯一能收手的
+// 一层——这也是硬上限必须明显大于「全部计时器打满」而不是贴着它的原因。
 // 用例预算按「该用例内所有子进程硬上限之和 + 断言与 I/O 余量」给。
 // `b34b409` 用 90 秒配 5×30 秒的内层，是把「`--timeout-ms` 出现次数」当成「请求次数」算的——
 // 每处那个值管的是单次请求，不是一条矩阵的总时长。
@@ -756,8 +787,10 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
             // channel-capability-matrix.mjs:303`，按 `0a1d129` 计），且用的是 pipe 而不是 inherit，所以
             // 孙进程不持我们的管道、`close` 不会被它拖住。不独立成组的话 SIGKILL 只打死父进程，探针会
             // 继续跑完它自己的 5×15 秒，白占整轮并发测试的 CPU。
-            // 边界：Windows 上 detached 本身不抛（走 CREATE_NEW_PROCESS_GROUP），抛的是下面按负 pid
-            // 发信号那一行；catch 只能退回单进程 kill，**孙进程在那个平台上仍然收不掉**。
+            // 边界：Windows 上 detached 本身不抛（spawn 走 CREATE_NEW_PROCESS_GROUP），抛的是下面按
+            // 负 pid 发进程组信号那一行——Node 官方文档在 `process.kill()` 一节写明 "Windows platforms
+            // will throw an error if the pid is used to kill a process group"（latest-v24.x/api/process.html，
+            // 核对日期 2026-12-26）。catch 只能退回单进程 kill，**孙进程在那个平台上仍然收不掉**。
             detached: true
         });
         let stdout = '';
@@ -773,14 +806,21 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
         let killed = false;
         const killer = setTimeout(() => {
             // 按进程组收（detached 让 pid == pgid）：父进程和它派出的探针子进程一起走。
-            // 已退出的进程组会抛 ESRCH，catch 成 false，避免出现「正常退出却被标成 SIGKILL」。
+            if (child.exitCode !== null || child.signalCode !== null) {
+                // 父进程其实已经退出、只是 close（管道收尾）还没到：这时**不能**标 killed，
+                // 否则会给一条正常退出的用例追加一句不成立的 SIGKILL 说明；但进程组里可能还
+                // 留着探针，所以照发一次组信号收尸，失败（组已没了）就忽略。
+                try {
+                    process.kill(-child.pid, 'SIGKILL');
+                } catch {}
+                return;
+            }
             try {
                 process.kill(-child.pid, 'SIGKILL');
                 killed = true;
             } catch {
-                // 两种可能：进程组已经没了（子进程正常退出，什么都不用做），或者平台没有
-                // 进程组语义（Windows 上 `process.kill(-pid)` 直接抛）。后者必须退回单进程 kill，
-                // 否则挂死的子进程一个都收不掉，只能等 node:test 掐——正是本层要消灭的形状。
+                // 到这里只剩一种可能：平台没有进程组语义（Windows 上按负 pid 发信号会抛，见上面
+                // detached 的注释）。退回单进程 kill，至少把矩阵自己收掉，不等 node:test 掐。
                 killed = child.kill('SIGKILL');
             }
         }, hardKillMs);
@@ -790,8 +830,13 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
             resolveResult({ status: undefined, stdout, stderr });
         });
         // 退出即撤定时器：`close` 要等 stdio 排干，慢管道上可能晚于硬上限，那时再置 killed 就假了。
+        // 但撤表不等于收工——矩阵父进程先走时探针孙进程还在组里跑自己的 5×15 秒，这里补一次
+        // 尽力而为的组信号；失败（组已没了、或平台没有进程组语义）就忽略，不影响 status/stderr。
         child.once('exit', () => {
             clearTimeout(killer);
+            try {
+                process.kill(-child.pid, 'SIGKILL');
+            } catch {}
         });
         child.once('close', (status) => {
             clearTimeout(killer);
@@ -802,6 +847,20 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
             });
         });
     });
+}
+
+// 探针进程是否还在场上。矩阵脚本只有一处 spawn（`skills/visual-journal-image-agent/scripts/
+// channel-capability-matrix.mjs:303`，按 `0a1d129` 计），命令行里一定带探针脚本名，所以按命令行
+// 匹配比按 pid 记账可靠：本文件与其他用例并发跑，pid 会串。Windows 上没有 `ps`，这条钉不住，
+// 返回空数组当未覆盖（`runMatrix` 的 catch 在那个平台也只能收父进程，本来就登记为边界）。
+function listLiveProbeProcesses() {
+    if (process.platform === 'win32') return [];
+    const result = spawnSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' });
+    if (result.status !== 0) return [];
+    return (result.stdout || '')
+        .split('\n')
+        .filter((line) => line.includes('probe-upstream-image.mjs'))
+        .map((line) => line.trim().slice(0, 120));
 }
 
 // 同 runMatrix：这条子进程也可能挂死，没有自己的收口层时，先到的还是 node:test 上限。
@@ -849,7 +908,7 @@ function resolveGeneratedConfig(envFilePath) {
         child.stderr.on('data', (chunk) => {
             stderr += chunk;
         });
-        // 这条子进程不发网络请求，90 秒纯粹是「起进程 + 卡住」的兜底：没有它时挂死同样只能由
+        // 这条子进程不发网络请求，140 秒纯粹是「起 tsx 进程 + 卡住」的兜底：没有它时挂死同样只能由
         // 外层 node:test 掐掉，红相还是没有原因的一句 `test timed out`。
         let killed = false;
         const killer = setTimeout(() => {
