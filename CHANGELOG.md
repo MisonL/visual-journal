@@ -90,6 +90,7 @@
   不重写历史，按台账口径在这里补一句。该提交标题写的「replace round-relative references」也没做到自洽：
   同一批改动里 `smoke-hf-space-memory.test.mjs:46`、`route.test.ts:34/:57`、`request-rate-limit.test.ts:182/:234`、
   `channel-capability-matrix.test.mjs:703` 六处轮次相对指代原样留着（这些行号按 `c38ee4a` 计），本轮（`c38ee4a` 之后）逐条换成提交号。
+- `5d9257a` 的正文写「two of them (69cf6e7, 8e68401, fd36b46 - three…)」，先说两个又括号里列三个；那三个确实都属于「只改注释」那一类，是措辞含混不是事实错。
 - `a011649` 的标题只说了清单与锚点两件事，同批还改了上一条的注入证据句；那句里「第十条」「第 9 条」是按条目出现顺序数的，而收尸用例在文件里排第 2 条 `it(`，序数会指错用例，已改成按特征描述。清单也曾把只改注释的 `8e68401`/`fd36b46` 与被覆盖的 `ab3c1a0` 写成「定下现行取值」，同样由本次改写纠正。
 - `e8d6eaf` 正文说「All three first-case comments now cite scripts/run-tests.mjs:8」时 `route-defaults.test.ts` 还没带这个锚点（它只有 CI 那半句），`d75829f` 的标题也没覆盖它同批带的 `8b4caea` 正文登记；`run-tests.mjs:8` 那个锚点由 `7249db2` 补齐，标题覆盖不全的事登记在此。
 - `8b4caea` 正文把 `route.test.ts` 打成 `rote.test.ts`，又说它「imports the route statically」——它的首用例确实不靠动态导入，但同文件另有几十处 `await import('./route')`；结论不变，措辞不严谨。
