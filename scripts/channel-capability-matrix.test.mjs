@@ -187,6 +187,9 @@ describe('channel capability matrix Skill script', () => {
     // `child.kill('SIGKILL')`（只杀父），下面那条「同组探针仍存活」会红（实测 1 fail）；只换一处
     // 不会红——另一处仍在收尸，所以这条用例证明的是「组会被收掉」，不是「哪个站点收的」。
     it('collects the probe grandchild when the matrix child is hard-killed', { timeout: 170_000 }, async () => {
+        // Windows 上读不到进程表（listLiveProbesInGroup 返回 null），这条钉不住残留；直接跳过，
+        // 别让一条「查不到」的断言把支持平台的整轮测试打红。边界与 runMatrix 的 catch 一致。
+        if (process.platform === 'win32') return;
         let hits = 0;
         const fixture = await startServer(
             createServer(() => {
@@ -199,19 +202,20 @@ describe('channel capability matrix Skill script', () => {
                 [
                     '--base-url',
                     `${fixture.baseUrl}/v1`,
-                    // 不带这两个旗标时矩阵在探测前就退出（见上面几条早拒用例），
-                    // 那条路径根本没有孙进程，本用例也就什么都没测。
+                    // 带上这两个旗标是让探针把四种 request-mode 也发出去（不带时只发 GET /models
+                    // 就早退）；两种都会卡在 fetch 上，带着更贴近真实矩阵的探测编排。
                     '--allow-billable',
                     '--confirm-billable',
                     '--timeout-ms',
-                    '15000'
+                    // 单次请求留 30 秒，保证下面的硬上限（20 秒）先到——负载高时起两次 node 要好几秒。
+                    '30000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
-                4_000
+                20_000
             );
             assert.match(
                 result.stderr,
-                /\[harness\] 子进程超过 4000ms 硬上限被 SIGKILL/,
+                /\[harness\] 子进程超过 20000ms 硬上限被 SIGKILL/,
                 `硬上限没有先触发：status=${result.status}，stderr=${result.stderr.slice(0, 200)}`
             );
             // 先证明确实有探针在跑：否则「组里没有残留」会因为压根没起过而恒真。
@@ -220,11 +224,15 @@ describe('channel capability matrix Skill script', () => {
             const first = probedGroup();
             assert.ok(first !== null, '这台机器上读不到进程表（ps 缺失或不支持 -o pgid=），残留检查没有真正执行');
             // SIGKILL 到 ps 看不见之间有一小段回收窗口，等到干净或 2 秒为止。
+            // 每次轮询都要重新确认进程表读得到：把 `null`（读不到）折算成空数组，等于让
+            // 「工具中途失灵」冒充「收干净了」，这条用例会静默变绿。
             let live = first;
             const deadline = Date.now() + 2_000;
             while (live.length > 0 && Date.now() < deadline) {
                 await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
-                live = probedGroup() ?? [];
+                const again = probedGroup();
+                assert.ok(again !== null, '轮询过程中读不到进程表了，残留检查没有真正执行完');
+                live = again;
             }
             assert.deepEqual(live, [], '矩阵被硬上限收掉后，同组的探针子进程仍在场上');
         } finally {
@@ -878,7 +886,7 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
 // 本次 runMatrix 的进程组里还有没有探针进程。矩阵子进程以 `detached: true` 启动，自己就是组长，
 // 探针继承同一个 pgid，所以按 pgid 过滤能精确到这一次调用——按命令行全机匹配是不行的：
 // `scripts/run-tests.mjs:9` 默认并发 2，`agent-skill-scripts-validation-*.test.mjs` 也会起探针，
-// 别人的探针会被算成这里的残留（第 144 轮 CR 与 A 路都点了这条）。
+// 别人的探针会被算成这里的残留（`7b65411` 修，正文里有这条的来历）。
 // 返回 null 表示「这台机器上查不到进程表」（没有 ps、不支持 `-o pgid=`、或是 Windows——那个平台
 // `runMatrix` 的 catch 本来就只能收父进程，已登记为边界）；**不能返回空数组**，否则工具缺位会被
 // 读成「收得很干净」，这条用例就静默变成恒真。
