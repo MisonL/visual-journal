@@ -13,7 +13,11 @@ import { describe, it } from 'node:test';
 registerRouteTestLifecycle();
 
 describe('POST /api/images request validation and extensions', { concurrency: false }, () => {
-    it('rejects overlong page SSE client request ids before contacting upstream', async () => {
+    // 和 `route-defaults.test.ts` 第一个用例同一个根因：`await import('./route')` 要把整条路由依赖链
+    // （含 instrumentation 与状态后端初始化）在本用例计时内加载完，慢机器/并发下能超过 60 秒默认超时，
+    // node:test 会把它判成 cancelled（实测一次全套跑：本用例 95228 ms 被取消、父 describe 失败，日志
+    // /tmp/vj-t9805.log）。显式放宽到 180 秒，和那边同一口径。
+    it('rejects overlong page SSE client request ids before contacting upstream', { timeout: 180_000 }, async () => {
         const { POST } = await import('./route');
         let upstreamCalls = 0;
         const upstream = await startImagesJsonUpstream(async () => {
