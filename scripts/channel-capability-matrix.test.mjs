@@ -182,8 +182,8 @@ describe('channel capability matrix Skill script', () => {
 
     // 硬上限必须能把**整个进程组**收掉：矩阵脚本自己会 spawn 一个探针子进程，只杀父进程的话探针会
     // 带着它自己的单次请求预算继续在场上跑，占掉整轮并发测试的 CPU（见上面 detached 的注释）。
-    // 夹具故意不回应，所以探针一定还卡在 fetch 上；这条给的是单次请求 30 秒、硬上限 20 秒，
-    // 到点的一定是本层而不是探针自己。
+    // 夹具故意不回应，所以探针一定还卡在 fetch 上；这条给的是单次请求 60 秒、硬上限 45 秒，
+    // 给「两次 node 起进程」留出与文件其它处记账一致的 30 秒预算，再让本层先到。
     // 注入验证：把计时器与 exit 两处的 `process.kill(-child.pid, 'SIGKILL')` 都换成
     // `child.kill('SIGKILL')`（只杀父），下面那条「同组探针仍存活」会红（实测 1 fail）；只换一处
     // 不会红——另一处仍在收尸，所以这条用例证明的是「组会被收掉」，不是「哪个站点收的」。
@@ -195,7 +195,7 @@ describe('channel capability matrix Skill script', () => {
         const fixture = await startServer(
             createServer(() => {
                 hits += 1;
-                // 故意不回应：探针会卡在 fetch 上，直到自己的 30 秒计时器或本层的 20 秒硬上限先到。
+                // 故意不回应：探针会卡在 fetch 上，直到自己的 60 秒计时器或本层的 45 秒硬上限先到。
             })
         );
         try {
@@ -210,15 +210,18 @@ describe('channel capability matrix Skill script', () => {
                     '--allow-billable',
                     '--confirm-billable',
                     '--timeout-ms',
-                    // 单次请求留 30 秒，保证下面的硬上限（20 秒）先到——负载高时起两次 node 要好几秒。
-                    '30000'
+                    // 单次请求留 60 秒，保证下面的硬上限（45 秒）先到——负载高时起两次 node 要好几秒。
+                    '60000'
                 ],
                 { GPT_IMAGE_UPSTREAM_API_KEY: testApiKey },
-                20_000
+                // 硬上限必须比「两次 node 起进程 + 首请求」的合法最坏更长，否则重载机上是硬上限先到、
+                // 探针还没摸到夹具，`hits >= 1` 会假红。本文件给起进程记的预算就是 30 秒
+                // （见上面 130 秒那段分解），这里取 45 秒，仍远小于探针 60 秒的单次请求预算。
+                45_000
             );
             assert.match(
                 result.stderr,
-                /\[harness\] 子进程超过 20000ms 硬上限被 SIGKILL/,
+                /\[harness\] 子进程超过 45000ms 硬上限被 SIGKILL/,
                 `硬上限没有先触发：status=${result.status}，stderr=${result.stderr.slice(0, 200)}`
             );
             // 先证明确实有探针在跑：否则「组里没有残留」会因为压根没起过而恒真。
@@ -774,7 +777,7 @@ async function startServer(server) {
 function closeServer(server) {
     return new Promise((resolve, reject) => {
         // 夹具可能留着永不回应的挂起连接：`server.close()` 要等它们自己结束，失败路径上会白等
-        // 一整轮请求超时（本文件的夹具预算是单次请求 15 秒，只有收尸那条用例是 30 秒）。
+        // 一整轮请求超时（本文件的夹具预算是单次请求 15 秒，只有收尸那条用例是 60 秒）。
         // Node 18.2 起有 `closeAllConnections()`（package.json 的 engines 要求 >=22.15，一定有），
         // 这里直接掐掉，让收尾与「探针有没有被收干净」解耦。
         server.closeAllConnections?.();
