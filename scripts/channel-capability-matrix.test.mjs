@@ -774,8 +774,9 @@ async function startServer(server) {
 function closeServer(server) {
     return new Promise((resolve, reject) => {
         // 夹具可能留着永不回应的挂起连接：`server.close()` 要等它们自己结束，失败路径上会白等
-        // 一整轮请求超时（本文件那条早拒用例最多 30 秒）。Node 18.2+ 的 closeAllConnections
-        // 直接掐掉，让收尾与探针是否被收干净解耦。
+        // 一整轮请求超时（本文件的夹具预算是单次请求 15 秒，只有收尸那条用例是 30 秒）。
+        // Node 18.2 起有 `closeAllConnections()`（package.json 的 engines 要求 >=22.15，一定有），
+        // 这里直接掐掉，让收尾与「探针有没有被收干净」解耦。
         server.closeAllConnections?.();
         server.close((error) => {
             if (error) reject(error);
@@ -899,7 +900,9 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
 // 读成「收得很干净」，这条用例就静默变成恒真。
 function listLiveProbesInGroup(pgid) {
     if (typeof pgid !== 'number' || process.platform === 'win32') return null;
-    const result = spawnSync('ps', ['-axo', 'pid=,pgid=,args='], { encoding: 'utf8' });
+    // `-ww` 关掉按终端宽度截断 args 的默认行为：路径长的探针命令行被截掉文件名时，残留会被
+    // 读成「没有残留」，这条用例就静默变绿（BSD/macOS 与 procps 的 ps 都接受 `-w` 重复）。
+    const result = spawnSync('ps', ['-ww', '-axo', 'pid=,pgid=,args='], { encoding: 'utf8' });
     if (result.status !== 0 || !result.stdout) return null;
     const live = [];
     for (const line of result.stdout.split('\n')) {
