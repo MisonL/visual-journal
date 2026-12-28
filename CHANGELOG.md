@@ -28,7 +28,7 @@
 
 - 冒烟脚本不再把 Agent token 写成 `docker run` 的 `-e AGENT_API_TOKEN=值` 参数（`run()` 失败时会把 argv 拼进报错文案，容器活着期间 `ps` 也能读到），改为裸 `-e AGENT_API_TOKEN` 从宿主环境继承；就绪探针与 JSON 请求都加了单次 15 秒超时（就绪探针还按剩余预算封顶，剩余不足 1ms 夹到 1ms、两次尝试间的等待也按剩余预算截断），容器 listen 却不回包时不会再把脚本挂死在 `fetch` 上，`readyTimeoutMs` 与 `finally` 清理都能生效。
 - 部署脚本的 git 查询（脏工作区守卫、`git archive HEAD`、`ls-tree`、`rev-parse`、remote）一律按脚本所在仓库 `-C` 过去：从别的工作目录调 `deploy:hf-space` 时，检查与被推上去的树和预检（`deploy-preflight.mjs`）不再可能分指两个仓库。
-- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头或该头为空时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。写接口、生成接口与解析前上传尝试接口的全局兜底桶乘积一律封顶十万（`VJ_RATE_LIMIT_MAX=100000` 或 `VJ_UPLOAD_ATTEMPT_MAX=100000` 时单键数组不再涨到百万级时间戳）。
+- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头或该头为空时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。分享创建配额旋钮 `VJ_SHARE_CREATION_MAX` 只收非负整数（小数、负数与 `-0` 按未配回落默认 30 并告警，`0` 仍是写明的关闭值），超过十万夹到十万；写接口、生成接口、解析前上传尝试接口与分享创建兜底桶的乘积一律封顶十万（`VJ_RATE_LIMIT_MAX=100000` 或 `VJ_UPLOAD_ATTEMPT_MAX=100000` 时单键数组不再涨到百万级时间戳）。
 
 ### 修复
 
@@ -98,6 +98,7 @@
   不重写历史，按台账口径在这里补一句。该提交标题写的「replace round-relative references」也没做到自洽：
   同一批改动里 `smoke-hf-space-memory.test.mjs:46`、`route.test.ts:34/:57`、`request-rate-limit.test.ts:182/:234`、
   `channel-capability-matrix.test.mjs:703` 六处轮次相对指代原样留着（这些行号按 `c38ee4a` 计），本轮（`c38ee4a` 之后）逐条换成提交号。
+- `af34be4` 的标题只点了 images 侧的删分支与封顶点，同批还改了 `src/lib/auth-attempt-limit.ts` 里那条量级注释（四个文件里的第四个）；按标题检索或回滚会漏掉它。
 - `3ad6e2c` 的标题写「ten-thousand ceiling」，同一条提交正文与代码里的封顶都是十万（100000，`src/lib/request-rate-limit.ts` 的 `WRITE_GLOBAL_BUCKET_CAPACITY`），标题差了一个数量级。
 - `3673448` 的正文说门禁由「the CI step of the same name」设置，CI 里那一步的名字是 `Verify CSP policy reaches the server bundle`，全文件没有叫 `middleware-manifest` 的步骤，只有 `run:` 行提到该文件；同一句话也抄进了测试注释，已改写成「CI 里 build 之后跑这条的那个步骤」。
 - `4083bdf` 自己有三处：正文把被引对象写成「only touched the decomposition comment」，而 `5d9257a` 的原句是 "only rewrote the decomposition comment next to an unchanged constant"（引文不逐字）；正文写「understates two of them」只数了 `69cf6e7` 与 `fd36b46`，`8e68401` 的 catch 退路同样不算注释，被低估的其实是三个；标题与正文都没提它同批把 `a011649` 条目里的「上一条」改成了具名条目、并给两处裸 `:NN` 补了文件路径。
