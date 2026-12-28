@@ -186,6 +186,55 @@ export class RequestRateWindow {
  * 交给调用方决定取不到地址怎么处理。引号到最后都没闭合时 malformed=true：调用方会整条头作废，
  * 否则客户端只要在尾巴挂一个开引号，就能把「被合并的那一跳」当成自己的身份。
  */
+/**
+ * 把一个 `Forwarded` 元素拆成 `name=value` 参数表：分号分隔、名字小写归一、值可以是 quoted-string
+ * （里面的 `;` 与 `,` 都是值的一部分，反斜杠转义不结束引号）。取不到等号的片段按无值参数处理。
+ */
+function parseForwardedParameters(element: string): Array<{ name: string; value: string }> {
+    const parameters: Array<{ name: string; value: string }> = [];
+    let rest = element.trim();
+    while (rest.length > 0) {
+        const eq = rest.indexOf('=');
+        if (eq < 0) {
+            parameters.push({ name: rest.trim().toLowerCase(), value: '' });
+            break;
+        }
+        const name = rest.slice(0, eq).trim().toLowerCase();
+        let cursor = eq + 1;
+        let value = '';
+        if (rest[cursor] === '"') {
+            cursor += 1;
+            let escaped = false;
+            while (cursor < rest.length) {
+                const character = rest[cursor];
+                if (escaped) {
+                    value += character;
+                    escaped = false;
+                } else if (character === '\\') {
+                    value += character;
+                    escaped = true;
+                } else if (character === '"') {
+                    cursor += 1;
+                    break;
+                } else {
+                    value += character;
+                }
+                cursor += 1;
+            }
+            // 引号闭合之后到下一个分号之间是噪声，直接丢掉。
+            const nextSemi = rest.indexOf(';', cursor);
+            rest = nextSemi < 0 ? '' : rest.slice(nextSemi + 1);
+        } else {
+            const nextSemi = rest.indexOf(';', cursor);
+            const raw = nextSemi < 0 ? rest.slice(cursor) : rest.slice(cursor, nextSemi);
+            value = raw.trim();
+            rest = nextSemi < 0 ? '' : rest.slice(nextSemi + 1);
+        }
+        parameters.push({ name, value });
+    }
+    return parameters;
+}
+
 /** 空段（`,,`、尾随逗号）不是代理追加的一跳，只是分隔符噪声；收进来会让客户端拿逗号垫段数。 */
 function pushElement(elements: string[], raw: string): void {
     if (raw.trim() === '') return;
@@ -275,11 +324,12 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
                 );
                 return 'unknown';
             }
-            // 参数名必须是元素的开头或紧跟 `;`，否则 `by=1for=2` 会被当成带 for= 的一跳。
-            const chosen = elements[elements.length - trustedProxyHops]
-                .trimStart()
-                .match(/^(?:[^=;]*;)*for=(?:"((?:[^"\\]|\\.)*)"|([^;,"]*))/i);
-            const candidate = (chosen?.[1] ?? chosen?.[2] ?? '').trim();
+            // 元素内参数无序，但必须按 `;` 切开后整名匹配：只写 `^for=` 会漏掉
+            // `by=node;for=a`，用正则前缀搜索又会让 `by=1for=2` 冒充成带地址的一跳。
+            const chosen = parseForwardedParameters(elements[elements.length - trustedProxyHops]).find(
+                (parameter) => parameter.name === 'for'
+            );
+            const candidate = (chosen?.value ?? '').trim();
             if (!candidate) {
                 // 选中那一跳只有 by=/proto=，没有 for=：不猜地址，也不退回取更左的（那是客户端写的），
                 // 归共享桶并单独出声（与短链不同原因，键要分开，否则谁先响谁占位）。

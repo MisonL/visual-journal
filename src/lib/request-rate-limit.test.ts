@@ -112,6 +112,11 @@ describe('resolveClientKey', () => {
             resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99, by=node;proto=https' }), 1),
             'unknown'
         );
+        // 元素内参数无序：`for=` 不在开头也要取到，只有 `by=` 的元素才取不到。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=203.0.113.30, by=node;for=203.0.113.31' }), 1),
+            '203.0.113.31'
+        );
         // 转义引号不结束 quoted-string：那个逗号还在值里，整段只算一跳。
         assert.equal(
             resolveClientKey(new Headers({ forwarded: 'for="a\\"b, c", for=203.0.113.13' }), 1),
@@ -127,6 +132,16 @@ describe('resolveClientKey', () => {
         // 空元素不算一跳：客户端用尾随逗号把段数垫到跳数，守卫就会放行并取回它自己写的 for=。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.66,' }), 2), 'unknown');
         // 元素里必须是以 `for=` 开头的参数，不能被 `by=1for=2` 这种拼接骗出一个地址。
+        // 参数顺序不影响取值：`for=` 不必是元素的第一个参数（RFC7239 里元素内参数无序）。
+        assert.equal(
+            resolveClientKey(
+                new Headers({
+                    forwarded: 'for=198.51.100.70;proto=https, proto=https;for=203.0.113.22, by=node;for=203.0.113.21'
+                }),
+                2
+            ),
+            '203.0.113.22'
+        );
         assert.equal(resolveClientKey(new Headers({ forwarded: 'by=1for=2, for=203.0.113.20' }), 2), 'unknown');
         // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');
