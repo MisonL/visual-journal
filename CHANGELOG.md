@@ -28,7 +28,7 @@
 
 - 冒烟脚本不再把 Agent token 写成 `docker run` 的 `-e AGENT_API_TOKEN=值` 参数（`run()` 失败时会把 argv 拼进报错文案，容器活着期间 `ps` 也能读到），改为裸 `-e AGENT_API_TOKEN` 从宿主环境继承；就绪探针与 JSON 请求都加了单次 15 秒超时（就绪探针还按剩余预算封顶，剩余不足 1ms 夹到 1ms、两次尝试间的等待也按剩余预算截断），容器 listen 却不回包时不会再把脚本挂死在 `fetch` 上，`readyTimeoutMs` 与 `finally` 清理都能生效。
 - 部署脚本的 git 查询（脏工作区守卫、`git archive HEAD`、`ls-tree`、`rev-parse`、remote）一律按脚本所在仓库 `-C` 过去：从别的工作目录调 `deploy:hf-space` 时，检查与被推上去的树和预检（`deploy-preflight.mjs`）不再可能分指两个仓库。
-- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头或该头为空时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
+- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头或该头为空时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。写接口、生成接口与解析前上传尝试接口的全局兜底桶乘积一律封顶十万（`VJ_RATE_LIMIT_MAX=100000` 或 `VJ_UPLOAD_ATTEMPT_MAX=100000` 时单键数组不再涨到百万级时间戳）。
 
 ### 修复
 
