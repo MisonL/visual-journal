@@ -30,10 +30,12 @@
 - 部署脚本的 git 查询（脏工作区守卫、`git archive HEAD`、`ls-tree`、`rev-parse`、remote）一律按脚本所在仓库 `-C` 过去：从别的工作目录调 `deploy:hf-space` 时，检查与被推上去的树和预检（`deploy-preflight.mjs`）不再可能分指两个仓库。
 - 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头或该头为空时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
 
+- `npm run verify` 的 `test` 步骤会在陈旧的 `.next` 上假红：`middleware-manifest.test.mjs` 的产物断言只判断 `.next/server` 存在，而构建被打断时留下的半成品里没有 CSP 串（实测一次 verify：`test` 步 2428 pass / 1 fail，失败点 `scripts/middleware-manifest.test.mjs:46`，日志 /tmp/vj-r192-verify.log）。现在这条断言要显式 `VJ_CHECK_BUILD_ARTIFACTS=1` 才跑，verify 在 `build` 之后的那一步与 CI 的同名步骤都设了它，`npm test` 默认跳过产物检查。
 ### 修复
 
 - 六个脚本（安装策略检查、npm 安装策略、依赖检查、standalone 补丁、本地夹具、容器入口）原来各自比 `process.argv[1]`，仓库路径里有一截符号链接时判定为假，脚本「什么都不做但以 0 退出」；实测在这类路径下跑 `check-install-script-policy.mjs`，旧写法输出 0 行、改用共享 `isMainModule` 后输出本仓库当前依赖下的完整报告（14 行 JSON）。`scripts/keepalive-hf-space.mjs` 原来是顶层裸调用，任何 import 都会立刻打一轮线上 Space，现在也上了同一个守卫。Docker 的 deps 与 runner 两阶段各多拷一份 `command-center-utils.mjs`（这些脚本现在依赖它）。
 - `VJ_AUTH_ATTEMPT_MAX=-0` 之前会被当成显式关闭（`Number('-0')` 是 -0，既不满足 `< 0` 又满足 `=== 0`，跳过告警进了关闭分支），现在按非法值告警并回落默认上限。
+- `command-center.test.mjs` 里「blocks the deploy CLI …」那条用例显式设 `timeout: 150_000`：它要真的起 node 跑 deploy-local CLI，负载 386 的机器上实测 58.8 秒通过（/tmp/vj-t9901.log），离 runner 默认 60 秒只剩 1.2 秒。
 - `channel-capability-matrix.test.mjs` 的进程表读取显式放大 `maxBuffer`（`spawnSync` 默认 1 MiB，进程多的机器上会 ENOBUFS；读不到时必须判红而不是静默当「收干净」），并补了一条注入假 `ps` 结果的用例（现在十一条用例）；生成类接口的限流排在幂等重放之前这件事补了注释与技能文档。
 
 - `npm run start` 的包装进程不再把「子进程被信号杀掉」报成干净退出 0：它会摘掉自己的信号监听后按同款信号退出，`$?` 与 systemd / Docker 看到的退出状态才和真实情况一致（本机直接 `npm run start` 的场景，容器里由 `scripts/docker-entrypoint.mjs` 起服务，不走这条路径）。
