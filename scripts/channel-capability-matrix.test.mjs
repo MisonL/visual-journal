@@ -22,7 +22,8 @@ describe('channel capability matrix Skill script', () => {
     // 此前这里写 180 秒，并按「`--timeout-ms` 出现三处 = 90 秒」算预算——那个值是**单次上游请求**
     // 的预算（一条矩阵最多发 5 次），出现次数不等于请求次数，子进程数与每请求预算都要算进去。
     //
-    // 边界说清楚：本文件十条用例的显式上限相加是 560+420+8×170 = 2340 秒（39 分钟），远超 GitHub
+    // 边界说清楚：本文件十一条用例里十条的显式上限相加是 560+420+8×170 = 2340 秒（39 分钟），剩一条
+    // 继承 runner 默认 60 秒；合计远超 GitHub
     // Actions quality job 的 20 分钟
     // 作业上限。这只在「每条用例的子进程同时挂死」这种病态情形下才会走满；那种情况下先收到的是作业
     // 超时，harness 的 `[harness] …SIGKILL` 标注只对已经跑完的用例有效。正常情形整文件实测：单独跑 8.2 秒、整轮并发（负载 100+）57.3 秒。
@@ -759,6 +760,35 @@ describe('channel capability matrix Skill script', () => {
             rmSync(tempRoot, { recursive: true, force: true });
         }
     });
+
+    it('进程表读不出来时判为查不到，且读取缓冲显式放大到装得下整张表', () => {
+        // spawnSync 默认 maxBuffer 是 1 MiB：进程多、命令行长的机器上 `ps -ww -axo` 的输出会超，
+        // 超了返回 status=null/ENOBUFS。这时必须得到 null（用例显式变红），不能静默返回空数组
+        // 把「收干净了」变成恒真。Windows 没有 ps，走平台早退，这里不钉那条边界。
+        if (process.platform === 'win32') return;
+        const calls = [];
+        const unreadable = listLiveProbesInGroup(4242, {
+            spawn: (...args) => {
+                calls.push(args);
+                return { status: null, error: new Error('spawnSync ENOBUFS'), stdout: '' };
+            }
+        });
+        assert.equal(unreadable, null);
+        assert.equal(calls.length, 1);
+        const options = calls[0][2] ?? {};
+        assert.ok(
+            typeof options.maxBuffer === 'number' && options.maxBuffer >= 4 * 1024 * 1024,
+            `ps 读取要显式放大 maxBuffer（1 MiB 默认值会 ENOBUFS），当前 ${options.maxBuffer}`
+        );
+        const rows = listLiveProbesInGroup(4242, {
+            spawn: () => ({
+                status: 0,
+                stdout: '  11  4242  node probe-upstream-image.mjs\n  22  99  node probe-upstream-image.mjs\n'
+            })
+        });
+        assert.deepEqual(rows, ['node probe-upstream-image.mjs']);
+    });
+
 });
 
 async function startServer(server) {
@@ -903,12 +933,17 @@ function runMatrix(args, env, hardKillMs = DEFAULT_HARD_CHILD_KILL_MS) {
 // 返回 null 表示「这台机器上查不到进程表」（没有 ps、不支持 `-o pgid=`、或是 Windows——那个平台
 // `runMatrix` 的 catch 本来就只能收父进程，已登记为边界）；**不能返回空数组**，否则工具缺位会被
 // 读成「收得很干净」，这条用例就静默变成恒真。
-function listLiveProbesInGroup(pgid) {
+// ps 读取的缓冲上限：spawnSync 默认 1 MiB，进程多、命令行长的机器上 `ps -ww -axo` 会超，
+// 超了是 ENOBUFS（status=null），listLiveProbesInGroup 会把「读不到」报成红；显式放大后
+// 整张表（本机实测几十 KB，上限 32 MiB）都装得下。
+export const PROCESS_TABLE_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+
+export function listLiveProbesInGroup(pgid, { spawn = spawnSync, maxBuffer = PROCESS_TABLE_MAX_BUFFER_BYTES } = {}) {
     if (typeof pgid !== 'number' || process.platform === 'win32') return null;
     // `-ww` 是为了别让 args 按终端宽度截断：路径一深，探针文件名正好被切掉，残留就会被读成
     // 「没有残留」、用例静默变绿。注意两实现的语义不同——procps 的 `-ww` 是「不限宽」，BSD/macOS
     // 的 `-w` 是每次约加 72 列，`-ww` 仍有上限；真要零风险得换成按 pid 记账。
-    const result = spawnSync('ps', ['-ww', '-axo', 'pid=,pgid=,args='], { encoding: 'utf8' });
+    const result = spawn('ps', ['-ww', '-axo', 'pid=,pgid=,args='], { encoding: 'utf8', maxBuffer });
     if (result.status !== 0 || !result.stdout) return null;
     const live = [];
     for (const line of result.stdout.split('\n')) {
