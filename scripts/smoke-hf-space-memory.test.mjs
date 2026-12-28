@@ -124,6 +124,25 @@ describe('smoke-hf-space-memory.mjs 的启动参数形状', () => {
     });
 });
 
+describe('冒烟脚本的凭据与超时形状', () => {
+    it('Agent token 不进 docker run 的 argv，改为经环境继承', () => {
+        const source = readFileSync(scriptPath, 'utf8');
+        assert.doesNotMatch(
+            source,
+            /AGENT_API_TOKEN=\$\{token\}/,
+            'token 写成 -e AGENT_API_TOKEN=值 会进失败文案（args.join），也能被 ps 读到'
+        );
+        assert.match(source, /'-e',\s*'AGENT_API_TOKEN'/, '应以裸 -e AGENT_API_TOKEN 形式从宿主环境继承');
+        assert.match(source, /AGENT_API_TOKEN:\s*token/, 'token 要经 run(..., { env }) 传进去');
+    });
+    it('就绪探针与 JSON 请求都受单次请求超时约束', () => {
+        const source = readFileSync(scriptPath, 'utf8');
+        assert.match(source, /const REQUEST_TIMEOUT_MS = [\d_]+;/, '要有一个明确的单次请求超时常量');
+        const signals = source.match(/AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\)/g) || [];
+        assert.ok(signals.length >= 2, `fetchJson 与 waitForReady 的 fetch 都要带 signal，当前 ${signals.length} 处`);
+    });
+});
+
 describe('HF Space memory smoke script validation', () => {
     it('publishes the temporary container only on the IPv4 loopback interface', () => {
         const source = readFileSync(scriptPath, 'utf8');

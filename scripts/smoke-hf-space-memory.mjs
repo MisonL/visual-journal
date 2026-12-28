@@ -12,6 +12,10 @@ const hostPort = String(parsedHostPort);
 const token = process.env.HF_SPACE_SMOKE_AGENT_TOKEN || 'hf-space-smoke-token';
 const baseUrl = `http://127.0.0.1:${hostPort}`;
 const readyTimeoutMs = readPositiveIntegerEnv('HF_SPACE_SMOKE_READY_TIMEOUT_MS', 45_000);
+// 单次 HTTP 请求的上限。没有它时，容器 listen 了却不回包，await fetch 会把整个脚本挂住，
+// while (Date.now() < deadline) 再也回不到判定点，readyTimeoutMs 形同虚设，finally 里的
+// cleanup() 也执行不到（留下的固定名容器会让下一次跑直接撞名）。
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function run(command, args, options = {}) {
     const result = spawnSync(command, args, {
@@ -30,7 +34,10 @@ function run(command, args, options = {}) {
 }
 
 async function fetchJson(path, options = {}) {
-    const response = await fetch(`${baseUrl}${path}`, options);
+    const response = await fetch(`${baseUrl}${path}`, {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        ...options
+    });
     const text = await response.text();
     let body;
     try {
@@ -50,6 +57,7 @@ async function waitForReady() {
     while (Date.now() < deadline) {
         try {
             const response = await fetch(baseUrl, {
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
                 headers: {
                     'User-Agent':
                         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
@@ -116,9 +124,13 @@ try {
         '-e',
         'APP_LOG_LEVEL=warn',
         '-e',
-        `AGENT_API_TOKEN=${token}`,
+        'AGENT_API_TOKEN',
         imageName
-    ]);
+    ], {
+        // 裸 `-e VAR` 从 docker CLI 的宿主环境继承。写成 `-e VAR=值` 会把 token 放进 argv：
+        // run() 失败时 args.join(' ') 拼出的文案会把它打出来，容器活着期间 ps 也能看到。
+        env: { AGENT_API_TOKEN: token }
+    });
 
     await waitForReady();
 
