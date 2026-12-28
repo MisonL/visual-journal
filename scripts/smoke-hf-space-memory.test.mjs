@@ -138,8 +138,14 @@ describe('冒烟脚本的凭据与超时形状', () => {
     it('就绪探针与 JSON 请求都受单次请求超时约束', () => {
         const source = readFileSync(scriptPath, 'utf8');
         assert.match(source, /const REQUEST_TIMEOUT_MS = [\d_]+;/, '要有一个明确的单次请求超时常量');
-        const signals = source.match(/AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\)/g) || [];
+        const signals = source.match(/AbortSignal\.timeout\(/g) || [];
         assert.ok(signals.length >= 2, `fetchJson 与 waitForReady 的 fetch 都要带 signal，当前 ${signals.length} 处`);
+        // 就绪探针的单次请求超时不能超过剩余预算，否则最后一次 fetch 会把总等待顶出 readyTimeoutMs。
+        assert.match(
+            source,
+            /AbortSignal\.timeout\(Math\.min\(REQUEST_TIMEOUT_MS, remainingMs\)\)/,
+            'waitForReady 的 signal 要按剩余预算封顶'
+        );
     });
 });
 

@@ -55,9 +55,11 @@ async function waitForReady() {
     const deadline = Date.now() + readyTimeoutMs;
     let lastError;
     while (Date.now() < deadline) {
+        const remainingMs = deadline - Date.now();
         try {
             const response = await fetch(baseUrl, {
-                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+                // 单次请求超时不超过剩余预算，否则最后一次 fetch 会把总等待顶出 readyTimeoutMs。
+                signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingMs)),
                 headers: {
                     'User-Agent':
                         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'

@@ -26,9 +26,9 @@
 - 上游错误响应体最多读取 8KiB（超出即取消读取），不再把整个错误页读进内存。
 - 读取产物、图片、缩略图和分享内容前统一按真实路径（realpath）复核目录边界，符号链接逃逸在 stat/流式读取之前被拒绝，分享内容目录校验失败时按拒绝处理（fail-closed）。
 
-- 冒烟脚本不再把 Agent token 写成 `docker run` 的 `-e AGENT_API_TOKEN=值` 参数（`run()` 失败时会把 argv 拼进报错文案，容器活着期间 `ps` 也能读到），改为裸 `-e AGENT_API_TOKEN` 从宿主环境继承；就绪探针与 JSON 请求都加了单次 15 秒超时，容器 listen 却不回包时不会再把脚本挂死在 `fetch` 上，`readyTimeoutMs` 与 `finally` 清理都能生效。
+- 冒烟脚本不再把 Agent token 写成 `docker run` 的 `-e AGENT_API_TOKEN=值` 参数（`run()` 失败时会把 argv 拼进报错文案，容器活着期间 `ps` 也能读到），改为裸 `-e AGENT_API_TOKEN` 从宿主环境继承；就绪探针与 JSON 请求都加了单次 15 秒超时（就绪探针还按剩余预算封顶），容器 listen 却不回包时不会再把脚本挂死在 `fetch` 上，`readyTimeoutMs` 与 `finally` 清理都能生效。
 - 部署脚本的 git 查询（脏工作区守卫、`git archive HEAD`、`ls-tree`、`rev-parse`、remote）一律按脚本所在仓库 `-C` 过去：从别的工作目录调 `deploy:hf-space` 时，检查与被推上去的树和预检（`deploy-preflight.mjs`）不再可能分指两个仓库。
-- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，整条链归共享桶并告警。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
+- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，整条链归共享桶并告警。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
 
 ### 修复
 
