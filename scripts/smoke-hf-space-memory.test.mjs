@@ -146,6 +146,10 @@ describe('冒烟脚本的凭据与超时形状', () => {
             /AbortSignal\.timeout\(Math\.min\(REQUEST_TIMEOUT_MS, remainingMs\)\)/,
             'waitForReady 的 signal 要按剩余预算封顶'
         );
+        // 循环条件与取时是两次独立调用：跨毫秒时 remainingMs 可以是 0 或负数，
+        // AbortSignal.timeout(0) 立即超时、负数直接抛；sleep 也不能越过 deadline。
+        assert.match(source, /const remainingMs = Math\.max\(1, deadline - Date\.now\(\)\)/, '剩余预算要夹到至少 1ms');
+        assert.doesNotMatch(source, /\(resolve\) => setTimeout\(resolve, 1000\)/, '循环内 sleep 要按剩余预算截断');
     });
 });
 

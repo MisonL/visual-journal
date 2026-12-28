@@ -191,8 +191,8 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
             .filter(Boolean);
         if (parts.length > 0) {
             if (parts.length < trustedProxyHops) {
-                // 链比配置的跳数短，说明右端没有那么多层可信代理追加；此时 `length - hops` 会夹到 0，
-                // 取到的最左项恰好是客户端自己填的——与「没有可信代理时不能拿转发头当身份」同一条理由，
+                // X-Forwarded-For 的段数比配置的跳数少，说明右端没有那么多层可信代理追加；此时
+                // `length - hops` 会夹到 0，取到的最左项恰好是客户端自己填的——与「没有可信代理时不能拿转发头当身份」同一条理由，
                 // 归共享桶并出声（配置写错时不该静默把所有人并进一个桶还不留痕迹）。
                 warnConfigOnce(
                     'rate-limit:hops:chain',

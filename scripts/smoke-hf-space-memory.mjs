@@ -55,7 +55,9 @@ async function waitForReady() {
     const deadline = Date.now() + readyTimeoutMs;
     let lastError;
     while (Date.now() < deadline) {
-        const remainingMs = deadline - Date.now();
+        // 循环条件与取时是两次独立调用：跨毫秒时差值可以是 0 或负数，而 AbortSignal.timeout(0)
+        // 立即超时、传负数直接抛，所以夹到至少 1ms。
+        const remainingMs = Math.max(1, deadline - Date.now());
         try {
             const response = await fetch(baseUrl, {
                 // 单次请求超时不超过剩余预算，否则最后一次 fetch 会把总等待顶出 readyTimeoutMs。
@@ -70,7 +72,8 @@ async function waitForReady() {
         } catch (error) {
             lastError = error;
         }
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        // 最后一次失败后的等待也按剩余预算截断，否则末次尝试会多睡最多 1 秒出去。
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now()))));
     }
     throw lastError || new Error('container did not become ready');
 }

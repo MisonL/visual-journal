@@ -26,9 +26,9 @@
 - 上游错误响应体最多读取 8KiB（超出即取消读取），不再把整个错误页读进内存。
 - 读取产物、图片、缩略图和分享内容前统一按真实路径（realpath）复核目录边界，符号链接逃逸在 stat/流式读取之前被拒绝，分享内容目录校验失败时按拒绝处理（fail-closed）。
 
-- 冒烟脚本不再把 Agent token 写成 `docker run` 的 `-e AGENT_API_TOKEN=值` 参数（`run()` 失败时会把 argv 拼进报错文案，容器活着期间 `ps` 也能读到），改为裸 `-e AGENT_API_TOKEN` 从宿主环境继承；就绪探针与 JSON 请求都加了单次 15 秒超时（就绪探针还按剩余预算封顶），容器 listen 却不回包时不会再把脚本挂死在 `fetch` 上，`readyTimeoutMs` 与 `finally` 清理都能生效。
+- 冒烟脚本不再把 Agent token 写成 `docker run` 的 `-e AGENT_API_TOKEN=值` 参数（`run()` 失败时会把 argv 拼进报错文案，容器活着期间 `ps` 也能读到），改为裸 `-e AGENT_API_TOKEN` 从宿主环境继承；就绪探针与 JSON 请求都加了单次 15 秒超时（就绪探针还按剩余预算封顶，剩余不足 1ms 夹到 1ms、两次尝试间的等待也按剩余预算截断），容器 listen 却不回包时不会再把脚本挂死在 `fetch` 上，`readyTimeoutMs` 与 `finally` 清理都能生效。
 - 部署脚本的 git 查询（脏工作区守卫、`git archive HEAD`、`ls-tree`、`rev-parse`、remote）一律按脚本所在仓库 `-C` 过去：从别的工作目录调 `deploy:hf-space` 时，检查与被推上去的树和预检（`deploy-preflight.mjs`）不再可能分指两个仓库。
-- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，整条链归共享桶并告警。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
+- 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
 
 ### 修复
 
@@ -98,6 +98,7 @@
   `channel-capability-matrix.test.mjs:703` 六处轮次相对指代原样留着（这些行号按 `c38ee4a` 计），本轮（`c38ee4a` 之后）逐条换成提交号。
 - `4083bdf` 自己也有两处：正文把被引对象写成「only touched the decomposition comment」，而 `5d9257a` 的原句是 "only rewrote the decomposition comment next to an unchanged constant"（引文不逐字）；标题与正文都没提它同批把 `a011649` 条目里的「上一条」改成了具名条目、并给两处裸 `:NN` 补了文件路径。
 - `5d9257a` 有两处口径问题：正文写「two of them (69cf6e7, 8e68401, fd36b46 - three…)」先说两个又列三个，并把这三个提交说成只改注释（`69cf6e7` 还补了调用点的 `--timeout-ms 15000`、`8e68401` 还改了 catch 退路、`fd36b46` 还加了收尸用例，被低估的是三个），标题也只提「name the commits that actually set the two constants」而没提它同批改了「2c5b68d」那条里的注入证据句。事实层面那三个提交都没动 `DEFAULT_HARD_CHILD_KILL_MS`/`RESOLVE_HARD_KILL_MS` 的值，`4083bdf` 已按提交拆开重写。
+- `26ab04d` 的正文说 auth 的 `-0` 修复是「one commit earlier」，实际它和 `a5134d4` 中间还隔着 `6151423`（严格按 git 顺序是隔两个提交）；结论（同一个 `Number('-0')` 陷阱）不受影响。
 - `a011649` 的标题只说了清单与锚点两件事，同批在「2c5b68d」那条的注入证据句里补了「第十条即收尸用例走自己显式的 45 秒上限」（「第 9 条」是更早的 `b8ae288` 写的），这两个序数都按条目出现顺序数、收尸用例在文件里其实排第 2 条 `it(`，`5d9257a` 把两个序数都改成按特征描述；同一提交还把清单里没动常数值的 `8e68401`/`fd36b46` 与被覆盖的 `ab3c1a0` 从「定下现行取值」里拆出来。
 - `e8d6eaf` 正文说「All three first-case comments now cite scripts/run-tests.mjs:8」时 `route-defaults.test.ts` 还没带这个锚点（它只有 CI 那半句），`d75829f` 的标题也没覆盖它同批带的 `8b4caea` 正文登记；`run-tests.mjs:8` 那个锚点由 `7249db2` 补齐，标题覆盖不全的事登记在此。
 - `8b4caea` 正文把 `route.test.ts` 打成 `rote.test.ts`，又说它「imports the route statically」——它的首用例确实不靠动态导入，但同文件另有几十处 `await import('./route')`；结论不变，措辞不严谨。
