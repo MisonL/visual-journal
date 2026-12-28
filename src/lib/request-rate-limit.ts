@@ -14,8 +14,9 @@ const MAX_CONFIG_REQUESTS = 100_000;
 // 全局兜底桶的容量上界，与 auth-attempt-limit.ts 的 MAX_GLOBAL_BUCKET_CAPACITY 同一口径：
 // 桶里存的是时间戳数组，每次判定都要整表 filter，涨到百万级时限流器自己就成了放大器。
 const WRITE_GLOBAL_BUCKET_CAPACITY = 100_000;
-// 可信代理跳数的上界。真实部署不会有几十层反代，写更大的数只会让「从右数第 N 个」
-// 退化成「取最左项」，而最左项是客户端填的。
+// 可信代理跳数的上界：真实部署不会有几十层反代，写更大的数没有意义，还会让运维以为
+// 需要几十层信任链。链长小于跳数时本就不会取到不可信的项——resolveClientKey 在那种
+// 情况下整条链归共享桶并告警；这里只是给旋钮一个有界的合法区间（0-8）。
 const MAX_TRUSTED_PROXY_HOPS = 8;
 const MAX_CONFIG_WINDOW_MS = 86_400_000;
 
@@ -74,7 +75,7 @@ export function readTrustedProxyHops(env: Record<string, string | undefined> = p
     const raw = env.VJ_TRUSTED_PROXY_HOPS?.trim();
     if (!raw) return 1;
     const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_TRUSTED_PROXY_HOPS) {
+    if (!Number.isInteger(parsed) || parsed < 0 || Object.is(parsed, -0) || parsed > MAX_TRUSTED_PROXY_HOPS) {
         // 这个旋钮直接决定「从 XFF 右端往左数第几个地址当客户端」，写错就等于把限流键
         // 指到错误的来源上。回落 1 是对的，但必须出声——同文件的额度旋钮都已按「非法/越界必告警」
         // 处理，这里原来是全文件唯一一处静默回落。

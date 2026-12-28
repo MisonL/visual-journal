@@ -231,6 +231,9 @@ describe('consumeWriteRateLimit', () => {
         try {
             assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '8' }), 8);
             assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '9' }), 1);
+            // '-0' 也是带负号的非法值：Number('-0') 是 -0，既不 <0 也不 >8，
+            // 不单独判就会静默当 0（全站合桶且无告警），与「负数回落 1 并告警」相反。
+            assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '-0' }), 1);
         } finally {
             console.warn = original;
         }

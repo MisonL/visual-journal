@@ -26,10 +26,9 @@ const limitLogThrottle = createLogThrottle();
  */
 // 全局兜底桶：直连部署下客户端可以每请求换一个伪造 X-Forwarded-For，来源桶永远
 // 打不满。共享访问码意味着额度上限也是成本上限，所以除来源桶外再按「上限 × 10」
-// 兜一层总量，乘积经 resolveWriteGlobalBucketMax 封顶十万（与写接口那组同一个上界，
-// 否则 VJ_RATE_LIMIT_MAX=100000 时单键数组是 1,000,000 个时间戳）；
-// 关闭限流（VJ_RATE_LIMIT_DISABLED=1）时一并失效。
-const GLOBAL_RATE_LIMIT_MULTIPLIER = 10;
+// 兜一层总量，乘积经 request-rate-limit.ts 的 resolveWriteGlobalBucketMax 计算并封顶
+// 十万（与写接口那组同一个上界，否则 VJ_RATE_LIMIT_MAX=100000 时单键数组是
+// 1,000,000 个时间戳）；关闭限流（VJ_RATE_LIMIT_DISABLED=1）时一并失效。
 const GLOBAL_RATE_LIMIT_KEY = 'generation:__global__';
 
 let cachedGlobalWindow: RequestRateWindow | null = null;
