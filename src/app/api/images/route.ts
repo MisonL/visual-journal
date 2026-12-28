@@ -698,9 +698,10 @@ export function readUploadAttemptMax(): number {
     return parsed;
 }
 export function resolveUploadAttemptGlobalMax(max: number): number {
-    // 全局桶仍是「上限 × 10」，但与写/生成侧共用同一个十万封顶：来源上限本身允许到
+    // 全局桶仍是「上限 × 10」，但与写/生成侧走同一个封顶函数：来源上限本身允许到
     // 100000（见 readUploadAttemptMax 的夹取），不封顶就是单个全局键在 60 秒窗口里
-    // 攒 1,000,000 个时间戳，每一发上传都要 filter 整张数组。
+    // 攒 1,000,000 个时间戳，每一发上传都要 filter 整张数组。封顶从 max = 10000 起生效
+    // （10000 -> 100000，10001 仍是 100000，9999 -> 99990），再往上加来源上限只放大来源桶。
     return Math.max(1, resolveWriteGlobalBucketMax(max));
 }
 
@@ -737,7 +738,8 @@ function enforceUploadAttemptLimit(request: Request): NextResponse | null {
             { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } }
         );
     // 全局预检：已打满时不扣来源槽；伪造 XFF 每次都是新来源，仍会走到全局扣减。
-    if (max <= 0) return null; // 显式关闭（本地调试/信任环境）
+    // 这里没有「上限为 0 就整条关闭」的退路：readUploadAttemptMax 把 0/负数/小数都判为非法并
+    // 回落默认 30（`.env.example` 的 VJ_UPLOAD_ATTEMPT_MAX 段写了 `0` 不是关闭开关），所以 max 恒 ≥ 1。
     const globalPrecheck = uploadAttemptGlobalWindow.wouldExceed(UPLOAD_ATTEMPT_GLOBAL_KEY);
     if (globalPrecheck.blocked) return reject(globalPrecheck.retryAfterSeconds);
     const decision = uploadAttemptWindow.consume(resolveClientKey(request.headers, readTrustedProxyHops()));

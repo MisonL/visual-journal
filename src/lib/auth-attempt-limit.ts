@@ -26,7 +26,8 @@ const MAX_ATTEMPT_WINDOW_MS = 86_400_000;
 // 桶容量是「每来源上限 × 倍率」的乘积，两边各自封顶仍留下 100000 × 10000 = 1e9 这个联合缺口：
 // 全局桶是**单键**桶，1e9 个时间戳全塞在一个数组里，而 `consume`/`wouldExceed` 每次都要整表
 // filter（`request-rate-limit.ts` 的同一实现），限流器自己就变成 DoS 放大器。因此派生容量再夹
-// 一刀，且这一刀取 100000 —— 与 `MAX_TRACKED_CLIENTS` 同量级，而不是随手取一个更大的数。
+// 一刀：这一刀取 100000，与写侧 `WRITE_GLOBAL_BUCKET_CAPACITY` 同一口径（那边的注释也点名了这里），
+// 不是照着 `MAX_TRACKED_CLIENTS`（5000，那是另一维度：被跟踪的键数）取的量级。
 const MAX_GLOBAL_BUCKET_CAPACITY = 100_000;
 const MAX_GLOBAL_BUCKET_MULTIPLIER = 10_000;
 // 全局桶也按 scope 分开：Agent 侧的失败不该把同 IP 之外的所有页面登录一起锁死。

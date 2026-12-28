@@ -1405,5 +1405,9 @@ describe('upload attempt global bucket capacity', () => {
         // 单个全局键在 60 秒窗口里攒到 1,000,000 个时间戳，每一发上传都要 filter 整张数组。
         assert.equal(resolveUploadAttemptGlobalMax(30), 300);
         assert.equal(resolveUploadAttemptGlobalMax(100_000), 100_000);
+        // 封顶恰好从 max = 10000 起生效：这一档以下仍是乘十，以上不再随来源上限增长。
+        assert.equal(resolveUploadAttemptGlobalMax(9_999), 99_990);
+        assert.equal(resolveUploadAttemptGlobalMax(10_000), 100_000);
+        assert.equal(resolveUploadAttemptGlobalMax(10_001), 100_000);
     });
 });
