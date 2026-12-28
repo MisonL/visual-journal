@@ -294,6 +294,14 @@ describe('auth attempt limits', () => {
         );
     });
 
+    it("'-0' 按负数处理，不能当成显式关闭", () => {
+        // `Number('-0')` 是 -0，`-0 < 0` 为 false、`-0 === 0` 为 true：不加这条判断时
+        // 「以负号开头的值」会走进 allowZero 的关闭分支，把整条撞库闸关掉且不告警，
+        // 与注释写的「负数按未配处理」相反。
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '-0' }).max, 10);
+        assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0' }).max, 0);
+    });
+
     it('小数上限按未配处理，不能 floor 成 0 关掉闸门', () => {
         // 0 是显式关闭的开关，但 `VJ_AUTH_ATTEMPT_MAX=0.5` 想表达的绝不是「不限流」。
         assert.equal(readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '0.5' }).max, 10);

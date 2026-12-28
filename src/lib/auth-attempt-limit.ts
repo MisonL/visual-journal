@@ -47,7 +47,9 @@ function readPositiveInt(
     const parsed = Number(value);
     // 0.5 之类的小数会被 floor 成 0，读起来像「限得最严」，实际是整条关闭；
     // 安全闸不该因为配错方向而 fail-open，非整数一律当没配、退回默认值。
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+    // `Object.is(parsed, -0)` 不是冗余：`Number('-0')` 是 -0，既不满足 `< 0`，又满足 `=== 0`，
+    // 不加它的话带负号的 0 会走进 allowZero 的关闭分支，把闸门整条关掉还不告警。
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0 || Object.is(parsed, -0)) {
         // 填了个非整数/负数却一声不吭，用户只会看到额度「没生效」，找不到是哪个键写错了。
         warnConfigOnce(
             `auth-attempt:invalid:${name ?? '未知键'}`,
