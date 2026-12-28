@@ -112,6 +112,18 @@ describe('resolveClientKey', () => {
             resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99, by=node;proto=https' }), 1),
             'unknown'
         );
+        // 转义引号不结束 quoted-string：那个逗号还在值里，整段只算一跳。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for="a\\"b, c", for=203.0.113.13' }), 1),
+            '203.0.113.13'
+        );
+        // 引号没闭合时整条头按不可信处理：被吞掉逗号的这一段不能当客户端身份。
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for="198.51.100.7, for=203.0.113.14' }), 1), 'unknown');
+        // 转义引号不结束 quoted-string：`a\"b, c` 是一跳里的一个值，不是两跳。
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for="a\\"b, c", for=203.0.113.13' }), 2), 'a\\"b, c');
+        // 有元素引号没闭合就整条头作废：客户端只要尾巴上挂一个开引号，
+        // 就能把「合并后的一跳」当成自己的身份，不能照旧取那一段。
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for="[a, b]", for="unclosed' }), 2), 'unknown');
         // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');
         // 头存在但拆完是空段（只有逗号/空白）按「没有这个头」处理：回落到 X-Real-IP，不算短链，

@@ -181,14 +181,27 @@ export class RequestRateWindow {
 /** 从请求头解析客户端标识：按可信代理跳数从右往左取，取不到就归到同一个桶。 */
 /**
  * 按 RFC7239 拆 `Forwarded` 的元素：逗号是元素分隔符，但引号里的逗号属于参数值本身
- * （`for="[2001:db8::1], 192.0.2.43"` 这种双栈写法），所以不能直接 split(',')。
- * 没有 for= 的元素同样算一跳，交给调用方决定取不到地址怎么处理。
+ * （`for="[2001:db8::1], 192.0.2.43"` 这种双栈写法），所以不能直接 split(',')；引号内的
+ * 反斜杠转义（`for="a\"b, c"`）同样不结束 quoted-string。没有 for= 的元素照样算一跳，
+ * 交给调用方决定取不到地址怎么处理。引号到最后都没闭合时 malformed=true：调用方会整条头作废，
+ * 否则客户端只要在尾巴挂一个开引号，就能把「被合并的那一跳」当成自己的身份。
  */
-function splitForwardedElements(header: string): string[] {
+function splitForwardedElements(header: string): { elements: string[]; malformed: boolean } {
     const elements: string[] = [];
     let current = '';
     let quoted = false;
+    let escaped = false;
     for (const character of header) {
+        if (escaped) {
+            escaped = false;
+            current += character;
+            continue;
+        }
+        if (quoted && character === '\\') {
+            escaped = true;
+            current += character;
+            continue;
+        }
         if (character === '"') {
             quoted = !quoted;
             current += character;
@@ -202,7 +215,7 @@ function splitForwardedElements(header: string): string[] {
         current += character;
     }
     elements.push(current);
-    return elements;
+    return { elements, malformed: quoted };
 }
 
 export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string {
@@ -241,7 +254,14 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
         // 与 X-Forwarded-For 同一口径：`Forwarded` 也是每跳追加，最左的 `for=` 是客户端自己写的。
         // 旧实现用正则取第一个匹配，等于把身份交给请求方挑选（换一个值换一个桶），既绕开额度又能
         // 把来源表灌满；这里改成先拆元素、再从右端数 hops 个，短链同样归共享桶并出声。
-        const elements = splitForwardedElements(forwardedHeader);
+        const { elements, malformed } = splitForwardedElements(forwardedHeader);
+        if (malformed) {
+            warnConfigOnce(
+                'rate-limit:forwarded:malformed',
+                '[rate-limit] Forwarded 里有未闭合的引号，整条头按不可信处理，改用共享桶计数'
+            );
+            return 'unknown';
+        }
         if (elements.length > 0) {
             if (elements.length < trustedProxyHops) {
                 warnConfigOnce(
@@ -250,7 +270,7 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
                 );
                 return 'unknown';
             }
-            const chosen = elements[elements.length - trustedProxyHops].match(/for=(?:"([^"]*)"|([^;,"]*))/i);
+            const chosen = elements[elements.length - trustedProxyHops].match(/for=(?:"((?:[^"\\]|\\.)*)"|([^;,"]*))/i);
             const candidate = (chosen?.[1] ?? chosen?.[2] ?? '').trim();
             if (!candidate) {
                 // 选中那一跳只有 by=/proto=，没有 for=：不猜地址，也不退回取更左的（那是客户端写的），
