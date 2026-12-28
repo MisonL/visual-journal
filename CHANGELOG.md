@@ -30,10 +30,10 @@
 - 部署脚本的 git 查询（脏工作区守卫、`git archive HEAD`、`ls-tree`、`rev-parse`、remote）一律按脚本所在仓库 `-C` 过去：从别的工作目录调 `deploy:hf-space` 时，检查与被推上去的树和预检（`deploy-preflight.mjs`）不再可能分指两个仓库。
 - 限流来源键：`VJ_TRUSTED_PROXY_HOPS` 加上界 8（越界按 1 跳并告警；`-0` 同样按带负号的非法值处理）；`X-Forwarded-For` 段数少于配置跳数时不再退到客户端自己填的最左一项，该头整条归共享桶并告警（没有该头或该头为空时仍按既有顺序回落到 `X-Real-IP`/`Forwarded`）。写接口与生成接口的全局兜底桶乘积封顶十万，`VJ_RATE_LIMIT_MAX=100000` 时单键数组不再涨到百万级时间戳。
 
-- `npm run verify` 的 `test` 步骤会在陈旧的 `.next` 上假红：`middleware-manifest.test.mjs` 的产物断言只判断 `.next/server` 存在，而构建被打断时留下的半成品里没有 CSP 串（实测一次 verify：`test` 步 2428 pass / 1 fail，失败点 `scripts/middleware-manifest.test.mjs:46`，日志 /tmp/vj-r192-verify.log）。现在这条断言要显式 `VJ_CHECK_BUILD_ARTIFACTS=1` 才跑，verify 在 `build` 之后的那一步与 CI 的同名步骤都设了它，`npm test` 默认跳过产物检查。
 ### 修复
 
 - 六个脚本（安装策略检查、npm 安装策略、依赖检查、standalone 补丁、本地夹具、容器入口）原来各自比 `process.argv[1]`，仓库路径里有一截符号链接时判定为假，脚本「什么都不做但以 0 退出」；实测在这类路径下跑 `check-install-script-policy.mjs`，旧写法输出 0 行、改用共享 `isMainModule` 后输出本仓库当前依赖下的完整报告（14 行 JSON）。`scripts/keepalive-hf-space.mjs` 原来是顶层裸调用，任何 import 都会立刻打一轮线上 Space，现在也上了同一个守卫。Docker 的 deps 与 runner 两阶段各多拷一份 `command-center-utils.mjs`（这些脚本现在依赖它）。
+- `npm run verify` 的 `test` 步骤会在陈旧的 `.next` 上假红：`middleware-manifest.test.mjs` 的产物断言只判断 `.next/server` 存在，而构建被打断时留下的半成品里没有 CSP 串（实测一次 verify：`test` 步 2428 pass / 1 fail，失败点是那条「服务端产物里找不到内容安全策略」断言（行号会随守卫改动漂移，按文本认），日志 /tmp/vj-r192-verify.log）。现在这条断言要显式 `VJ_CHECK_BUILD_ARTIFACTS=1` 才跑，verify 在 `build` 之后的那一步与 CI 的同名步骤都设了它，`npm test` 默认跳过产物检查。
 - `VJ_AUTH_ATTEMPT_MAX=-0` 之前会被当成显式关闭（`Number('-0')` 是 -0，既不满足 `< 0` 又满足 `=== 0`，跳过告警进了关闭分支），现在按非法值告警并回落默认上限。
 - `command-center.test.mjs` 里「blocks the deploy CLI …」那条用例显式设 `timeout: 150_000`：它要真的起 node 跑 deploy-local CLI，负载 386 的机器上实测 58.8 秒通过（/tmp/vj-t9901.log），离 runner 默认 60 秒只剩 1.2 秒。
 - `channel-capability-matrix.test.mjs` 的进程表读取显式放大 `maxBuffer`（`spawnSync` 默认 1 MiB，进程多的机器上会 ENOBUFS；读不到时必须判红而不是静默当「收干净」），并补了一条注入假 `ps` 结果的用例（现在十一条用例）；生成类接口的限流排在幂等重放之前这件事补了注释与技能文档。
@@ -98,6 +98,7 @@
   不重写历史，按台账口径在这里补一句。该提交标题写的「replace round-relative references」也没做到自洽：
   同一批改动里 `smoke-hf-space-memory.test.mjs:46`、`route.test.ts:34/:57`、`request-rate-limit.test.ts:182/:234`、
   `channel-capability-matrix.test.mjs:703` 六处轮次相对指代原样留着（这些行号按 `c38ee4a` 计），本轮（`c38ee4a` 之后）逐条换成提交号。
+- `3673448` 的正文说门禁由「the CI step of the same name」设置，CI 里那一步的名字是 `Verify CSP policy reaches the server bundle`，全文件没有叫 `middleware-manifest` 的步骤，只有 `run:` 行提到该文件；同一句话也抄进了测试注释，已改写成「CI 里 build 之后跑这条的那个步骤」。
 - `4083bdf` 自己有三处：正文把被引对象写成「only touched the decomposition comment」，而 `5d9257a` 的原句是 "only rewrote the decomposition comment next to an unchanged constant"（引文不逐字）；正文写「understates two of them」只数了 `69cf6e7` 与 `fd36b46`，`8e68401` 的 catch 退路同样不算注释，被低估的其实是三个；标题与正文都没提它同批把 `a011649` 条目里的「上一条」改成了具名条目、并给两处裸 `:NN` 补了文件路径。
 - `5d9257a` 有两处口径问题：正文写「two of them (69cf6e7, 8e68401, fd36b46 - three…)」先说两个又列三个，并把这三个提交说成只改注释（`69cf6e7` 还补了调用点的 `--timeout-ms 15000`、`8e68401` 还改了 catch 退路、`fd36b46` 还加了收尸用例，被低估的是三个），标题也只提「name the commits that actually set the two constants」而没提它同批改了「2c5b68d」那条里的注入证据句。事实层面那三个提交都没动 `DEFAULT_HARD_CHILD_KILL_MS`/`RESOLVE_HARD_KILL_MS` 的值，`4083bdf` 已按提交拆开重写。
 - `b4b4a5f` 的标题写 `docs:`，同批还改了 `src/lib/request-rate-limit.test.ts` 的断言、`src/lib/request-rate-limit.ts` 的注释、`.env.example` 的 hops 段与 `CHANGELOG.md` 里「限流来源键」那条 bullet（四个文件全覆盖）；按类型筛提交时会漏看那处测试改动与代码注释。

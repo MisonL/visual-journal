@@ -5,14 +5,14 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SERVER_DIR = path.join(REPO_ROOT, '.next', 'server');
 const ARTIFACT_CHECK_ENV = 'VJ_CHECK_BUILD_ARTIFACTS';
 
 // 产物断言只有在「刚构建完」的前提下才有意义：`.next` 可能是上次被中断的构建留下的半成品，
 // 里面没有 CSP 串。所以 `npm test` 默认不查产物，只有 build 之后的那一步显式设
-// `VJ_CHECK_BUILD_ARTIFACTS=1`（verify.mjs 的 middleware-manifest 步骤与 CI 同名步骤）。
+// `VJ_CHECK_BUILD_ARTIFACTS=1`（verify.mjs 的 middleware-manifest 步骤，以及 CI 里 build 之后跑这条的
+// 那个步骤）。
 export function shouldCheckBuildArtifacts(env = process.env) {
     return env[ARTIFACT_CHECK_ENV] === '1';
 }
