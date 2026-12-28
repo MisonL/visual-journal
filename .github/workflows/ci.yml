@@ -94,6 +94,8 @@ jobs:
 
             # 这条断言要求 .next 已存在，放在 build 之前会在干净检出上被静默 skip。
             - name: Verify CSP policy reaches the server bundle
+              env:
+                  VJ_CHECK_BUILD_ARTIFACTS: '1'
               run: node --test scripts/middleware-manifest.test.mjs
 
             - name: Check committed whitespace

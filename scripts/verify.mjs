@@ -17,7 +17,8 @@ const FULL_VERIFY_PLAN = [
     {
         name: 'middleware-manifest',
         command: 'node',
-        args: ['--test', 'scripts/middleware-manifest.test.mjs']
+        args: ['--test', 'scripts/middleware-manifest.test.mjs'],
+        env: { ...process.env, VJ_CHECK_BUILD_ARTIFACTS: '1' }
     },
     { name: 'diff-check', command: 'git', args: ['diff', '--check'] },
     { name: 'diff-cached-check', command: 'git', args: ['diff', '--cached', '--check'] }
@@ -74,7 +75,7 @@ Options:
 function runVerify(options) {
     const checks = [];
     for (const step of buildVerifyPlan(options)) {
-        const result = runCommand(step.command, step.args);
+        const result = runCommand(step.command, step.args, step.env ? { env: step.env } : {});
         checks.push({
             name: step.name,
             command: [step.command, ...step.args].join(' '),

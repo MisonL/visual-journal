@@ -5,8 +5,17 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SERVER_DIR = path.join(REPO_ROOT, '.next', 'server');
+const ARTIFACT_CHECK_ENV = 'VJ_CHECK_BUILD_ARTIFACTS';
+
+// 产物断言只有在「刚构建完」的前提下才有意义：`.next` 可能是上次被中断的构建留下的半成品，
+// 里面没有 CSP 串。所以 `npm test` 默认不查产物，只有 build 之后的那一步显式设
+// `VJ_CHECK_BUILD_ARTIFACTS=1`（verify.mjs 的 middleware-manifest 步骤与 CI 同名步骤）。
+export function shouldCheckBuildArtifacts(env = process.env) {
+    return env[ARTIFACT_CHECK_ENV] === '1';
+}
 
 function collectJavaScriptFiles(root) {
     const files = [];
@@ -30,6 +39,10 @@ describe('production middleware build', () => {
     });
 
     it('compiles the policy into the server output instead of dropping it', async (t) => {
+        if (!shouldCheckBuildArtifacts()) {
+            t.skip(`未设 ${ARTIFACT_CHECK_ENV}=1，跳过产物检查（npm test 不保证 .next 是刚构建的）`);
+            return;
+        }
         const exists = await stat(SERVER_DIR).then(
             () => true,
             () => false
@@ -44,6 +57,26 @@ describe('production middleware build', () => {
             readFileSync(file, 'utf8').includes('frame-ancestors')
         );
         assert.equal(carriers.length > 0, true, '服务端产物里找不到内容安全策略');
+    });
+});
+
+describe('产物检查的开关', () => {
+    it('npm test 默认不查 .next，只有显式 VJ_CHECK_BUILD_ARTIFACTS=1 才查', () => {
+        // 这条断言要求 .next/server 是刚构建出来的：构建被打断时会留下没有 CSP 的半成品，
+        // 让 npm test 里的产物用例假红（实测 verify r192：test 步 2428 pass / 1 fail，
+        // 失败点 scripts/middleware-manifest.test.mjs:46；随后 build 后同一条通过，
+        // 日志 /tmp/vj-r192-verify.log）。所以只有 build 之后的那一步才允许查产物。
+        assert.equal(shouldCheckBuildArtifacts({}), false);
+        assert.equal(shouldCheckBuildArtifacts({ VJ_CHECK_BUILD_ARTIFACTS: '1' }), true);
+        assert.equal(shouldCheckBuildArtifacts({ VJ_CHECK_BUILD_ARTIFACTS: 'true' }), false);
+    });
+
+    it('产物用例先看开关，再看 .next 是否存在', () => {
+        const self = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+        const gate = self.indexOf('if (!shouldCheckBuildArtifacts())');
+        const statAt = self.indexOf('await stat(SERVER_DIR)');
+        assert.ok(gate !== -1, '产物用例必须有开关判断');
+        assert.ok(statAt !== -1 && gate < statAt, '开关判断必须早于产物存在性检查');
     });
 });
 
