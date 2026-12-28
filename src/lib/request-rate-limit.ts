@@ -212,9 +212,24 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
     if (realIp) return realIp;
     const forwardedHeader = headers.get('forwarded');
     if (forwardedHeader) {
-        const match = forwardedHeader.match(/for="?([^;,"]+)"?/i);
-        const candidate = match?.[1]?.trim();
-        if (candidate) return candidate;
+        // 与 X-Forwarded-For 同一口径：`Forwarded` 也是每跳追加，最左的 `for=` 是客户端自己写的。
+        // 旧实现用正则取第一个匹配，等于把身份交给请求方挑选（换一个值换一个桶），既绕开额度又能
+        // 把来源表灌满；这里改成先拆元素、再从右端数 hops 个，短链同样归共享桶并出声。
+        const elements = forwardedHeader
+            .split(',')
+            .map((element) => element.match(/for=(?:"([^"]*)"|([^;,"]*))/i))
+            .map((match) => (match?.[1] ?? match?.[2] ?? '').trim())
+            .filter(Boolean);
+        if (elements.length > 0) {
+            if (elements.length < trustedProxyHops) {
+                warnConfigOnce(
+                    'rate-limit:hops:chain',
+                    `[rate-limit] Forwarded 只有 ${elements.length} 段，少于配置的 ${trustedProxyHops} 跳，最左项由客户端控制，该头改用共享桶计数`
+                );
+                return 'unknown';
+            }
+            return elements[elements.length - trustedProxyHops];
+        }
     }
     return 'unknown';
 }

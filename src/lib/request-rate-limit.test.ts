@@ -92,6 +92,17 @@ describe('resolveClientKey', () => {
         );
         assert.equal(resolveClientKey(new Headers({ 'x-real-ip': '198.51.100.7' })), '198.51.100.7');
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=192.0.2.60;proto=http' })), '192.0.2.60');
+        // `Forwarded` 必须与 XFF 同规则：从右端数 hops 个，不能取正则命中的第一个。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99, for=203.0.113.7;proto=https' }), 1),
+            '203.0.113.7'
+        );
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1]", for=203.0.113.8' }), 2),
+            '[2001:db8::1]'
+        );
+        // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');
         // 头存在但拆完是空段（只有逗号/空白）按「没有这个头」处理：回落到 X-Real-IP，不算短链，
         // 也不打 rate-limit:hops:chain（与 .env.example 和 resolveClientKey 的注释同一口径）。
         assert.equal(
