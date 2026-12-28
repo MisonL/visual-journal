@@ -33,7 +33,7 @@
 ### 修复
 
 - 六个脚本（安装策略检查、npm 安装策略、依赖检查、standalone 补丁、本地夹具、容器入口）原来各自比 `process.argv[1]`，仓库路径里有一截符号链接时判定为假，脚本「什么都不做但以 0 退出」；实测在这类路径下跑 `check-install-script-policy.mjs`，旧写法输出 0 行、改用共享 `isMainModule` 后输出本仓库当前依赖下的完整报告（14 行 JSON）。`scripts/keepalive-hf-space.mjs` 原来是顶层裸调用，任何 import 都会立刻打一轮线上 Space，现在也上了同一个守卫。Docker 的 deps 与 runner 两阶段各多拷一份 `command-center-utils.mjs`（这些脚本现在依赖它）。
-- `npm run verify` 的 `test` 步骤会在陈旧的 `.next` 上假红：`middleware-manifest.test.mjs` 的产物断言只判断 `.next/server` 存在，而构建被打断时留下的半成品里没有 CSP 串（实测一次 verify：`test` 步 2428 pass / 1 fail，失败点是那条「服务端产物里找不到内容安全策略」断言（行号会随守卫改动漂移，按文本认），日志 /tmp/vj-r192-verify.log）。现在这条断言要显式 `VJ_CHECK_BUILD_ARTIFACTS=1` 才跑，verify 在 `build` 之后的那一步与 CI 的同名步骤都设了它，`npm test` 默认跳过产物检查。
+- `npm run verify` 的 `test` 步骤会在陈旧的 `.next` 上假红：`middleware-manifest.test.mjs` 的产物断言只判断 `.next/server` 存在，而构建被打断时留下的半成品里没有 CSP 串（实测一次 verify：`test` 步 2428 pass / 1 fail，失败点是那条「服务端产物里找不到内容安全策略」断言（行号会随守卫改动漂移，按文本认），日志 /tmp/vj-r192-verify.log）。现在这条断言要显式 `VJ_CHECK_BUILD_ARTIFACTS=1` 才跑，verify 在 `build` 之后的那一步与 CI 里 build 之后跑这条的那个步骤都设了它，`npm test` 默认跳过产物检查。
 - `VJ_AUTH_ATTEMPT_MAX=-0` 之前会被当成显式关闭（`Number('-0')` 是 -0，既不满足 `< 0` 又满足 `=== 0`，跳过告警进了关闭分支），现在按非法值告警并回落默认上限。
 - `command-center.test.mjs` 里「blocks the deploy CLI …」那条用例显式设 `timeout: 150_000`：它要真的起 node 跑 deploy-local CLI，负载 386 的机器上实测 58.8 秒通过（/tmp/vj-t9901.log），离 runner 默认 60 秒只剩 1.2 秒。
 - `channel-capability-matrix.test.mjs` 的进程表读取显式放大 `maxBuffer`（`spawnSync` 默认 1 MiB，进程多的机器上会 ENOBUFS；读不到时必须判红而不是静默当「收干净」），并补了一条注入假 `ps` 结果的用例（现在十一条用例）；生成类接口的限流排在幂等重放之前这件事补了注释与技能文档。
