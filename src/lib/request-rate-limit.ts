@@ -178,7 +178,6 @@ export class RequestRateWindow {
     }
 }
 
-/** 从请求头解析客户端标识：按可信代理跳数从右往左取，取不到就归到同一个桶。 */
 /**
  * 按 RFC7239 拆 `Forwarded` 的元素：逗号是元素分隔符，但引号里的逗号属于参数值本身
  * （`for="[2001:db8::1], 192.0.2.43"` 这种双栈写法），所以不能直接 split(',')；引号内的
@@ -195,9 +194,19 @@ function parseForwardedParameters(element: string): Array<{ name: string; value:
     let rest = element.trim();
     while (rest.length > 0) {
         const eq = rest.indexOf('=');
+        const semi = rest.indexOf(';');
         if (eq < 0) {
-            parameters.push({ name: rest.trim().toLowerCase(), value: '' });
-            break;
+            // 没有等号：整段（或到下一个分号为止）是个无值 token，名字不能越过 `;`。
+            const token = semi < 0 ? rest : rest.slice(0, semi);
+            pushParameter(parameters, token);
+            rest = semi < 0 ? '' : rest.slice(semi + 1);
+            continue;
+        }
+        if (semi >= 0 && semi < eq) {
+            // 第一个等号在分号之后：分号之前那一段是无值参数，先记下来再继续解析。
+            pushParameter(parameters, rest.slice(0, semi));
+            rest = rest.slice(semi + 1);
+            continue;
         }
         const name = rest.slice(0, eq).trim().toLowerCase();
         let cursor = eq + 1;
@@ -230,9 +239,21 @@ function parseForwardedParameters(element: string): Array<{ name: string; value:
             value = raw.trim();
             rest = nextSemi < 0 ? '' : rest.slice(nextSemi + 1);
         }
-        parameters.push({ name, value });
+        pushParameter(parameters, `${name}=${value}`, name, value);
     }
     return parameters;
+}
+
+/** 参数名必须是完整 token：空名（前导/连续分号）与带分隔符的名字都不收。 */
+function pushParameter(
+    parameters: Array<{ name: string; value: string }>,
+    raw: string,
+    forcedName?: string,
+    forcedValue?: string
+): void {
+    const name = (forcedName ?? raw).trim().toLowerCase();
+    if (name === '') return;
+    parameters.push({ name, value: forcedValue ?? '' });
 }
 
 /** 空段（`,,`、尾随逗号）不是代理追加的一跳，只是分隔符噪声；收进来会让客户端拿逗号垫段数。 */
@@ -272,6 +293,7 @@ function splitForwardedElements(header: string): { elements: string[]; malformed
     return { elements, malformed: quoted };
 }
 
+/** 从请求头解析客户端标识：按可信代理跳数从右往左取，取不到就归到同一个桶。 */
 export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string {
     // 没有任何可信代理时，转发头完全由客户端控制，不能当身份用。
     if (trustedProxyHops <= 0) return 'unknown';

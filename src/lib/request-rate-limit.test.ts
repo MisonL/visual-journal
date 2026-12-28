@@ -101,10 +101,11 @@ describe('resolveClientKey', () => {
             resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1]", for=203.0.113.8, for=203.0.113.9' }), 2),
             '203.0.113.8'
         );
-        // 引号里的逗号是一个元素的一部分，不能当分隔符切开（RFC7239 的 for 允许写双栈地址）。
+        // 引号里的逗号是一个元素的一部分，不能当分隔符切开（RFC7239 的 for 允许写双栈地址）：
+        // 取 2 跳才会踩到那个合并元素，按朴素逗号拆分会切出更多元素、从右数落到别处。
         assert.equal(
-            resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1], 192.0.2.43", for=203.0.113.12' }), 1),
-            '203.0.113.12'
+            resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1], 192.0.2.43", for=203.0.113.12' }), 2),
+            '[2001:db8::1], 192.0.2.43'
         );
         // 没有 for= 的元素同样占一跳：`for=…, by=node` 的最后一跳是那个 by 元素，
         // 取不到地址就归共享桶，不能把它丢掉、退回去取客户端自己填的最左项。
@@ -131,6 +132,17 @@ describe('resolveClientKey', () => {
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for="[a, b]", for="unclosed' }), 2), 'unknown');
         // 空元素不算一跳：客户端用尾随逗号把段数垫到跳数，守卫就会放行并取回它自己写的 for=。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.66,' }), 2), 'unknown');
+        // 参数名不能跨过 `;`：`x;y;for=a` 是三个参数，不能因为第一个等号在 `for` 那里就把
+        // `x;y;for` 整串当成名字，否则这一跳会被判成「没有 for=」并进共享桶。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=203.0.113.40, x;y;for=203.0.113.41' }), 1),
+            '203.0.113.41'
+        );
+        // 元素开头的空参数段同理：跳过它继续解析后面的 `for`，而不是把名字写成 `;for`。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=203.0.113.42, ;for=203.0.113.43' }), 1),
+            '203.0.113.43'
+        );
         // 元素里必须是以 `for=` 开头的参数，不能被 `by=1for=2` 这种拼接骗出一个地址。
         // 参数顺序不影响取值：`for=` 不必是元素的第一个参数（RFC7239 里元素内参数无序）。
         assert.equal(
@@ -143,6 +155,12 @@ describe('resolveClientKey', () => {
             '203.0.113.22'
         );
         assert.equal(resolveClientKey(new Headers({ forwarded: 'by=1for=2, for=203.0.113.20' }), 2), 'unknown');
+        // 无值参数只吃掉自己那一段：去掉「名字不能越过 `;`」这条守卫时，`x;y;for=` 会被读成
+        // 一个叫 `x;y;for` 的参数，这一跳就变成「没有 for=」并进共享桶。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=203.0.113.44, ident;y;for=203.0.113.45' }), 1),
+            '203.0.113.45'
+        );
         // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');
         // 头存在但拆完是空段（只有逗号/空白）按「没有这个头」处理：回落到 X-Real-IP，不算短链，
