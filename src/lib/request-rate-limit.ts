@@ -244,7 +244,10 @@ function parseForwardedParameters(element: string): Array<{ name: string; value:
     return parameters;
 }
 
-/** 参数名必须是完整 token：空名（前导/连续分号）与带分隔符的名字都不收。 */
+/**
+ * 只丢空名（前导或连续分号切出来的那一段）。名字里出现 `=`、`"` 之类非法字符时不做清洗，
+ * 因为调用方按整名匹配 `for`，这类名字永远失配、自然落到「这一跳没有 for=」的分支。
+ */
 function pushParameter(
     parameters: Array<{ name: string; value: string }>,
     raw: string,
