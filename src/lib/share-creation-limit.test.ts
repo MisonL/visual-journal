@@ -3,6 +3,7 @@ import {
     SHARE_CREATION_WINDOW_MS,
     readShareCreationMax,
     resolveShareCreationGlobalMax,
+    shareCreationSlotExceeded,
     resetShareCreationLimitsForTests,
     resolveShareCreationKey,
     tryConsumeShareCreation
@@ -103,6 +104,19 @@ describe('share creation limit', () => {
         assert.equal(resolveShareCreationGlobalMax(9_999), 99_990);
         assert.equal(resolveShareCreationGlobalMax(10_000), 100_000);
         assert.equal(resolveShareCreationGlobalMax(100_000), 100_000);
+    });
+
+    it('the pre-parse check uses the same capped global bucket as the consume path', () => {
+        // 把同一个来源灌到封顶值：max=100000 时全局桶应当是十万而不是乘十后的一百万。
+        // 旧写法在预检侧仍用 max * 10，这段区间里它会判「未满」，于是整份请求体先被解析、
+        // 再在扣减侧被拒 —— 「解析前先看配额」这条守卫的 CPU 保护失效（实测本用例改前红）。
+        const now = 1_700_000_000_000;
+        resetShareCreationLimitsForTests();
+        for (let i = 0; i < 100_000; i += 1) {
+            tryConsumeShareCreation('4.4.4.4', now, 100_000);
+        }
+        // 换一个从没扣过的来源去查：只有全局桶能解释 true，来源桶满不算。
+        assert.equal(shareCreationSlotExceeded('8.8.8.8', now, 100_000), true);
     });
 
     it('takes the trusted hop instead of the client controlled leftmost value', () => {

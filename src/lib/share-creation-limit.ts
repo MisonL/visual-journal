@@ -30,9 +30,10 @@ function prune(now: number): void {
     }
 }
 
-/** 窗口内允许的创建次数；VJ_SHARE_CREATION_MAX 覆盖默认值，非法/未设走默认。 */
+// 每来源上限的合法上界：与写侧 `MAX_CONFIG_REQUESTS`、登录侧 `MAX_ATTEMPT_COUNT` 同一数值口径。
 export const MAX_SHARE_CREATIONS_UPPER_BOUND = 100_000;
 
+/** 窗口内允许的创建次数；VJ_SHARE_CREATION_MAX 覆盖默认值，非法/未设走默认。 */
 export function readShareCreationMax(env: Record<string, string | undefined> = process.env): number {
     const raw = env.VJ_SHARE_CREATION_MAX?.trim();
     if (!raw) return MAX_SHARE_CREATIONS_PER_WINDOW;
@@ -48,7 +49,8 @@ export function readShareCreationMax(env: Record<string, string | undefined> = p
         return MAX_SHARE_CREATIONS_PER_WINDOW;
     }
     // 越界往「更宽但仍有界」夹，理由与写侧/上传侧同一：不夹就是「创建次数不设上限」，
-    // 配额名存实亡，而每次判定都要 filter 整张时间戳数组。
+    // 配额名存实亡。这里的桶是计数而不是时间戳数组，但乘出来的全局额度（1e5 × 10）同样
+    // 挡不住任何东西，所以全局容量另走 resolveShareCreationGlobalMax 的十万封顶。
     if (parsed > MAX_SHARE_CREATIONS_UPPER_BOUND) {
         warnConfigOnce(
             'share-creation:cap',
@@ -78,9 +80,9 @@ export function resolveShareCreationKey(
  * 这里把检查和记账合成一次同步调用，代价是后续失败也会占掉配额。
  */
 // 全局兜底桶：伪造 X-Forwarded-For 能让来源桶永远打不满，总量仍然要封顶。
-// 10 倍额度足够正常的多人使用，把「循环写盘」压到 300 份 / 10 分钟。
+// 默认上限的 10 倍额度足够正常的多人使用，把「循环写盘」压到 300 份 / 10 分钟；
+// 倍率与十万封顶都在 `resolveShareCreationGlobalMax` 里，不在本文件另写一份。
 const GLOBAL_CREATION_KEY = 'share:__global__';
-const GLOBAL_CREATION_MULTIPLIER = 10;
 
 function slotExceeded(key: string, max: number, now: number): boolean {
     const state = creations.get(key);
@@ -119,7 +121,7 @@ export function shareCreationSlotExceeded(
     max = MAX_SHARE_CREATIONS_PER_WINDOW
 ): boolean {
     if (!(max > 0)) return false;
-    if (slotExceeded(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now)) return true;
+    if (slotExceeded(GLOBAL_CREATION_KEY, resolveShareCreationGlobalMax(max), now)) return true;
     return slotExceeded(key, max, now);
 }
 
