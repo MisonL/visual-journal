@@ -109,7 +109,7 @@ describe('auth attempt limits', () => {
             readAuthAttemptConfig({ VJ_AUTH_ATTEMPT_MAX: '9'.repeat(200) });
             // 联合告警印的是倍率的**原文**（不是夹取后的数），所以它也必须走同一个截断：
             // 否则换一项配置就能把日志环占满。这一行的去重键不同（旋钮 + 生效上限 + 倍率档），
-            // 不会被上一条吃掉。
+            // 不会被本文件里读同一个键的上限用例吃掉。
             readAuthAttemptConfig({
                 VJ_AUTH_ATTEMPT_MAX: '9'.repeat(200),
                 VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER: '8'.repeat(200)
