@@ -5,7 +5,8 @@
  * 只统计创建次数，不记录内容；键按可信代理跳数取来源 IP，和生成限流用同一套
  * 解析规则——直接把 X-Forwarded-For 最左值当身份，客户端换个头就换桶了。
  */
-import { readTrustedProxyHops, resolveClientKey } from './request-rate-limit';
+import { shown, warnConfigOnce } from './config-warning';
+import { readTrustedProxyHops, resolveClientKey, resolveWriteGlobalBucketMax } from './request-rate-limit';
 
 export const SHARE_CREATION_WINDOW_MS = 10 * 60 * 1000;
 export const MAX_SHARE_CREATIONS_PER_WINDOW = 30;
@@ -30,12 +31,37 @@ function prune(now: number): void {
 }
 
 /** 窗口内允许的创建次数；VJ_SHARE_CREATION_MAX 覆盖默认值，非法/未设走默认。 */
+export const MAX_SHARE_CREATIONS_UPPER_BOUND = 100_000;
+
 export function readShareCreationMax(env: Record<string, string | undefined> = process.env): number {
     const raw = env.VJ_SHARE_CREATION_MAX?.trim();
     if (!raw) return MAX_SHARE_CREATIONS_PER_WINDOW;
     const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return MAX_SHARE_CREATIONS_PER_WINDOW;
-    return Math.floor(parsed);
+    // 判据与另几个额度旋钮同档：非负整数。`0` 是 `.env.example` 写明的关闭值，但小数与负数不是：
+    // 旧实现把 0.5 floor 成 0、把 -1 原样带过，两者都落进 tryConsumeShareCreation 的
+    // `!(max > 0)` 关闭分支，配额静默失效。`-0` 也按非法（既不满足 < 0 又满足 === 0）。
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0 || Object.is(parsed, -0)) {
+        warnConfigOnce(
+            'share-creation:invalid',
+            `[share-creation] 配置 VJ_SHARE_CREATION_MAX=${shown(raw)} 不是非负整数，按 ${MAX_SHARE_CREATIONS_PER_WINDOW} 处理`
+        );
+        return MAX_SHARE_CREATIONS_PER_WINDOW;
+    }
+    // 越界往「更宽但仍有界」夹，理由与写侧/上传侧同一：不夹就是「创建次数不设上限」，
+    // 配额名存实亡，而每次判定都要 filter 整张时间戳数组。
+    if (parsed > MAX_SHARE_CREATIONS_UPPER_BOUND) {
+        warnConfigOnce(
+            'share-creation:cap',
+            `[share-creation] 配置 VJ_SHARE_CREATION_MAX=${shown(raw)} 超出上界 ${MAX_SHARE_CREATIONS_UPPER_BOUND}，按 ${MAX_SHARE_CREATIONS_UPPER_BOUND} 处理`
+        );
+        return MAX_SHARE_CREATIONS_UPPER_BOUND;
+    }
+    return parsed;
+}
+
+/** 全局兜底桶 = 每来源上限 × 10，与写/生成/上传侧共用同一个十万封顶。 */
+export function resolveShareCreationGlobalMax(max: number): number {
+    return Math.max(1, resolveWriteGlobalBucketMax(max));
 }
 
 export function resolveShareCreationKey(
@@ -81,9 +107,9 @@ export function tryConsumeShareCreation(key: string, now = Date.now(), max = MAX
     if (!(max > 0)) return true;
     // 全局桶已满就直接拒绝，不白扣来源槽；否则先扣来源桶（伪造 XFF 每次都是
     // 新来源、必然通过，下面仍会消耗全局槽位，总量封顶不受影响），再扣全局。
-    if (slotExceeded(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now)) return false;
+    if (slotExceeded(GLOBAL_CREATION_KEY, resolveShareCreationGlobalMax(max), now)) return false;
     if (!consumeSlot(key, max, now)) return false;
-    return consumeSlot(GLOBAL_CREATION_KEY, max * GLOBAL_CREATION_MULTIPLIER, now);
+    return consumeSlot(GLOBAL_CREATION_KEY, resolveShareCreationGlobalMax(max), now);
 }
 
 /** 只查不扣：解析大正文之前先看配额是否已满，满了就先 429，不必整份解析。 */

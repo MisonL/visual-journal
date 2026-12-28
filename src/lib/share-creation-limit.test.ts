@@ -2,6 +2,7 @@ import {
     MAX_SHARE_CREATIONS_PER_WINDOW,
     SHARE_CREATION_WINDOW_MS,
     readShareCreationMax,
+    resolveShareCreationGlobalMax,
     resetShareCreationLimitsForTests,
     resolveShareCreationKey,
     tryConsumeShareCreation
@@ -84,6 +85,24 @@ describe('share creation limit', () => {
         assert.equal(readShareCreationMax({}), MAX_SHARE_CREATIONS_PER_WINDOW);
         assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '5' }), 5);
         assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: 'abc' }), MAX_SHARE_CREATIONS_PER_WINDOW);
+        // `0` 是文档写明的关闭值（`.env.example` 的分享段），但小数与负数不是：
+        // 旧实现把 0.5 floor 成 0、把 -1 原样带过，两者都落进 `!(max > 0)` 的关闭分支，
+        // 一个手滑就把创建配额整条关掉（fail-open），而 `.env.example` 只承诺 0 是关闭。
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '0' }), 0);
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '0.5' }), MAX_SHARE_CREATIONS_PER_WINDOW);
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '-1' }), MAX_SHARE_CREATIONS_PER_WINDOW);
+        // -0 与另两个旋钮同一口径：既不是「0 = 关闭」，也不是合法正整数。
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '-0' }), MAX_SHARE_CREATIONS_PER_WINDOW);
+        // 上界与写侧同源：没有夹逼时 1e9 会让每来源数组与全局桶一起失去界限。
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '100000' }), 100_000);
+        assert.equal(readShareCreationMax({ VJ_SHARE_CREATION_MAX: '1000000000' }), 100_000);
+    });
+
+    it('global creation bucket multiplies by ten and shares the hundred-thousand cap', () => {
+        assert.equal(resolveShareCreationGlobalMax(30), 300);
+        assert.equal(resolveShareCreationGlobalMax(9_999), 99_990);
+        assert.equal(resolveShareCreationGlobalMax(10_000), 100_000);
+        assert.equal(resolveShareCreationGlobalMax(100_000), 100_000);
     });
 
     it('takes the trusted hop instead of the client controlled leftmost value', () => {
