@@ -191,9 +191,10 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
             .filter(Boolean);
         if (parts.length > 0) {
             if (parts.length < trustedProxyHops) {
-                // X-Forwarded-For 的段数比配置的跳数少，说明右端没有那么多层可信代理追加；此时
-                // `length - hops` 会夹到 0，取到的最左项恰好是客户端自己填的——与「没有可信代理时不能拿转发头当身份」同一条理由，
-                // 归共享桶并出声（配置写错时不该静默把所有人并进一个桶还不留痕迹）。
+                // X-Forwarded-For 头存在、拆分后至少有一段、但段数比配置的跳数少：说明右端没有那么多层
+                // 可信代理追加，`length - hops` 会夹到 0，取到的最左项恰好是客户端自己填的——与「没有可信代理时
+                // 不能拿转发头当身份」同一条理由，归共享桶并出声（配置写错时不该静默把所有人并进一个桶还不留痕迹）。
+                // 头缺失或拆完是空段（`X-Forwarded-For: ,`）等同「没有这个头」，不算短链，照旧回落到 X-Real-IP/Forwarded。
                 warnConfigOnce(
                     'rate-limit:hops:chain',
                     `[rate-limit] 配置的 VJ_TRUSTED_PROXY_HOPS=${trustedProxyHops} 大于 X-Forwarded-For 段数 ` +

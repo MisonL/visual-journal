@@ -92,6 +92,12 @@ describe('resolveClientKey', () => {
         );
         assert.equal(resolveClientKey(new Headers({ 'x-real-ip': '198.51.100.7' })), '198.51.100.7');
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=192.0.2.60;proto=http' })), '192.0.2.60');
+        // 头存在但拆完是空段（只有逗号/空白）按「没有这个头」处理：回落到 X-Real-IP，不算短链，
+        // 也不打 rate-limit:hops:chain（与 .env.example 和 resolveClientKey 的注释同一口径）。
+        assert.equal(
+            resolveClientKey(new Headers({ 'x-forwarded-for': ' , ', 'x-real-ip': '198.51.100.8' }), 1),
+            '198.51.100.8'
+        );
         assert.equal(resolveClientKey(new Headers()), 'unknown');
     });
 
