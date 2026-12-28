@@ -98,6 +98,7 @@
   不重写历史，按台账口径在这里补一句。该提交标题写的「replace round-relative references」也没做到自洽：
   同一批改动里 `smoke-hf-space-memory.test.mjs:46`、`route.test.ts:34/:57`、`request-rate-limit.test.ts:182/:234`、
   `channel-capability-matrix.test.mjs:703` 六处轮次相对指代原样留着（这些行号按 `c38ee4a` 计），本轮（`c38ee4a` 之后）逐条换成提交号。
+- `3ad6e2c` 的标题写「ten-thousand ceiling」，同一条提交正文与代码里的封顶都是十万（100000，`src/lib/request-rate-limit.ts` 的 `WRITE_GLOBAL_BUCKET_CAPACITY`），标题差了一个数量级。
 - `3673448` 的正文说门禁由「the CI step of the same name」设置，CI 里那一步的名字是 `Verify CSP policy reaches the server bundle`，全文件没有叫 `middleware-manifest` 的步骤，只有 `run:` 行提到该文件；同一句话也抄进了测试注释，已改写成「CI 里 build 之后跑这条的那个步骤」。
 - `4083bdf` 自己有三处：正文把被引对象写成「only touched the decomposition comment」，而 `5d9257a` 的原句是 "only rewrote the decomposition comment next to an unchanged constant"（引文不逐字）；正文写「understates two of them」只数了 `69cf6e7` 与 `fd36b46`，`8e68401` 的 catch 退路同样不算注释，被低估的其实是三个；标题与正文都没提它同批把 `a011649` 条目里的「上一条」改成了具名条目、并给两处裸 `:NN` 补了文件路径。
 - `5d9257a` 有两处口径问题：正文写「two of them (69cf6e7, 8e68401, fd36b46 - three…)」先说两个又列三个，并把这三个提交说成只改注释（`69cf6e7` 还补了调用点的 `--timeout-ms 15000`、`8e68401` 还改了 catch 退路、`fd36b46` 还加了收尸用例，被低估的是三个），标题也只提「name the commits that actually set the two constants」而没提它同批改了「2c5b68d」那条里的注入证据句。事实层面那三个提交都没动 `DEFAULT_HARD_CHILD_KILL_MS`/`RESOLVE_HARD_KILL_MS` 的值，`4083bdf` 已按提交拆开重写。
