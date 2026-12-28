@@ -76,7 +76,7 @@ function readPositiveInt(
         warnConfigOnce(
             `auth-attempt:cap:${name ?? '未知键'}:${cap}`,
             // 说清楚这只是本键的夹取结果：倍率随后还可能被联合上界再倒推一次。
-            // 早先这里写成「按 N 生效」，与同一函数里倍率那条「…超过联合上界 …，倍率按 M 生效」互相打脸。
+            // 早先这里写成「按 N 生效」，与本文件下方倍率那条「…超过联合上界 …，倍率按 M 生效」互相打脸。
             `[auth-attempt] 配置 ${name ?? '未知键'}=${shown(value)} 超出上界 ${cap}，该键按 ${cap} 处理`
         );
         return cap;
@@ -134,7 +134,7 @@ export function readAuthAttemptConfig(env: Record<string, string | undefined> = 
                         (configuredMultiplier === undefined
                             ? `未配或非法（按默认 ${DEFAULT_GLOBAL_BUCKET_MULTIPLIER}）`
                             : // 印用户填的原文：configuredMultiplier 是 readPositiveInt 夹过的值，
-                              // 直接印它会把 50000 报成 10000，与同一函数里上限那条「50000 超出上界 10000」打脸。
+                              // 直接印它会把 50000 报成 10000，与本文件上方 readPositiveInt 里「…超出上界 ${cap}」那条打脸。
                               // 长度也要截断，一条超长字面不该占满日志环（shown 的口径）。
                               `配置值 ${shown(env.VJ_AUTH_ATTEMPT_GLOBAL_MULTIPLIER)}`) +
                         `，每来源上限 ${resolvedMax} 时全局桶容量 ${resolvedMax * requestedMultiplier} ` +
