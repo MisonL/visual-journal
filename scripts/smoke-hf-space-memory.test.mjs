@@ -129,7 +129,7 @@ describe('冒烟脚本的凭据与超时形状', () => {
         const source = readFileSync(scriptPath, 'utf8');
         assert.doesNotMatch(
             source,
-            /AGENT_API_TOKEN=\$\{token\}/,
+            /AGENT_API_TOKEN=\$\{/,
             'token 写成 -e AGENT_API_TOKEN=值 会进失败文案（args.join），也能被 ps 读到'
         );
         assert.match(source, /'-e',\s*'AGENT_API_TOKEN'/, '应以裸 -e AGENT_API_TOKEN 形式从宿主环境继承');
@@ -138,18 +138,27 @@ describe('冒烟脚本的凭据与超时形状', () => {
     it('就绪探针与 JSON 请求都受单次请求超时约束', () => {
         const source = readFileSync(scriptPath, 'utf8');
         assert.match(source, /const REQUEST_TIMEOUT_MS = [\d_]+;/, '要有一个明确的单次请求超时常量');
-        const signals = source.match(/AbortSignal\.timeout\(/g) || [];
-        assert.ok(signals.length >= 2, `fetchJson 与 waitForReady 的 fetch 都要带 signal，当前 ${signals.length} 处`);
+        // 按 `signal:` 逐处绑定，不数出现次数：次数会把注释里的举例也算进去，
+        // 拔掉 fetchJson 的 signal 后仍然「够两处」而用例照样绿。
+        assert.match(
+            source,
+            /signal: AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\),/,
+            'fetchJson 的 fetch 要带固定超时的 signal'
+        );
         // 就绪探针的单次请求超时不能超过剩余预算，否则最后一次 fetch 会把总等待顶出 readyTimeoutMs。
         assert.match(
             source,
-            /AbortSignal\.timeout\(Math\.min\(REQUEST_TIMEOUT_MS, remainingMs\)\)/,
+            /signal: AbortSignal\.timeout\(Math\.min\(REQUEST_TIMEOUT_MS, remainingMs\)\),/,
             'waitForReady 的 signal 要按剩余预算封顶'
         );
         // 循环条件与取时是两次独立调用：跨毫秒时 remainingMs 可以是 0 或负数，
         // AbortSignal.timeout(0) 立即超时、负数直接抛；sleep 也不能越过 deadline。
         assert.match(source, /const remainingMs = Math\.max\(1, deadline - Date\.now\(\)\)/, '剩余预算要夹到至少 1ms');
-        assert.doesNotMatch(source, /\(resolve\) => setTimeout\(resolve, 1000\)/, '循环内 sleep 要按剩余预算截断');
+        assert.match(
+            source,
+            /setTimeout\(resolve, Math\.min\(1000, Math\.max\(0, deadline - Date\.now\(\)\)\)\)/,
+            '两次尝试之间的等待要按剩余预算截断'
+        );
     });
 });
 
