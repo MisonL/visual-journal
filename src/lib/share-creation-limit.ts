@@ -62,8 +62,9 @@ export function readShareCreationMax(env: Record<string, string | undefined> = p
 }
 
 /** 全局兜底桶 = `max(1, min(每来源上限 × 10, 100000))`，倍率与封顶都取自写侧的
- * `resolveWriteGlobalBucketMax`，与生成/上传侧同一个函数，所以这几处乘出来的上界不会各自漂移。
- * 外层那个 `max(1, …)` 只在传 0 时把容量抬到 1：调用点在 `max <= 0` 时已经整体关闭配额，走不到这里。 */
+ * `resolveWriteGlobalBucketMax`，与写/生成/上传侧同一个函数，所以这几处乘出来的上界不会各自漂移。
+ * 外层 `max(1, …)` 只有传进小于 0.1 的值才会抬到 1：`readShareCreationMax` 只产出非负整数，而两个调用点
+ * 在 `max <= 0` 时已经整体关闭配额，生产路径走不到这层 floor。 */
 export function resolveShareCreationGlobalMax(max: number): number {
     return Math.max(1, resolveWriteGlobalBucketMax(max));
 }
