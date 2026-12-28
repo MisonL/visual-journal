@@ -124,6 +124,9 @@ describe('resolveClientKey', () => {
         // 有元素引号没闭合就整条头作废：客户端只要尾巴上挂一个开引号，
         // 就能把「合并后的一跳」当成自己的身份，不能照旧取那一段。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for="[a, b]", for="unclosed' }), 2), 'unknown');
+        // 空元素不算一跳：客户端用尾随逗号把段数垫到跳数，守卫就会放行并取回它自己写的 for=。
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.66,' }), 2), 'unknown');
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.67,,for="x' }), 2), 'unknown');
         // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');
         // 头存在但拆完是空段（只有逗号/空白）按「没有这个头」处理：回落到 X-Real-IP，不算短链，

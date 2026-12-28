@@ -186,6 +186,11 @@ export class RequestRateWindow {
  * 交给调用方决定取不到地址怎么处理。引号到最后都没闭合时 malformed=true：调用方会整条头作废，
  * 否则客户端只要在尾巴挂一个开引号，就能把「被合并的那一跳」当成自己的身份。
  */
+/** 空段（`,,`、尾随逗号）不是代理追加的一跳，只是分隔符噪声；收进来会让客户端拿逗号垫段数。 */
+function pushElement(elements: string[], raw: string): void {
+    if (raw.trim() === '') return;
+    elements.push(raw);
+}
 function splitForwardedElements(header: string): { elements: string[]; malformed: boolean } {
     const elements: string[] = [];
     let current = '';
@@ -208,13 +213,13 @@ function splitForwardedElements(header: string): { elements: string[]; malformed
             continue;
         }
         if (character === ',' && !quoted) {
-            elements.push(current);
+            pushElement(elements, current);
             current = '';
             continue;
         }
         current += character;
     }
-    elements.push(current);
+    pushElement(elements, current);
     return { elements, malformed: quoted };
 }
 
