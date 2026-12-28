@@ -7,7 +7,8 @@ import {
     getRequestRateWindow,
     readRequestRateLimitConfig,
     readTrustedProxyHops,
-    resolveClientKey
+    resolveClientKey,
+    resolveWriteGlobalBucketMax
 } from './request-rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -18,10 +19,16 @@ const limitLogThrottle = createLogThrottle();
  *
  * 计数按来源 IP，窗口与额度由 VJ_RATE_LIMIT_MAX / VJ_RATE_LIMIT_WINDOW_MS 控制，
  * VJ_RATE_LIMIT_DISABLED=1 可整体关闭。
+ *
+ * 调用点都排在幂等重放判定之前：复用同一个 Idempotency-Key 的轮询/重试同样扣来源额度。
+ * 这是刻意取舍——重放不走上游、不计费，但照样查库、组装响应，重试风暴打在重放路径上也是
+ * 攻击面；代价是反复重试的客户端会先撞上 429，要等窗口过去。
  */
 // 全局兜底桶：直连部署下客户端可以每请求换一个伪造 X-Forwarded-For，来源桶永远
 // 打不满。共享访问码意味着额度上限也是成本上限，所以除来源桶外再按「上限 × 10」
-// 兜一层总量；关闭限流（VJ_RATE_LIMIT_DISABLED=1）时一并失效。
+// 兜一层总量，乘积经 resolveWriteGlobalBucketMax 封顶十万（与写接口那组同一个上界，
+// 否则 VJ_RATE_LIMIT_MAX=100000 时单键数组是 1,000,000 个时间戳）；
+// 关闭限流（VJ_RATE_LIMIT_DISABLED=1）时一并失效。
 const GLOBAL_RATE_LIMIT_MULTIPLIER = 10;
 const GLOBAL_RATE_LIMIT_KEY = 'generation:__global__';
 
@@ -46,10 +53,11 @@ function getGlobalGenerationWindow(env: Record<string, string | undefined>): Req
         clearGlobalGenerationWindow();
         return null;
     }
-    const signature = `${config.max * GLOBAL_RATE_LIMIT_MULTIPLIER}:${config.windowMs}`;
+    const globalMax = resolveWriteGlobalBucketMax(config.max);
+    const signature = `${globalMax}:${config.windowMs}`;
     if (!cachedGlobalWindow || cachedGlobalSignature !== signature) {
         cachedGlobalWindow = new RequestRateWindow({
-            max: config.max * GLOBAL_RATE_LIMIT_MULTIPLIER,
+            max: globalMax,
             windowMs: config.windowMs
         });
         cachedGlobalSignature = signature;

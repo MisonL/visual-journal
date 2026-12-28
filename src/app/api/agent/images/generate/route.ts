@@ -32,6 +32,9 @@ export async function POST(request: NextRequest) {
     let requestId = createRequestId();
     try {
         assertAgentAuthorized(request);
+        // 限流排在幂等重放判定之前，是刻意的取舍：重放那一发不走上游、不计费，但照样要查库、
+        // 组装响应，重试风暴打在重放路径上同样是攻击面。代价是拿同一个 Idempotency-Key 反复重试
+        // 的客户端会把自己的每来源额度吃掉，撞到 429 后要等窗口过去——文档里按这条口径写。
         const rateLimited = enforceGenerationRateLimit(request, 'agent');
         if (rateLimited) return rateLimited;
         const imageRequest = await parseAgentGenerateRequest(request);

@@ -11,6 +11,12 @@ export const MAX_TRACKED_CLIENTS = 5_000;
 // 配置上界分两档：每窗口请求数取到十万已远超任何真实额度；窗口按「一天」封顶，
 // 否则 `VJ_RATE_LIMIT_WINDOW_MS=86400000` 这类合法值会被同一个上限误杀。
 const MAX_CONFIG_REQUESTS = 100_000;
+// 全局兜底桶的容量上界，与 auth-attempt-limit.ts 的 MAX_GLOBAL_BUCKET_CAPACITY 同一口径：
+// 桶里存的是时间戳数组，每次判定都要整表 filter，涨到百万级时限流器自己就成了放大器。
+const WRITE_GLOBAL_BUCKET_CAPACITY = 100_000;
+// 可信代理跳数的上界。真实部署不会有几十层反代，写更大的数只会让「从右数第 N 个」
+// 退化成「取最左项」，而最左项是客户端填的。
+const MAX_TRUSTED_PROXY_HOPS = 8;
 const MAX_CONFIG_WINDOW_MS = 86_400_000;
 
 export type RequestRateLimitConfig = {
@@ -68,13 +74,13 @@ export function readTrustedProxyHops(env: Record<string, string | undefined> = p
     const raw = env.VJ_TRUSTED_PROXY_HOPS?.trim();
     if (!raw) return 1;
     const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_TRUSTED_PROXY_HOPS) {
         // 这个旋钮直接决定「从 XFF 右端往左数第几个地址当客户端」，写错就等于把限流键
         // 指到错误的来源上。回落 1 是对的，但必须出声——同文件的额度旋钮都已按「非法/越界必告警」
         // 处理，这里原来是全文件唯一一处静默回落。
         warnConfigOnce(
             'rate-limit:hops:invalid',
-            `[rate-limit] 配置 VJ_TRUSTED_PROXY_HOPS=${shown(raw)} 不是非负整数，按 1 跳处理`
+            `[rate-limit] 配置 VJ_TRUSTED_PROXY_HOPS=${shown(raw)} 不是 0-${MAX_TRUSTED_PROXY_HOPS} 的整数，按 1 跳处理`
         );
         return 1;
     }
@@ -117,8 +123,9 @@ export class RequestRateWindow {
         }
         const recent = (this.hits.get(key) ?? []).filter((timestamp) => timestamp > cutoff);
         if (recent.length >= this.config.max) {
-            // 拒绝也要刷新顺序：否则被打满的客户端一直是最旧条目，扩容淘汰时先被清掉，
-            // 攻击者只要塞够新 key 就能重置受害者计数。
+            // 拒绝路径也要把过期时间戳写回去（recent 已滤过一遍），否则打满的桶会一直抱着
+            // 整窗口的旧时间戳。这里与插入顺序无关：表满时不淘汰任何活跃桶（上面那条分支），
+            // 所以不存在「按最旧条目清」的通道，删了再 set 只是为了写入过滤后的数组。
             this.hits.delete(key);
             this.hits.set(key, recent);
             const earliest = recent[0] ?? now;
@@ -182,8 +189,19 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
             .map((part) => part.trim())
             .filter(Boolean);
         if (parts.length > 0) {
+            if (parts.length < trustedProxyHops) {
+                // 链比配置的跳数短，说明右端没有那么多层可信代理追加；此时 `length - hops` 会夹到 0，
+                // 取到的最左项恰好是客户端自己填的——与「没有可信代理时不能拿转发头当身份」同一条理由，
+                // 归共享桶并出声（配置写错时不该静默把所有人并进一个桶还不留痕迹）。
+                warnConfigOnce(
+                    'rate-limit:hops:chain',
+                    `[rate-limit] 配置的 VJ_TRUSTED_PROXY_HOPS=${trustedProxyHops} 大于 X-Forwarded-For 段数 ` +
+                        `${parts.length}，来源键落到共享桶`
+                );
+                return 'unknown';
+            }
             // 反代通常把“它看到的对端地址”追加在右端，从右数第 hops 个才是可信的。
-            const index = Math.max(0, parts.length - trustedProxyHops);
+            const index = parts.length - trustedProxyHops;
             const candidate = parts[index];
             if (candidate) return candidate;
         }
@@ -265,14 +283,19 @@ const WRITE_GLOBAL_MULTIPLIER = 10;
 const WRITE_GLOBAL_BUCKET_KEY = '__global__';
 const writeGlobalWindows = new Map<string, { signature: string; window: RequestRateWindow }>();
 
+export function resolveWriteGlobalBucketMax(max: number): number {
+    return Math.min(max * WRITE_GLOBAL_MULTIPLIER, WRITE_GLOBAL_BUCKET_CAPACITY);
+}
+
 function ensureWriteGlobalWindow(scope: string, config: RequestRateLimitConfig): RequestRateWindow {
-    const globalSignature = `${config.max * WRITE_GLOBAL_MULTIPLIER}:${config.windowMs}`;
+    const globalMax = resolveWriteGlobalBucketMax(config.max);
+    const globalSignature = `${globalMax}:${config.windowMs}`;
     let entry = writeGlobalWindows.get(scope);
     if (!entry || entry.signature !== globalSignature) {
         entry = {
             signature: globalSignature,
             window: new RequestRateWindow({
-                max: config.max * WRITE_GLOBAL_MULTIPLIER,
+                max: globalMax,
                 windowMs: config.windowMs
             })
         };

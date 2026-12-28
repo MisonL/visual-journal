@@ -5,6 +5,7 @@ import {
     resetWriteRateLimitWindowsForTests,
     readTrustedProxyHops,
     readRequestRateLimitConfig,
+    resolveWriteGlobalBucketMax,
     RequestRateWindow,
     resolveClientKey
 } from './request-rate-limit';
@@ -69,6 +70,17 @@ describe('RequestRateWindow', () => {
     });
 });
 
+describe('写接口全局桶的容量', () => {
+    it('每键额度乘十倍后封顶在十万，不让单键数组涨到百万级', () => {
+        // auth 那边的联合上界是 MAX_GLOBAL_BUCKET_CAPACITY = 100000（auth-attempt-limit.ts）；
+        // 写接口的全局桶 = 每键上限 × 10，默认 60 → 600 没问题，但 VJ_RATE_LIMIT_MAX 允许到 100000
+        // （run-tests.mjs:23 甚至会预置 1000000 → 夹到 100000），乘完是 1,000,000 个时间戳，
+        // 每次 consume/wouldExceed 都要全量 filter 一次。
+        assert.equal(resolveWriteGlobalBucketMax(60), 600);
+        assert.equal(resolveWriteGlobalBucketMax(100_000), 100_000);
+    });
+});
+
 describe('resolveClientKey', () => {
     it('按可信跳数取地址，客户端自带的最左值不能当身份', () => {
         // 可信 1 跳（默认）：代理追加在右端，最右值才是它看到的真实来源。
@@ -86,6 +98,16 @@ describe('resolveClientKey', () => {
     it('没有可信代理时忽略所有转发头', () => {
         assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '10.0.0.9' }), 0), 'unknown');
         assert.equal(resolveClientKey(new Headers({ 'x-real-ip': '10.0.0.9' }), 0), 'unknown');
+    });
+
+    it('转发链比配置的跳数短时不取客户端可控的最左一项', () => {
+        // 配置 3 跳但 XFF 只有两段：length - hops 被 max(0, …) 夹到 0，取到的是最左项，
+        // 而那一项正是客户端自己填的；链短于跳数时整条链都不可信，归共享桶。
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '198.51.100.1, 203.0.113.7' }), 3), 'unknown');
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': '198.51.100.1' }), 2), 'unknown');
+        // 链长恰好等于跳数时最左项确实由最外层代理追加，照旧取它。
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': 'a, b, c' }), 3), 'a');
+        assert.equal(resolveClientKey(new Headers({ 'x-forwarded-for': 'a, b, c' }), 2), 'b');
     });
 });
 
@@ -199,6 +221,21 @@ describe('consumeWriteRateLimit', () => {
         assert.equal(warnings.length, 2, `两个非法键应各告警一次，实际 ${warnings.length} 行`);
         assert.match(warnings.join('\n'), /VJ_RATE_LIMIT_MAX=two/);
         assert.match(warnings.join('\n'), /VJ_RATE_LIMIT_WINDOW_MS=-5/);
+    });
+
+    it('可信代理跳数有上界，超过按未配回落 1 并告警', () => {
+        resetWriteRateLimitWindowsForTests();
+        const warnings: string[] = [];
+        const original = console.warn;
+        console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+        try {
+            assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '8' }), 8);
+            assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '9' }), 1);
+        } finally {
+            console.warn = original;
+        }
+        assert.equal(warnings.length, 1, `跳数越界应只告警一次，实际 ${warnings.length} 行`);
+        assert.match(warnings[0], /VJ_TRUSTED_PROXY_HOPS=9/);
     });
 
     it('可信代理跳数写错也会出声，并且只出一次', () => {
