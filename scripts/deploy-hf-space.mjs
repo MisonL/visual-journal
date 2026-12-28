@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -22,6 +23,16 @@ export const GIT_DEPLOY_AUTHOR_EMAIL = 'deploy@visual-journal.local';
 export const GIT_ARCHIVE_TIMEOUT_MS = 180_000;
 export const GIT_ARCHIVE_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 const SPACE_DEPLOY_EXCLUDED_PATH_PREFIXES = ['readme-images/'];
+// git 查询一律按脚本所在的仓库跑：从别的工作目录调 `npm run deploy:hf-space` 时，
+// 脏工作区守卫、`git archive HEAD` 与 local_sha 若按 process.cwd() 解析，查的会是被调用方
+// 恰好所在的那棵树，而预检早就按脚本位置取根（deploy-preflight.mjs:8），两边不同源。
+const DEPLOY_REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+function repoGit(args) {
+    return ['-C', DEPLOY_REPO_ROOT, ...args];
+}
+export function readLocalHeadSha() {
+    return runText('git', repoGit(['rev-parse', 'HEAD']));
+}
 
 function parseArgs(argv) {
     assertKnownOptions(argv, ['--help', '-h']);
@@ -52,7 +63,7 @@ function readRepositorySlug() {
     const envSlug = process.env.REPO_SLUG?.trim();
     if (envSlug) return envSlug;
     try {
-        return parseRepositorySlug(runText('git', ['remote', 'get-url', 'origin']));
+        return parseRepositorySlug(runText('git', repoGit(['remote', 'get-url', 'origin'])));
     } catch (error) {
         throw new Error(
             `Unable to detect repository slug from git origin. Set REPO_SLUG=owner/repo. ${error instanceof Error ? error.message : String(error)}`
@@ -89,7 +100,7 @@ function runBinary(command, args) {
 }
 
 function assertCleanGitWorktree() {
-    const status = runText('git', ['status', '--porcelain']);
+    const status = runText('git', repoGit(['status', '--porcelain']));
     if (status) {
         throw new Error('Refusing to deploy a dirty worktree. Commit or revert local changes first.');
     }
@@ -114,12 +125,12 @@ export function rewriteSpaceReadmeImageSources(readme, repoSlug, localSha) {
     });
 }
 
-export function prepareSourceTree(repoSlug, localSha) {
+export function prepareSourceTree(repoSlug, localSha, options = {}) {
     const sourceDir = mkdtempSync(join(tmpdir(), 'gpt-image-hf-space-'));
     // 失败路径也要清掉临时目录：调用方的 try/finally 只在函数成功返回后开始，
     // 解包或改 README 抛错时会把半个源码树留在系统临时目录里。
     try {
-        const archive = runBinary('git', ['archive', '--format=tar', 'HEAD']);
+        const archive = runBinary('git', repoGit(['archive', '--format=tar', options.archiveRef ?? 'HEAD']));
         runText('tar', ['-x', '-C', sourceDir], { input: archive });
         rmSync(join(sourceDir, 'readme-images'), { force: true, recursive: true });
         const readmePath = join(sourceDir, 'README.md');
@@ -185,7 +196,10 @@ export function buildUploadArgs({ sourceDir, localSha, repoSlug, deletePaths = [
 }
 
 function readLocalGitFiles() {
-    const output = runText('git', ['-c', 'core.quotePath=false', 'ls-tree', '-r', '-z', '--name-only', 'HEAD']);
+    const output = runText(
+        'git',
+        repoGit(['-c', 'core.quotePath=false', 'ls-tree', '-r', '-z', '--name-only', 'HEAD'])
+    );
     return new Set(output.split('\0').filter(isSpaceDeployPath));
 }
 
@@ -458,7 +472,7 @@ async function deploy() {
     // 先把本地就能查的问题查掉：镜像里的同类检查要等 API 构建完才报，
     // 那时 Space 已经指向新提交并卡在 BUILD_ERROR 上了。
     assertDeployPreflight();
-    const localSha = runText('git', ['rev-parse', 'HEAD']);
+    const localSha = readLocalHeadSha();
     const repoSlug = readRepositorySlug();
     const deployMarker = buildDeployMarker(localSha);
     const sourceDir = prepareSourceTree(repoSlug, localSha);

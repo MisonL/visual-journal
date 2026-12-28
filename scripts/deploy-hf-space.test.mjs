@@ -25,8 +25,50 @@ import { describe, it } from 'node:test';
 const deployScriptUrl = pathToFileURL(join(process.cwd(), 'scripts', 'deploy-hf-space.mjs')).href;
 
 describe('HF Space deploy script', () => {
+    it('git 查询钉在脚本所在的仓库，不受调用方 cwd 影响', () => {
+        // 从另一个 git 仓库里调 deploy:hf-space 时，脏工作区守卫、git archive 与 local_sha
+        // 必须仍对着本仓库；预检已经是按脚本位置取根的（deploy-preflight.mjs:8），
+        // 两边不同源的话，「检查过的代码」和「推上去的代码」就不是同一棵树。
+        const probeDir = mkdtempSync(join(tmpdir(), 'vj-deploy-otherrepo-'));
+        try {
+            const gitEnv = {
+                ...process.env,
+                GIT_AUTHOR_NAME: 'probe',
+                GIT_AUTHOR_EMAIL: 'probe@example.invalid',
+                GIT_COMMITTER_NAME: 'probe',
+                GIT_COMMITTER_EMAIL: 'probe@example.invalid'
+            };
+            assert.equal(spawnSync('git', ['init', '-q', probeDir], { env: gitEnv }).status, 0);
+            assert.equal(
+                spawnSync('git', ['-C', probeDir, 'commit', '-q', '--allow-empty', '-m', 'probe'], {
+                    env: gitEnv
+                }).status,
+                0
+            );
+            const probeSha = spawnSync('git', ['-C', probeDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+                .stdout.trim();
+            const fromOtherRepo = spawnSync(
+                process.execPath,
+                [
+                    '--input-type=module',
+                    '-e',
+                    `import { readLocalHeadSha } from '${deployScriptUrl}'; console.log(readLocalHeadSha());`
+                ],
+                { cwd: probeDir, encoding: 'utf8' }
+            );
+            assert.equal(fromOtherRepo.status, 0, fromOtherRepo.stderr);
+            assert.notEqual(fromOtherRepo.stdout.trim(), probeSha, '读到的是调用方仓库的 HEAD');
+            const repoSha = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+            assert.equal(fromOtherRepo.stdout.trim(), repoSha);
+        } finally {
+            rmSync(probeDir, { recursive: true, force: true });
+        }
+    });
+
+
     it('removes the temporary source tree when preparation fails', () => {
-        // 在非 git 目录里跑：git archive 一定失败。失败后不能把半个源码树
+        // git 调用已钉在脚本所在仓库，cwd 换到非 git 目录不再能让 archive 失败；
+        // 改用不存在的 ref 造同一条失败路径。失败后不能把半个源码树
         // 留在系统临时目录里（调用方的 finally 只在成功返回后才生效）。
         const before = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('gpt-image-hf-space-')));
         const probeDirectory = mkdtempSync(join(tmpdir(), 'vj-deploy-nogit-'));
@@ -37,12 +79,12 @@ describe('HF Space deploy script', () => {
                 [
                     '--input-type=module',
                     '-e',
-                    `import { prepareSourceTree } from '${deployScriptUrl}'; prepareSourceTree('owner/repo', 'a'.repeat(40));`
+                    `import { prepareSourceTree } from '${deployScriptUrl}'; prepareSourceTree('owner/repo', 'a'.repeat(40), { archiveRef: 'refs/vj-does-not-exist' });`
                 ],
                 { cwd: probeDirectory, encoding: 'utf8' }
             );
             failed = result.status !== 0;
-            assert.ok(failed, 'git archive should fail outside a repository');
+            assert.ok(failed, '不存在的 ref 应让 git archive 失败');
         } finally {
             rmSync(probeDirectory, { force: true, recursive: true });
         }
