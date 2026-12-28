@@ -79,7 +79,12 @@ import { createLogThrottle } from '@/lib/log-throttle';
 import { createOpenAIImageClientOptions } from '@/lib/openai-image-transport';
 import { PAGE_PASSWORD_AUTH_ERROR_CODES } from '@/lib/page-password-auth';
 import { rejectOversizedRequestBody } from '@/lib/request-body-limit';
-import { RequestRateWindow, readTrustedProxyHops, resolveClientKey } from '@/lib/request-rate-limit';
+import {
+    RequestRateWindow,
+    readTrustedProxyHops,
+    resolveClientKey,
+    resolveWriteGlobalBucketMax
+} from '@/lib/request-rate-limit';
 import { isCrossSiteRequest } from '@/lib/same-origin-guard';
 import { getServerChannelState } from '@/lib/server-channel-router';
 import { buildAccessCookie, readAffinityKey, verifyPasswordHash } from '@/lib/server-runtime';
@@ -692,6 +697,13 @@ export function readUploadAttemptMax(): number {
     }
     return parsed;
 }
+export function resolveUploadAttemptGlobalMax(max: number): number {
+    // 全局桶仍是「上限 × 10」，但与写/生成侧共用同一个十万封顶：来源上限本身允许到
+    // 100000（见 readUploadAttemptMax 的夹取），不封顶就是单个全局键在 60 秒窗口里
+    // 攒 1,000,000 个时间戳，每一发上传都要 filter 整张数组。
+    return Math.max(1, resolveWriteGlobalBucketMax(max));
+}
+
 const UPLOAD_ATTEMPT_WINDOW_MS = 60_000;
 const UPLOAD_ATTEMPT_GLOBAL_KEY = 'upload:__global__';
 let uploadAttemptWindow: RequestRateWindow | null = null;
@@ -711,7 +723,7 @@ function enforceUploadAttemptLimit(request: Request): NextResponse | null {
         windowMs: UPLOAD_ATTEMPT_WINDOW_MS
     });
     uploadAttemptGlobalWindow ??= new RequestRateWindow({
-        max: Math.max(1, max * 10),
+        max: resolveUploadAttemptGlobalMax(max),
         windowMs: UPLOAD_ATTEMPT_WINDOW_MS
     });
     const reject = (retryAfterSeconds: number) =>

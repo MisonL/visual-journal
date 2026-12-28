@@ -1,4 +1,4 @@
-import { readUploadAttemptMax, resetUploadAttemptLimitForTests } from './route';
+import { readUploadAttemptMax, resetUploadAttemptLimitForTests, resolveUploadAttemptGlobalMax } from './route';
 import {
     PNG_MATSCA_BASE64,
     PNG_BASE64,
@@ -1396,5 +1396,14 @@ describe('POST /api/images Images API streaming', { concurrency: false }, () => 
         } finally {
             await upstream.close();
         }
+    });
+});
+
+describe('upload attempt global bucket capacity', () => {
+    it('同样是上限乘十，并共用十万封顶', () => {
+        // 没有封顶时 VJ_UPLOAD_ATTEMPT_MAX=100000（readUploadAttemptMax 允许的值）会让
+        // 单个全局键在 60 秒窗口里攒到 1,000,000 个时间戳，每一发上传都要 filter 整张数组。
+        assert.equal(resolveUploadAttemptGlobalMax(30), 300);
+        assert.equal(resolveUploadAttemptGlobalMax(100_000), 100_000);
     });
 });
