@@ -700,7 +700,10 @@ describe('Command center scripts', () => {
         }
     });
 
-    it('blocks the deploy CLI before Docker runs unless automatic cleanup is explicitly confirmed', async () => {
+    // 这条要真的起 node 跑 deploy-local CLI（外面还套 docker 假二进制）：负载 386 的机器上单跑
+    // 实测 58.8 秒通过（/tmp/vj-t9901.log），同机更早一次在 `npm test` 里正好卡到 runner 默认的
+    // 60 秒被判超时（60001 ms），余量太薄，显式抬到 150 秒。
+    it('blocks the deploy CLI before Docker runs unless automatic cleanup is explicitly confirmed', { timeout: 150_000 }, async () => {
         const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deploy-local-cleanup-cli-'));
         const fakeBinDirectory = path.join(temporaryDirectory, 'bin');
         const dockerCallLog = path.join(temporaryDirectory, 'docker-calls.log');
