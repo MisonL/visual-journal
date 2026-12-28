@@ -61,7 +61,8 @@ export function readShareCreationMax(env: Record<string, string | undefined> = p
     return parsed;
 }
 
-/** 全局兜底桶 = 每来源上限 × 10，与写/生成/上传侧共用同一个十万封顶。 */
+/** 全局兜底桶 = `min(每来源上限 × 10, 100000)`，倍率与封顶都取自写侧的 `resolveWriteGlobalBucketMax`，
+ * 与生成/上传侧同一个函数，所以四处乘出来的上界不会各自漂移。 */
 export function resolveShareCreationGlobalMax(max: number): number {
     return Math.max(1, resolveWriteGlobalBucketMax(max));
 }
