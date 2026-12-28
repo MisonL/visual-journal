@@ -98,8 +98,19 @@ describe('resolveClientKey', () => {
             '203.0.113.7'
         );
         assert.equal(
-            resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1]", for=203.0.113.8' }), 2),
-            '[2001:db8::1]'
+            resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1]", for=203.0.113.8, for=203.0.113.9' }), 2),
+            '203.0.113.8'
+        );
+        // 引号里的逗号是一个元素的一部分，不能当分隔符切开（RFC7239 的 for 允许写双栈地址）。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for="[2001:db8::1], 192.0.2.43", for=203.0.113.12' }), 1),
+            '203.0.113.12'
+        );
+        // 没有 for= 的元素同样占一跳：`for=…, by=node` 的最后一跳是那个 by 元素，
+        // 取不到地址就归共享桶，不能把它丢掉、退回去取客户端自己填的最左项。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99, by=node;proto=https' }), 1),
+            'unknown'
         );
         // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');

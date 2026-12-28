@@ -179,6 +179,32 @@ export class RequestRateWindow {
 }
 
 /** 从请求头解析客户端标识：按可信代理跳数从右往左取，取不到就归到同一个桶。 */
+/**
+ * 按 RFC7239 拆 `Forwarded` 的元素：逗号是元素分隔符，但引号里的逗号属于参数值本身
+ * （`for="[2001:db8::1], 192.0.2.43"` 这种双栈写法），所以不能直接 split(',')。
+ * 没有 for= 的元素同样算一跳，交给调用方决定取不到地址怎么处理。
+ */
+function splitForwardedElements(header: string): string[] {
+    const elements: string[] = [];
+    let current = '';
+    let quoted = false;
+    for (const character of header) {
+        if (character === '"') {
+            quoted = !quoted;
+            current += character;
+            continue;
+        }
+        if (character === ',' && !quoted) {
+            elements.push(current);
+            current = '';
+            continue;
+        }
+        current += character;
+    }
+    elements.push(current);
+    return elements;
+}
+
 export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string {
     // 没有任何可信代理时，转发头完全由客户端控制，不能当身份用。
     if (trustedProxyHops <= 0) return 'unknown';
@@ -215,11 +241,7 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
         // 与 X-Forwarded-For 同一口径：`Forwarded` 也是每跳追加，最左的 `for=` 是客户端自己写的。
         // 旧实现用正则取第一个匹配，等于把身份交给请求方挑选（换一个值换一个桶），既绕开额度又能
         // 把来源表灌满；这里改成先拆元素、再从右端数 hops 个，短链同样归共享桶并出声。
-        const elements = forwardedHeader
-            .split(',')
-            .map((element) => element.match(/for=(?:"([^"]*)"|([^;,"]*))/i))
-            .map((match) => (match?.[1] ?? match?.[2] ?? '').trim())
-            .filter(Boolean);
+        const elements = splitForwardedElements(forwardedHeader);
         if (elements.length > 0) {
             if (elements.length < trustedProxyHops) {
                 warnConfigOnce(
@@ -228,7 +250,18 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
                 );
                 return 'unknown';
             }
-            return elements[elements.length - trustedProxyHops];
+            const chosen = elements[elements.length - trustedProxyHops].match(/for=(?:"([^"]*)"|([^;,"]*))/i);
+            const candidate = (chosen?.[1] ?? chosen?.[2] ?? '').trim();
+            if (!candidate) {
+                // 选中那一跳只有 by=/proto=，没有 for=：不猜地址，也不退回取更左的（那是客户端写的），
+                // 归共享桶并单独出声（与短链不同原因，键要分开，否则谁先响谁占位）。
+                warnConfigOnce(
+                    'rate-limit:forwarded:nofor',
+                    '[rate-limit] Forwarded 对应跳没有 for= 参数，该头改用共享桶计数'
+                );
+                return 'unknown';
+            }
+            return candidate;
         }
     }
     return 'unknown';
