@@ -275,7 +275,10 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
                 );
                 return 'unknown';
             }
-            const chosen = elements[elements.length - trustedProxyHops].match(/for=(?:"((?:[^"\\]|\\.)*)"|([^;,"]*))/i);
+            // 参数名必须是元素的开头或紧跟 `;`，否则 `by=1for=2` 会被当成带 for= 的一跳。
+            const chosen = elements[elements.length - trustedProxyHops]
+                .trimStart()
+                .match(/^(?:[^=;]*;)*for=(?:"((?:[^"\\]|\\.)*)"|([^;,"]*))/i);
             const candidate = (chosen?.[1] ?? chosen?.[2] ?? '').trim();
             if (!candidate) {
                 // 选中那一跳只有 by=/proto=，没有 for=：不猜地址，也不退回取更左的（那是客户端写的），
