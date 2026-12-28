@@ -98,7 +98,8 @@
   `channel-capability-matrix.test.mjs:703` 六处轮次相对指代原样留着（这些行号按 `c38ee4a` 计），本轮（`c38ee4a` 之后）逐条换成提交号。
 - `4083bdf` 自己也有两处：正文把被引对象写成「only touched the decomposition comment」，而 `5d9257a` 的原句是 "only rewrote the decomposition comment next to an unchanged constant"（引文不逐字）；标题与正文都没提它同批把 `a011649` 条目里的「上一条」改成了具名条目、并给两处裸 `:NN` 补了文件路径。
 - `5d9257a` 有两处口径问题：正文写「two of them (69cf6e7, 8e68401, fd36b46 - three…)」先说两个又列三个，并把这三个提交说成只改注释（`69cf6e7` 还补了调用点的 `--timeout-ms 15000`、`8e68401` 还改了 catch 退路、`fd36b46` 还加了收尸用例，被低估的是三个），标题也只提「name the commits that actually set the two constants」而没提它同批改了「2c5b68d」那条里的注入证据句。事实层面那三个提交都没动 `DEFAULT_HARD_CHILD_KILL_MS`/`RESOLVE_HARD_KILL_MS` 的值，`4083bdf` 已按提交拆开重写。
-- `b4b4a5f` 的标题写 `docs:`，同批还改了 `src/lib/request-rate-limit.test.ts` 的断言、`src/lib/request-rate-limit.ts` 的注释、`.env.example` 的 hops 段与「限流来源键」那条 bullet；按类型筛提交时会漏看那处测试改动与代码注释。
+- `b4b4a5f` 的标题写 `docs:`，同批还改了 `src/lib/request-rate-limit.test.ts` 的断言、`src/lib/request-rate-limit.ts` 的注释、`.env.example` 的 hops 段与 `CHANGELOG.md` 里「限流来源键」那条 bullet（四个文件全覆盖）；按类型筛提交时会漏看那处测试改动与代码注释。
+- `ff63d0a` 的正文说「all four files」，而当时 `CHANGELOG.md` 只列出三个路径（第四个是它自己那条 bullet，现已补上）；同一句的 `X-Forwarded-For: ,` 说是「splits into zero parts」，实际 `",".split(',')` 拆出两个空字段再被 `filter(Boolean)` 滤成零段，`.env.example` 里「拆完是空段」的说法才是准确的。
 - `26ab04d` 的正文说 auth 的 `-0` 修复是「one commit earlier」，实际它和 `a5134d4` 中间还隔着 `6151423`（严格按 git 顺序是隔两个提交）；结论（同一个 `Number('-0')` 陷阱）不受影响。
 - `a011649` 的标题只说了清单与锚点两件事，同批在「2c5b68d」那条的注入证据句里补了「第十条即收尸用例走自己显式的 45 秒上限」（「第 9 条」是更早的 `b8ae288` 写的），这两个序数都按条目出现顺序数、收尸用例在文件里其实排第 2 条 `it(`，`5d9257a` 把两个序数都改成按特征描述；同一提交还把清单里没动常数值的 `8e68401`/`fd36b46` 与被覆盖的 `ab3c1a0` 从「定下现行取值」里拆出来。
 - `e8d6eaf` 正文说「All three first-case comments now cite scripts/run-tests.mjs:8」时 `route-defaults.test.ts` 还没带这个锚点（它只有 CI 那半句），`d75829f` 的标题也没覆盖它同批带的 `8b4caea` 正文登记；`run-tests.mjs:8` 那个锚点由 `7249db2` 补齐，标题覆盖不全的事登记在此。
