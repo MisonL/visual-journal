@@ -177,6 +177,11 @@ describe('resolveClientKey', () => {
             console.warn = originalWarn;
         }
         assert.match(warnings.join('\n'), /没有 for= 地址（缺参数或值为空）/);
+        // 参数名按 RFC7239 大小写不敏感：反代发 `For=`/`FOR=` 时不能悄悄把所有人并进共享桶。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'For="[2001:db8::1], 192.0.2.7"' }), 1),
+            '[2001:db8::1], 192.0.2.7'
+        );
         // 无值参数只吃掉自己那一段：去掉「名字不能越过 `;`」这条守卫时，`x;y;for=` 会被读成
         // 一个叫 `x;y;for` 的参数，这一跳就变成「没有 for=」并进共享桶。
         assert.equal(
