@@ -10,6 +10,7 @@ import {
     resolveClientKey
 } from './request-rate-limit';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 describe('readRequestRateLimitConfig', () => {
@@ -155,6 +156,18 @@ describe('resolveClientKey', () => {
             '203.0.113.22'
         );
         assert.equal(resolveClientKey(new Headers({ forwarded: 'by=1for=2, for=203.0.113.20' }), 2), 'unknown');
+        // `for=` 存在但值为空同样是「拿不到地址」：归共享桶，不去取更左那一跳（那是客户端自己写的）。
+        assert.equal(resolveClientKey(new Headers({ forwarded: 'for=203.0.113.50, for=""' }), 1), 'unknown');
+        // 回落顺序本身：X-Real-IP 在 `Forwarded` 之前，所以带该头时轮不到 Forwarded 的规则说话。
+        assert.equal(
+            resolveClientKey(new Headers({ forwarded: 'for=203.0.113.50', 'x-real-ip': '198.51.100.88' }), 1),
+            '198.51.100.88'
+        );
+        // 告警文案要同时覆盖「缺参数」与「值为空」两种失配：运维据此判断该查什么。
+        assert.match(
+            readFileSync(new URL('./request-rate-limit.ts', import.meta.url), 'utf8'),
+            /没有 for= 地址（缺参数或值为空）/
+        );
         // 无值参数只吃掉自己那一段：去掉「名字不能越过 `;`」这条守卫时，`x;y;for=` 会被读成
         // 一个叫 `x;y;for` 的参数，这一跳就变成「没有 for=」并进共享桶。
         assert.equal(

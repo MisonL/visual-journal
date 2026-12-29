@@ -245,8 +245,9 @@ function parseForwardedParameters(element: string): Array<{ name: string; value:
 }
 
 /**
- * 只丢空名（前导或连续分号切出来的那一段）。名字里出现 `=`、`"` 之类非法字符时不做清洗，
- * 因为调用方按整名匹配 `for`，这类名字永远失配、自然落到「这一跳没有 for=」的分支。
+ * 只丢空名：前导或连续分号切出的空段，以及直接以 `=` 开头的段。名字里出现 `"` 之类非法字符时
+ * 不做清洗——调用方按整名匹配 `for`，这类名字只会失配，后面的参数照常解析（元素以 `=` 开头时名字
+ * 本身就是空的，`=` 到不了名字里）。
  */
 function pushParameter(
     parameters: Array<{ name: string; value: string }>,
@@ -310,8 +311,9 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
         if (parts.length > 0) {
             if (parts.length < trustedProxyHops) {
                 // X-Forwarded-For 头存在、拆分后至少有一段、但段数比配置的跳数少：说明右端没有那么多层
-                // 可信代理追加，`length - hops` 会夹到 0，取到的最左项恰好是客户端自己填的——与「没有可信代理时
-                // 不能拿转发头当身份」同一条理由，归共享桶并出声（配置写错时不该静默把所有人并进一个桶还不留痕迹）。
+                // 可信代理追加，`length - hops` 会变成负数，下标取到 undefined 后静默落穿到 X-Real-IP/Forwarded 回落
+                // 分支（那里同样能被请求方自填）。短链说明「追加层数不够」，与「没有可信代理时不能拿转发头当身份」
+                // 同一条理由，归共享桶并出声（配置写错时不该静默把所有人并进一个桶还不留痕迹）。
                 // 头缺失或拆完是空段（`X-Forwarded-For: ,`）等同「没有这个头」，不算短链，照旧回落到 X-Real-IP/Forwarded。
                 warnConfigOnce(
                     'rate-limit:hops:chain',
@@ -322,8 +324,8 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
             }
             // 反代通常把“它看到的对端地址”追加在右端，从右数第 hops 个才是可信的。
             const index = parts.length - trustedProxyHops;
-            const candidate = parts[index];
-            if (candidate) return candidate;
+            // `parts` 已过 filter(Boolean)、index 由上面的短链守卫保证在范围内，这里必然取到非空段。
+            return parts[index];
         }
     }
     const realIp = headers.get('x-real-ip')?.trim();
@@ -356,11 +358,11 @@ export function resolveClientKey(headers: Headers, trustedProxyHops = 1): string
             );
             const candidate = (chosen?.value ?? '').trim();
             if (!candidate) {
-                // 选中那一跳只有 by=/proto=，没有 for=：不猜地址，也不退回取更左的（那是客户端写的），
+                // 选中那一跳没有可用的 `for=`（只有 by=/proto=，或者值为空）：不猜地址，也不退回取更左的，
                 // 归共享桶并单独出声（与短链不同原因，键要分开，否则谁先响谁占位）。
                 warnConfigOnce(
                     'rate-limit:forwarded:nofor',
-                    '[rate-limit] Forwarded 对应跳没有 for= 参数，该头改用共享桶计数'
+                    '[rate-limit] Forwarded 对应跳没有 for= 地址（缺参数或值为空），该头改用共享桶计数'
                 );
                 return 'unknown';
             }
