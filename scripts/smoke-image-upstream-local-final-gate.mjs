@@ -3,7 +3,6 @@ import { commandFailureMessage, parseJsonPayload, printJson } from './command-ce
 import { isMainModule } from './command-center-utils.mjs';
 import { createFixtureServer } from './local-image-upstream-fixture.mjs';
 import { spawn } from 'node:child_process';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));

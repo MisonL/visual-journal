@@ -7,7 +7,6 @@ import {
     isOrphanMarkerName,
     isOrphanMarkerTmpName,
     ORPHAN_MARKER_SUFFIX,
-    ORPHAN_MARKER_TMP_MARK,
     parseOrphanDeleteRenamedAt
 } from './orphan-file-naming';
 import { resolveImageOutputDir, resolveWorkbenchRoot } from './server-runtime';

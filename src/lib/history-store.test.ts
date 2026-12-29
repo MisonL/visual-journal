@@ -7,7 +7,6 @@ import {
     mergeHistorySnapshots,
     mergeRemoteHistorySnapshot,
     migrateLegacyHistory,
-    recordHistoryClearedAt,
     recordHistoryDeletedIds,
     readHistoryTombstones,
     saveStoredHistory,
