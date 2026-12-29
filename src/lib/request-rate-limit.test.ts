@@ -1,3 +1,4 @@
+import { resetConfigWarningsForTests } from './config-warning';
 import {
     consumeWriteRateLimit,
     getRequestRateWindow,
@@ -10,7 +11,6 @@ import {
     resolveClientKey
 } from './request-rate-limit';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 describe('readRequestRateLimitConfig', () => {
@@ -163,11 +163,20 @@ describe('resolveClientKey', () => {
             resolveClientKey(new Headers({ forwarded: 'for=203.0.113.50', 'x-real-ip': '198.51.100.88' }), 1),
             '198.51.100.88'
         );
-        // 告警文案要同时覆盖「缺参数」与「值为空」两种失配：运维据此判断该查什么。
-        assert.match(
-            readFileSync(new URL('./request-rate-limit.ts', import.meta.url), 'utf8'),
-            /没有 for= 地址（缺参数或值为空）/
-        );
+        // 运维要靠这一条告警区分「那一跳没写 for=」与「写了但值为空」，所以钉的是真正打出来的
+        // 那行日志（可观测面），不是源码里的字符串。去重键不含字面量，先清一次状态免得依赖用例顺序。
+        resetConfigWarningsForTests();
+        const warnings: string[] = [];
+        const originalWarn = console.warn;
+        console.warn = (message?: unknown) => {
+            warnings.push(String(message));
+        };
+        try {
+            resolveClientKey(new Headers({ forwarded: 'for=""' }), 1);
+        } finally {
+            console.warn = originalWarn;
+        }
+        assert.match(warnings.join('\n'), /没有 for= 地址（缺参数或值为空）/);
         // 无值参数只吃掉自己那一段：去掉「名字不能越过 `;`」这条守卫时，`x;y;for=` 会被读成
         // 一个叫 `x;y;for` 的参数，这一跳就变成「没有 for=」并进共享桶。
         assert.equal(
