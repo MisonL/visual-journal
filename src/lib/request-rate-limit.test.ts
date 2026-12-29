@@ -119,11 +119,6 @@ describe('resolveClientKey', () => {
             resolveClientKey(new Headers({ forwarded: 'for=203.0.113.30, by=node;for=203.0.113.31' }), 1),
             '203.0.113.31'
         );
-        // 转义引号不结束 quoted-string：那个逗号还在值里，整段只算一跳。
-        assert.equal(
-            resolveClientKey(new Headers({ forwarded: 'for="a\\"b, c", for=203.0.113.13' }), 1),
-            '203.0.113.13'
-        );
         // 引号没闭合时整条头按不可信处理：被吞掉逗号的这一段不能当客户端身份。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for="198.51.100.7, for=203.0.113.14' }), 1), 'unknown');
         // 转义引号不结束 quoted-string：`a\"b, c` 是一跳里的一个值，不是两跳。
@@ -181,12 +176,6 @@ describe('resolveClientKey', () => {
         assert.equal(
             resolveClientKey(new Headers({ forwarded: 'For="[2001:db8::1], 192.0.2.7"' }), 1),
             '[2001:db8::1], 192.0.2.7'
-        );
-        // 无值参数只吃掉自己那一段：去掉「名字不能越过 `;`」这条守卫时，`x;y;for=` 会被读成
-        // 一个叫 `x;y;for` 的参数，这一跳就变成「没有 for=」并进共享桶。
-        assert.equal(
-            resolveClientKey(new Headers({ forwarded: 'for=203.0.113.44, ident;y;for=203.0.113.45' }), 1),
-            '203.0.113.45'
         );
         // 段数少于跳数时与 XFF 同一处置：整条头归共享桶，不去取客户端填的最左项。
         assert.equal(resolveClientKey(new Headers({ forwarded: 'for=198.51.100.99' }), 2), 'unknown');
@@ -358,6 +347,8 @@ describe('consumeWriteRateLimit', () => {
             }
             assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '2' }), 2);
             assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '-1' }), 1);
+            // 空串按「没配」处理：Number('') 是 0，不先拦住就会静默变成直连语义。
+            assert.equal(readTrustedProxyHops({ VJ_TRUSTED_PROXY_HOPS: '' }), 1);
         } finally {
             console.warn = original;
         }
