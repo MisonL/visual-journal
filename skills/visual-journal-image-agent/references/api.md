@@ -806,7 +806,9 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 - `job_not_found`
 - `job_expired`
 - `job_orphaned`（执行中断但记录可复用，`409` + `retryable=true` + `Retry-After`；同键重试）
-- `rate_limited`（服务端按来源 IP 的本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
+- `rate_limited`（服务端本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
+- `rate_limited` 的计数键是服务端解析出的**来源键**，不是字面意义的客户端 IP：服务端按部署方配置的可信代理跳数（`VJ_TRUSTED_PROXY_HOPS`，默认 1，写成非整数、负数或超过 8 会回落 1 并在服务端告警）从 `X-Forwarded-For` 里选出对应跳的地址；该头不存在时才依次看 `X-Real-IP`（整条值即地址，不做跳数换算）和 `Forwarded`（取对应跳元素的 `for=`）。存在某个头但取不到可用地址时不会继续换下一个头，而是落进一个共享桶与同样取不到地址的请求一起计数：跳数配得比真实代理层数多、`Forwarded` 缺可用 `for=`、或该头格式畸形都会走到这里。因此代理配置不当的部署里可能出现「没跑几个任务也被 429」，这时该请服务方核对跳数配置，而不是改请求头重试——伪造这些头不会改变取值结果。
+- 同一个 `rate_limited` 码覆盖多个各自独立的闸：生成与各写接口按 scope 分窗口计数；`POST /api/agent/artifacts/{id}/share` 依次要过该 scope 的写速率闸、与页面分享共用的分享创建额度闸，以及访问码派生队列满时的繁忙返回，`Retry-After` 由实际命中的那道单独给出，按头等待即可。
 - `channel_unavailable`（没有健康渠道可用，`503`）
 - `image_dimension_mismatch`（服务端按请求尺寸归一后与上游返回尺寸偏差过大，`502`）
 - `upstream_rate_limited`

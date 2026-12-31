@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 修复
+
+- Agent 接口文档里 `rate_limited` 的描述与实际实现对不上了，已改写：原文写「服务端按来源 IP 的本地限流」，而现在实现里的来源键是按可信代理跳数从 `X-Forwarded-For` / `X-Real-IP` / `Forwarded` 解析出来的，取不到可用地址时会落进共享桶（`skills/visual-journal-image-agent/references/api.md:809`）。新描述补齐三点：跳数旋钮 `VJ_TRUSTED_PROXY_HOPS` 的默认值与越界回落行为、三个头的优先顺序与「取不到就落共享桶、不再换下一个头」的语义、以及同一个 `rate_limited` 码实际覆盖多道各自独立的闸（写接口按 scope 分窗口，`POST /api/agent/artifacts/{id}/share` 另有写速率闸、与页面分享共用的创建额度闸和访问码派生队列的繁忙返回，`Retry-After` 由命中的那道给出）。纯文档修正，未改行为。
+
 ## [2.5.1] - 2026-12-31
 
 ### 安全
