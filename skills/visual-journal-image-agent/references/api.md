@@ -797,7 +797,7 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 
 - `validation_error`
 - `request_too_large`（请求正文超过上限，`413`；页面与 Agent 入口同一码）
-- `unauthorized`
+- `unauthorized`（带浏览器 `Origin` 的跨站请求在校验凭据之前就被拒，返回 `403`；同源或无 `Origin` 的请求若 Bearer token 缺失或不匹配返回 `401`。同一错误码，两种状态，重试都没用，要改的是来源或 token）
 - `configuration_error`
 - `idempotency_key_required`
 - `idempotency_conflict`
@@ -807,7 +807,8 @@ node "<skill-root>/scripts/diagnose-request.mjs" --base-url https://your-space.h
 - `job_expired`
 - `job_orphaned`（执行中断但记录可复用，`409` + `retryable=true` + `Retry-After`；同键重试）
 - `rate_limited`（服务端本地限流，`429` + `Retry-After`；与上游返回的 `upstream_rate_limited` 区分，前者重试前先按头等待）
-- `rate_limited` 的计数键是服务端解析出的**来源键**，不是字面意义的客户端 IP：服务端按部署方配置的可信代理跳数（`VJ_TRUSTED_PROXY_HOPS`，默认 1，写成非整数、负数或超过 8 会回落 1 并在服务端告警）从 `X-Forwarded-For` 里选出对应跳的地址；该头不存在时才依次看 `X-Real-IP`（整条值即地址，不做跳数换算）和 `Forwarded`（取对应跳元素的 `for=`）。存在某个头但取不到可用地址时不会继续换下一个头，而是落进一个共享桶与同样取不到地址的请求一起计数：跳数配得比真实代理层数多、`Forwarded` 缺可用 `for=`、或该头格式畸形都会走到这里。因此代理配置不当的部署里可能出现「没跑几个任务也被 429」，这时该请服务方核对跳数配置，而不是改请求头重试——伪造这些头不会改变取值结果。
+- `rate_limited` 的计数键是服务端解析出的**来源键**，不是字面意义的客户端 IP：服务端按部署方配置的可信代理跳数 `VJ_TRUSTED_PROXY_HOPS`（默认 1）从 `X-Forwarded-For` 右端往左数第 N 段取地址；该头缺失、或存在但拆不出任何非空段（如 `X-Forwarded-For: ,`）时等同没有该头，依次回落 `X-Real-IP`（整条值即地址，不做跳数换算）和 `Forwarded`（取对应跳元素的 `for=`）。取值失败——段数少于配置跳数、`Forwarded` 缺可用 `for=`、该头格式畸形——时落进一个共享桶，与同样取不到地址的请求一起计数。
+- 这个来源键的正确性取决于配置：只有当 `VJ_TRUSTED_PROXY_HOPS` 等于请求经过的**真实可信代理层数**时，右端第 N 段才是反代追加的真实对端地址，客户端自带的更左侧伪造段才落不进取值。配少了会取到客户端伪造的段（把别人算进自己桶，限流失效）；配多了时诚实客户端的段数不足会直接落共享桶（表现为「没跑几个任务就被 429」），而攻击者可用伪造段把 `X-Forwarded-For` 垫到跳数那么多、让第 N 段正好落在他自己写的地址上，从而每次换一个桶绕过限流。所以跳数既不能凭猜、也不能图省事写大：429 来得莫名其妙时该请服务方核对这个值，客户端改请求头重试没有意义。写成非整数、负数或超过 8（`MAX_TRUSTED_PROXY_HOPS`）会回落默认 1 并在服务端告警一次；设 0 表示无代理直连，此时不看任何转发头、全部客户端共用同一个共享桶来源键。
 - 同一个 `rate_limited` 码覆盖多个各自独立的闸：生成与各写接口按 scope 分窗口计数；`POST /api/agent/artifacts/{id}/share` 依次要过该 scope 的写速率闸、与页面分享共用的分享创建额度闸，以及访问码派生队列满时的繁忙返回，`Retry-After` 由实际命中的那道单独给出，按头等待即可。
 - `channel_unavailable`（没有健康渠道可用，`503`）
 - `image_dimension_mismatch`（服务端按请求尺寸归一后与上游返回尺寸偏差过大，`502`）
