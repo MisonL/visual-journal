@@ -6,6 +6,8 @@
 
 ## [未发布]
 
+## [2.5.1] - 2026-12-31
+
 ### 安全
 
 - 纯空白访问码按未填处理，不再被计为一次失败尝试，避免拿到分享链接的人用空白码把合法访客锁在门外。
@@ -622,7 +624,8 @@
 - 支持基于 OpenAI 兼容 Images API 的本地图片生成和编辑流程。
 - 增加 Docker 部署支持和多平台启动脚本。
 
-[未发布]: https://github.com/MisonL/visual-journal/compare/v2.5.0...HEAD
+[未发布]: https://github.com/MisonL/visual-journal/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/MisonL/visual-journal/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/MisonL/visual-journal/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/MisonL/visual-journal/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/MisonL/visual-journal/compare/v2.2.0...v2.3.0
